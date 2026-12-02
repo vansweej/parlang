@@ -128,6 +128,20 @@ pub struct Linked {
     pub renamed: BTreeMap<String, (String, String)>,
 }
 
+impl Linked {
+    /// `text` with every renamed name `#<module>.<name>` shown as
+    /// `<module>.<name>`, for messages and output meant for people. Longer
+    /// names are replaced first, so `#lib.Tree` never loses its tail to
+    /// `#lib.T`.
+    pub fn demangle(&self, text: &str) -> String {
+        let mut names: Vec<&String> = self.renamed.keys().collect();
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        names.into_iter().fold(text.to_string(), |out, name| {
+            out.replace(name.as_str(), name.strip_prefix('#').unwrap_or(name))
+        })
+    }
+}
+
 /// Links `graph` into one program. Every module's declarations are renamed
 /// to linked names and concatenated in graph order without `module`,
 /// `import` and fixity declarations. The body is the root's renamed body.
@@ -345,5 +359,14 @@ mod tests {
             .unwrap()
             .renamed;
         assert!(renamed.contains_key("#lib.List") && renamed.contains_key("#lib.Cons"));
+    }
+
+    #[test]
+    fn demangle_shows_renamed_names_without_the_marker() {
+        let source = MemorySource::new().with_file("lib.par", "data T = A;\nlet a = A;");
+        let graph = load_graph(&source, None, "import \"lib.par\";\ndata T = A;\n1").unwrap();
+        let linked = link(&graph).unwrap();
+        let text = "expected T, found #lib.T (#lib.A)";
+        assert_eq!(linked.demangle(text), "expected T, found lib.T (lib.A)");
     }
 }
