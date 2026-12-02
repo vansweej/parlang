@@ -608,6 +608,37 @@ mod tests {
     }
 
     #[test]
+    fn core_runs_user_operators() {
+        let src = "let (<+>) = fun x -> fun y -> x * 10 + y;\n1 <+> 2 <+> 3";
+        assert_eq!(class_value(src), "123");
+    }
+
+    #[test]
+    fn core_runs_builtin_operator_values() {
+        let src = "let apply = fun f -> f 40 2;\napply (+) + (if (==) 3 3 then 100 else 0) + (if (<) 2 1 then 1000 else 0)";
+        assert_eq!(class_value(src), "142");
+    }
+
+    #[test]
+    fn core_runs_builtin_operator_value_with_eq_constraint() {
+        let src =
+            "let same = (==);\n(if same 1 1 then 1 else 0) + (if same true false then 10 else 0)";
+        assert_eq!(class_value(src), "1");
+    }
+
+    #[test]
+    fn core_runs_backtick_infix() {
+        let src = "let plus = fun x -> fun y -> x + y;\n2 `plus` 3 * 4";
+        assert_eq!(class_value(src), "20");
+    }
+
+    #[test]
+    fn core_runs_an_operator_class_method() {
+        let src = "data Option a = None | Some a;\nclass Monad m where { return : a -> m a; (>>=) : m a -> (a -> m b) -> m b };\ninstance Monad Option where { return = fun x -> Some x; (>>=) = fun o -> fun k -> (match o with | None -> None | Some v -> k v) };\nlet getOr = fun d -> fun o -> (match o with | None -> d | Some v -> v);\ngetOr 0 (Some 3 >>= (fun x -> return (x + 4))) + getOr 100 (None >>= (fun x -> Some x))";
+        assert_eq!(class_value(src), "107");
+    }
+
+    #[test]
     fn core_runs_do_option() {
         let src = format!(
             "{MONAD_DECLS}getOr 0 (do {{ x <- Some 3; y <- Some 4; return (x + y) }}) + getOr 100 (do {{ x <- None; return (x + 1) }})"
