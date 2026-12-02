@@ -35,6 +35,7 @@ Welcome to the comprehensive documentation for ParLang, a small ML-alike functio
 - [ADR 0014: Dictionary Passing](adr/0014-dictionary-passing.md) - Dictionary insertion shared by the surface evaluator, both REPLs and Core
 - [ADR 0015: Do-Notation](adr/0015-do-notation.md) - Parser desugar of do blocks to bind and let
 - [ADR 0016: Superclasses](adr/0016-superclasses.md) - Class contexts, superclass entailment and superclass dictionary fields
+- [ADR 0017: User-Defined Operators, Sections and Fixity](adr/0017-operators.md) - Operator lexing, sections, backtick infix and whole-file fixity declarations
 
 ## 📖 Documentation Overview
 

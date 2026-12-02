@@ -29,4 +29,7 @@ let area = fun s ->
     | Square w h -> w * h
     | Empty -> -1;
 let fact = rec fact -> fun n -> if n == 0 then 1 else n * fact (n - 1);
+infixl 1 |>;
+let (|>) = fun x -> fun f -> f x;
+let piped = 3 |> (+ 1) |> (`max` 10);
 area (Square 3 4)

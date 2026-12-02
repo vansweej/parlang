@@ -315,6 +315,22 @@ fn executes_ord_example() {
 }
 
 #[test]
+fn executes_operators_example() {
+    assert_eq!(
+        run_example("examples/operators.par"),
+        Ok("Int(256644)".to_string())
+    );
+}
+
+#[test]
+fn operators_example_runs_on_core() {
+    assert_eq!(
+        example_core_output("examples/operators.par"),
+        Ok("256644\n".to_string())
+    );
+}
+
+#[test]
 fn ord_example_runs_on_core() {
     assert_eq!(
         example_core_output("examples/ord.par"),

@@ -17,6 +17,7 @@ ParLang is a simple functional programming language with:
 - **Functions**: First-class functions with closure support
 - **Polymorphism**: Let-polymorphism for generic functions
 - **Type Classes**: Haskell 98 single-parameter classes and instances (built-in `Eq` behind `==`), including constructor classes such as `Functor` and `Monad` (`examples/monad.par`) with do-notation (`examples/do_notation.par`) and superclasses (`examples/ord.par`), executed by dictionary passing on both evaluators
+- **Operators**: User-defined infix operators (`let (<+>) = ...`), operators as values (`(+)`), sections (`(+ 1)`, `(10 -)`), backtick infix and whole-file fixity declarations such as `infixl 6 <+>;` (`examples/operators.par`)
 - **Recursion**: Named recursive functions with tail call optimization
 - **Conditionals**: If-then-else expressions
 - **Pattern Matching**: Match expressions for cleaner multi-branch logic (supports records, tuples, literals, and sum types)
@@ -801,6 +802,7 @@ See the `examples/` directory for sample programs:
 - `monad.par` - Constructor classes `Functor` and `Monad` over `Option` and `List` (runs on the surface evaluator and on Core)
 - `do_notation.par` - Do-notation over the `Option` and `List` monads
 - `ord.par` - Superclasses: a user `Ord` over `Eq` and a `Top` over `Ord` (runs on the surface evaluator and on Core)
+- `operators.par` - Fixity declarations, user-defined operators, a `>>=` alias for `bind`, sections and backtick infix (runs on the surface evaluator and on Core)
 
 ## Documentation
 

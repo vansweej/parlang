@@ -26,7 +26,9 @@ contexts:
       scope: constant.language.boolean.parlang
     - match: '\b[A-Z][A-Za-z0-9_]*\b'
       scope: entity.name.type.parlang
-    - match: '=>|==|!=|<=|>=|->|<-|[-+*/<>=|]'
+    - match: '`[A-Za-z_][A-Za-z0-9_]*`'
+      scope: keyword.operator.backtick.parlang
+    - match: '[-!#$%&*+/<=>?@\\^|~]+'
       scope: keyword.operator.parlang
   block-comment:
     - meta_scope: comment.block.parlang

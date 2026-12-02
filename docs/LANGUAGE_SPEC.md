@@ -66,13 +66,14 @@ Keywords are reserved identifiers with special syntactic meaning:
 ```
 let     in      if      then    else    fun     true    false   load
 rec     match   with    type    data    class   instance        where   do
+infix   infixl  infixr
 ```
 
 **Formal Definition:**
 ```
 keyword ::= "let" | "in" | "if" | "then" | "else" | "fun" | "true" | "false" | "load"
           | "rec" | "match" | "with" | "type" | "data" | "class" | "instance" | "where"
-          | "do"
+          | "do" | "infix" | "infixl" | "infixr"
 ```
 
 #### 2.2.2 Identifiers
@@ -247,6 +248,15 @@ String literals support full Unicode (UTF-8 encoding).
 `<-` is not an operator: it only separates the name from the expression
 in a do-block bind statement (see 5.2.7.4).
 
+**User-Defined Operators:** any other run of the characters
+`!#$%&*+/<=>?@\^|~:` and `-` is a user-defined operator (for example
+`<+>`, `>>=`, `|>` or `++`), and an identifier between backticks
+(`` `div` ``) is used infix. The spellings `=`, `->`, `<-`, `=>`, `|`, `:`,
+`\`, `@` and `~`, and every spelling that starts with `:`, are
+reserved. `.` never occurs in an operator, and a `-` directly followed by
+a digit belongs to the number literal. The built-in operators above
+cannot be redefined. See 5.2.7.5 and Section 6.
+
 **Function Operators:**
 ```
 ->   Function arrow (separates parameter from body)
@@ -287,19 +297,20 @@ with Haddock-style attachment deferred to a later language slice.
 
 ```ebnf
 (* Programs *)
-program ::= (let_binding)* [expression]
+program ::= (let_binding | fixity_decl)* [expression]
 
 (* Top-level declarations *)
-let_binding ::= "let" identifier [':' type_expr] '=' expression ';'
+let_binding ::= "let" binder [':' type_expr] '=' expression ';'
+
+binder ::= identifier | '(' operator ')'
+
+fixity_decl ::= ("infixl" | "infixr" | "infix") digit infix_op (',' infix_op)* ';'
 
 (* Expressions *)
-expression ::= comparison_expr
+(* An operator chain is read flat and resolved by fixity, see 6.1 *)
+expression ::= application_expr (infix_op application_expr)*
 
-comparison_expr ::= additive_expr (comparison_op additive_expr)?
-
-additive_expr ::= multiplicative_expr (('+' | '-') multiplicative_expr)*
-
-multiplicative_expr ::= application_expr (('*' | '/') application_expr)*
+infix_op ::= operator | '`' identifier '`'
 
 application_expr ::= projection_expr+
 
@@ -331,6 +342,9 @@ atom ::= integer
 tuple_expr ::= '(' ')'                                    (* empty tuple *)
              | '(' expression ')'                         (* parenthesized expr *)
              | '(' expression (',' expression)+ ')'       (* tuple with 2+ elements *)
+             | '(' operator ')'                           (* operator as a value *)
+             | '(' infix_op expression ')'                (* right section *)
+             | '(' expression infix_op ')'                (* left section *)
 
 (* Compound expressions *)
 let_expr ::= "let" identifier '=' expression "in" expression
@@ -374,7 +388,10 @@ type_atom ::= "Int"
             | '(' type_expr ')'         (* parenthesized type *)
 
 (* Operators *)
-comparison_op ::= "==" | "!=" | "<=" | ">=" | '<' | '>'
+operator ::= op_char+          (* not a reserved spelling, see 2.2.7 *)
+
+op_char ::= '!' | '#' | '$' | '%' | '&' | '*' | '+' | '-' | '/' | '<' | '='
+          | '>' | '?' | '@' | '\' | '^' | '|' | '~' | ':'
 
 (* Literals *)
 integer ::= '-'? digit+
@@ -811,6 +828,38 @@ position `x <-1` is a bind; elsewhere it still means `x < -1`. A do
 block may be a bare function argument (`f do { m }`). See
 `examples/do_notation.par` and `docs/adr/0015-do-notation.md`.
 
+#### 5.2.7.5 Operators, Sections and Fixity
+
+User-defined operators are ordinary curried functions applied infix:
+`a <+> b` means `(<+>) a b`, and `a` followed by a backtick-quoted
+`f` and `b` means `f a b`. For example, after `infixl 6 <+>;` and
+`let (<+>) = fun x -> fun y -> x * 10 + y;`, the expression
+`1 + 2 <+> 3` is `33`: `<+>` and `+` share precedence 6 and both
+associate to the left, so the chain is `(1 + 2) <+> 3`.
+
+- `(op)` is the operator as a value, as in `(<+>) 1 2` or `apply (+)`.
+  A built-in operator in parentheses is a two-argument function, so
+  `(==)` keeps its `Eq` constraint.
+- `let (op) = e` binds an operator, both at top level and in
+  `let ... in`. Class method signatures and instance methods may be
+  operators, as in `(>>=) : m a -> (a -> m b) -> m b`.
+- Sections: `(+ 1)` is `fun x -> x + 1` and `(10 -)` is
+  `fun x -> 10 - x`; backtick operators work the same way. The operator
+  of a section must bind more loosely than the operators inside it:
+  `(a * b +)` is valid, `(a + b *)` is a parse error. `(- e)` is not a
+  section, and `(-1)` is the literal minus one.
+- Fixity declarations `infixl N ops;`, `infixr N ops;` and
+  `infix N ops;` are top-level items. `N` is a digit from 0 to 9 and
+  `ops` is a comma-separated list of user operators or backtick
+  identifiers. A declaration applies to the whole file, also to uses
+  before it. An operator may be declared only once per file, and the
+  built-in operators cannot be redeclared. Undeclared user operators are
+  `infixl 9`.
+- In the REPL a fixity declaration stays in force for later inputs, and
+  a later declaration of the same operator replaces it.
+
+See `examples/operators.par` and `docs/adr/0017-operators.md`.
+
 #### 5.2.8 Function Definition
 
 ```
@@ -1184,18 +1233,26 @@ match_pattern((p₁, ..., pₙ), Tuple([v₁, ..., vₙ]), Γ):
 
 ### 6.1 Precedence Table
 
-Operators are listed from **highest** to **lowest** precedence:
+Constructs are listed from **highest** to **lowest** precedence. Infix
+operators use precedence levels 0 to 9 (higher binds tighter), as in
+Haskell; projection and function application bind tighter than every
+infix operator, and `fun`, `if` and `let` extend as far right as
+possible.
 
 | Level | Operators | Associativity | Description |
 |-------|-----------|---------------|-------------|
-| 7 | `.` (tuple projection) | Left | `t.0.1` = `(t.0).1` |
-| 6 | Function application (juxtaposition) | Left | `f x y` = `(f x) y` |
-| 5 | `*` `/` | Left | Multiplicative |
-| 4 | `+` `-` | Left | Additive |
-| 3 | `==` `!=` `<` `<=` `>` `>=` | Non-associative | Comparison |
-| 2 | `fun` `->` | Right | Function abstraction |
-| 1 | `if` `then` `else` | N/A | Conditional |
-| 0 | `let` `=` `in` | N/A | Let binding |
+| 11 | `.` (tuple and field projection) | Left | `t.0.1` = `(t.0).1` |
+| 10 | Function application (juxtaposition) | Left | `f x y` = `(f x) y` |
+| 9 | User operators without a fixity declaration | Left | `a <+> b <+> c` = `(a <+> b) <+> c` |
+| 7 | `*` `/` | Left | Multiplicative |
+| 6 | `+` `-` | Left | Additive |
+| 4 | `==` `!=` `<` `<=` `>` `>=` | Non-associative | Comparison |
+| 0-9 | Declared user operators | As declared | `infixr 5 ++;` |
+| 0 or less | `fun` `->`, `if` `then` `else`, `let` `=` `in` | - | Lowest |
+
+Two adjacent operators of equal precedence must both be left- or both
+right-associative; otherwise the chain is a parse error and needs
+parentheses.
 
 ### 6.2 Associativity Rules
 
@@ -1232,6 +1289,9 @@ Function arrows associate right-to-left:
 ```parlang
 fun x -> fun y -> x + y   ≡  fun x -> (fun y -> x + y)
 ```
+
+Operators declared `infixr` associate to the right as well: after
+`infixr 5 ++;`, `a ++ b ++ c` means `a ++ (b ++ c)`.
 
 ### 6.3 Precedence Examples
 
@@ -1559,9 +1619,8 @@ The grammar encodes precedence through hierarchical nesting:
 
 ```
 expr          (lowest precedence)
-  └─ cmp_expr       (==, !=, <, <=, >, >=)
-      └─ add_expr    (+, -)
-          └─ mul_expr (*, /)
+  └─ infix_expr     (operator chain resolved by fixity: 4 comparisons,
+                     6 + -, 7 * /, 9 undeclared user operators)
               └─ app_expr (function application)
                   └─ primary (atoms, let, if, fun)
                                 (highest precedence)
@@ -1799,17 +1858,13 @@ graph TB
 ```mermaid
 graph TB
     Program["Program"] --> Expr["Expression"]
-    Expr --> Cmp["Comparison<br/>(==, !=, <, <=, >, >=)<br/>Level 3"]
-    Cmp --> Add["Additive<br/>(+, -)<br/>Level 4"]
-    Add --> Mul["Multiplicative<br/>(*, /)<br/>Level 5"]
-    Mul --> App["Application<br/>(juxtaposition)<br/>Level 6"]
+    Expr --> Infix["Infix chain<br/>(resolved by fixity, levels 0-9)"]
+    Infix --> App["Application<br/>(juxtaposition)"]
     App --> Primary["Primary<br/>(atoms, let, if, fun)<br/>Highest"]
     
     style Program fill:#e3f2fd
     style Expr fill:#f3e5f5
-    style Cmp fill:#fff9c4
-    style Add fill:#ffecb3
-    style Mul fill:#ffe0b2
+    style Infix fill:#fff9c4
     style App fill:#ffccbc
     style Primary fill:#d7ccc8
 ```
@@ -2105,21 +2160,20 @@ in sign (-42)
 ### E.1 Complete EBNF
 
 ```ebnf
-program         ::= expr
+program         ::= fixity_decl* expr
 
-expr            ::= cmp_expr
+fixity_decl     ::= ( 'infixl' | 'infixr' | 'infix' ) digit infix_op ( ',' infix_op )* ';'
 
-cmp_expr        ::= add_expr ( cmp_op add_expr )?
+expr            ::= app_expr ( infix_op app_expr )*
 
-add_expr        ::= mul_expr ( ('+' | '-') mul_expr )*
-
-mul_expr        ::= app_expr ( ('*' | '/') app_expr )*
+infix_op        ::= operator | '`' identifier '`'
 
 app_expr        ::= primary_expr+
 
 primary_expr    ::= atom | let_expr | if_expr | fun_expr
 
 atom            ::= integer | boolean | identifier | '(' expr ')'
+                  | '(' operator ')' | '(' infix_op expr ')' | '(' expr infix_op ')'
 
 let_expr        ::= 'let' identifier '=' expr 'in' expr
 
@@ -2127,7 +2181,10 @@ if_expr         ::= 'if' expr 'then' expr 'else' expr
 
 fun_expr        ::= 'fun' identifier '->' expr
 
-cmp_op          ::= '==' | '!=' | '<=' | '>=' | '<' | '>'
+operator        ::= op_char+          (not a reserved spelling, see 2.2.7)
+
+op_char         ::= '!' | '#' | '$' | '%' | '&' | '*' | '+' | '-' | '/' | '<'
+                  | '=' | '>' | '?' | '@' | '\' | '^' | '|' | '~' | ':'
 
 integer         ::= '-'? digit+
 
@@ -2145,10 +2202,12 @@ digit           ::= [0-9]
 ```
 Delimiters:  ( ) =
 Keywords:    let in if then else fun true false load rec match with type data
-             class instance where do
+             class instance where do infix infixl infixr
 Arrows:      ->
 Arithmetic:  + - * /
 Comparison:  == != < <= > >=
+User:        any other run of ! # $ % & * + - / < = > ? @ \ ^ | ~ :
+             and backtick identifiers
 ```
 
 ---
