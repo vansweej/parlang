@@ -75,6 +75,7 @@ integration tests.
 |------|------|
 | `ast.rs` | Expression AST (`Expr`, `BinOp`) |
 | `parser.rs` | `combine`-based parser; entrypoints `parse_expr()` / `parse_program()` |
+| `fixity.rs` | Operator fixities, infix-chain resolution (`resolve_infix`) and the parse-time fixity state (`with_parse_state`, `tolerate`) |
 | `types.rs` | Type representations (`Type`, `TypeScheme`, `TypeVar`) |
 | `typechecker.rs` | Algorithm W inference; entrypoint `typecheck()` |
 | `typed_ast.rs` | Typed AST produced by `typecheck_typed` and friends; `typed_program_to_text` renders it |

@@ -178,7 +178,8 @@ Expr::Var("counter".to_string())
 **Notes**:
 - Variable names must start with a letter
 - Can contain letters, numbers, and underscores
-- Cannot be keywords (`let`, `in`, `if`, `then`, `else`, `fun`, `true`, `false`, `load`, `rec`, `match`, `with`, `type`, `data`, `class`, `instance`, `where`, `do`)
+- Cannot be keywords (`let`, `in`, `if`, `then`, `else`, `fun`, `true`, `false`, `load`, `rec`, `match`, `with`, `type`, `data`, `class`, `instance`, `where`, `do`, `infix`, `infixl`, `infixr`)
+- A user-defined operator such as `<+>` is an ordinary `Var` name: `a <+> b` is `App(App(Var("<+>"), a), b)`, and a top-level fixity declaration is `Decl::Fixity { assoc, prec, ops }` (ignored after parsing)
 
 ##### 4. `BinOp(BinOp, Box<Expr>, Box<Expr>)` - Binary Operation
 

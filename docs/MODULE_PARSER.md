@@ -39,9 +39,7 @@ graph TD
     end
     
     subgraph "Expression Parsers"
-        MUL[mul_expr parser]
-        ADD[add_expr parser]
-        CMP[cmp_expr parser]
+        INFIX[infix_expr parser]
     end
     
     subgraph "Top Level"
@@ -55,10 +53,8 @@ graph TD
     
     ATOM --> PRIMARY
     PRIMARY --> APP
-    APP --> MUL
-    MUL --> ADD
-    ADD --> CMP
-    CMP --> EXPR
+    APP --> INFIX
+    INFIX --> EXPR
     EXPR --> PROG
 ```
 
@@ -69,10 +65,8 @@ flowchart LR
     INPUT[Source Code<br/>String] --> PROG[program parser]
     PROG --> SPACES1[Skip leading spaces]
     SPACES1 --> EXPR[expr parser]
-    EXPR --> CMP[cmp_expr]
-    CMP --> ADD[add_expr]
-    ADD --> MUL[mul_expr]
-    MUL --> APP[app_expr]
+    EXPR --> INFIX[infix_expr]
+    INFIX --> APP[app_expr]
     APP --> PRIMARY[primary]
     PRIMARY --> CHOICE{Choose parser}
     CHOICE -->|let| LET[let_expr]
@@ -200,7 +194,7 @@ fn identifier<Input>() -> impl Parser<Input, Output = String>
 - Cannot be a keyword
 
 **Keywords** (rejected):
-- `let`, `in`, `if`, `then`, `else`, `fun`, `true`, `false`, `load`, `rec`, `match`, `with`, `type`, `data`, `class`, `instance`, `where`, `do`
+- `let`, `in`, `if`, `then`, `else`, `fun`, `true`, `false`, `load`, `rec`, `match`, `with`, `type`, `data`, `class`, `instance`, `where`, `do`, `infix`, `infixl`, `infixr`
 
 **Implementation**:
 The shared `KEYWORDS` constant contains the reserved-word slice, which
