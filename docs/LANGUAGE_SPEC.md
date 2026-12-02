@@ -66,13 +66,14 @@ Keywords are reserved identifiers with special syntactic meaning:
 ```
 let     in      if      then    else    fun     true    false   load
 rec     match   with    type    data    class   instance        where   do
+infix   infixl  infixr
 ```
 
 **Formal Definition:**
 ```
 keyword ::= "let" | "in" | "if" | "then" | "else" | "fun" | "true" | "false" | "load"
           | "rec" | "match" | "with" | "type" | "data" | "class" | "instance" | "where"
-          | "do"
+          | "do" | "infix" | "infixl" | "infixr"
 ```
 
 #### 2.2.2 Identifiers
@@ -246,6 +247,15 @@ String literals support full Unicode (UTF-8 encoding).
 
 `<-` is not an operator: it only separates the name from the expression
 in a do-block bind statement (see 5.2.7.4).
+
+**User-Defined Operators:** any other run of the characters
+`!#$%&*+/<=>?@\^|~:` and `-` is a user-defined operator (for example
+`<+>`, `>>=`, `|>` or `++`), and an identifier between backticks
+(`` `div` ``) is used infix. The spellings `=`, `->`, `<-`, `=>`, `|`, `:`,
+`\`, `@` and `~`, and every spelling that starts with `:`, are
+reserved. `.` never occurs in an operator, and a `-` directly followed by
+a digit belongs to the number literal. The built-in operators above
+cannot be redefined. See 5.2.7.5 and Section 6.
 
 **Function Operators:**
 ```
@@ -2145,10 +2155,12 @@ digit           ::= [0-9]
 ```
 Delimiters:  ( ) =
 Keywords:    let in if then else fun true false load rec match with type data
-             class instance where do
+             class instance where do infix infixl infixr
 Arrows:      ->
 Arithmetic:  + - * /
 Comparison:  == != < <= > >=
+User:        any other run of ! # $ % & * + - / < = > ? @ \ ^ | ~ :
+             and backtick identifiers
 ```
 
 ---
