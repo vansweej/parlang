@@ -639,6 +639,44 @@ mod tests {
     }
 
     #[test]
+    fn core_runs_builtin_sections() {
+        let src = "let apply = fun f -> f 10;\napply (+ 1) + apply (100 -) + apply (* 2)";
+        assert_eq!(class_value(src), "121");
+    }
+
+    #[test]
+    fn core_runs_comparison_sections() {
+        let src = "(if (< 5) 3 then 1 else 0) + (if (3 ==) 4 then 10 else 0) + (if (>= 2) 2 then 100 else 0)";
+        assert_eq!(class_value(src), "101");
+    }
+
+    #[test]
+    fn core_runs_user_operator_sections() {
+        let src = "let (<+>) = fun x -> fun y -> x * 10 + y;\nlet apply = fun f -> f 7;\napply (<+> 1) + apply (2 <+>)";
+        assert_eq!(class_value(src), "98");
+    }
+
+    #[test]
+    fn core_runs_backtick_sections() {
+        let src = "let minus = fun x -> fun y -> x - y;\nlet apply = fun f -> f 10;\napply (`minus` 3) + apply (100 `minus`)";
+        assert_eq!(class_value(src), "97");
+    }
+
+    #[test]
+    fn core_runs_sections_with_fmap() {
+        let src = format!(
+            "{MONAD_DECLS}sumList (fmap (* 10) (Cons 1 (Cons 2 Nil))) + getOr 0 (fmap (100 -) (Some 1))"
+        );
+        assert_eq!(class_value(&src), "129");
+    }
+
+    #[test]
+    fn core_runs_eq_section_through_a_dictionary() {
+        let src = "let eqTo = fun x -> (x ==);\n(if eqTo true true then 1 else 0) + (if eqTo 2 3 then 10 else 0)";
+        assert_eq!(class_value(src), "1");
+    }
+
+    #[test]
     fn core_runs_do_option() {
         let src = format!(
             "{MONAD_DECLS}getOr 0 (do {{ x <- Some 3; y <- Some 4; return (x + y) }}) + getOr 100 (do {{ x <- None; return (x + 1) }})"
