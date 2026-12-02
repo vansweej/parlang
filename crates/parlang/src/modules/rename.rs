@@ -1,0 +1,492 @@
+//! Scope-aware renaming of one module's AST to linked names.
+//!
+//! Value references resolve to local binders first, then to the module's own
+//! values defined earlier, then to imports, then to built-ins. Constructor,
+//! type and class references resolve to the whole module's own entities,
+//! then to imports, then to built-ins. Type variables are never renamed.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ast::{Decl, Expr, Pattern, TypeAnnotation, TypeExpr};
+
+use super::link::{LinkTable, Ns};
+use super::{ModuleError, ModuleGraph, Origin};
+
+/// Result of a renaming step.
+type Res<T> = Result<T, ModuleError>;
+
+/// Constructors of a `data` declaration with their argument types.
+type Ctors = Vec<(String, Vec<TypeAnnotation>)>;
+
+/// Renames module `module` of `graph` to linked names. Returns its
+/// declarations without `module`, `import` and fixity declarations, and its
+/// renamed body when it is the root (`None` otherwise). Expression-level
+/// `data` / `type ... in` names count as module-wide entities. A `load` in an
+/// imported module's body is caught by `link`, which never renames that body.
+///
+/// # Errors
+///
+/// Returns [`ModuleError::NotInScope`], [`ModuleError::AmbiguousName`] or
+/// [`ModuleError::LoadInModule`].
+pub(super) fn rename_module(
+    graph: &ModuleGraph,
+    table: &LinkTable,
+    module: usize,
+) -> Res<(Vec<Decl>, Option<Expr>)> {
+    let mut renamer = Renamer {
+        graph,
+        table,
+        module,
+        defined: BTreeSet::new(),
+        locals: Vec::new(),
+    };
+    let program = &graph.modules[module].program;
+    let mut decls = Vec::new();
+    for decl in &program.decls {
+        decls.extend(renamer.decl(decl.clone())?);
+    }
+    let body = match &program.body {
+        Some(body) if module == table.root => Some(renamer.expr(body.clone())?),
+        _ => None,
+    };
+    Ok((decls, body))
+}
+
+/// Renaming state for one module.
+struct Renamer<'g> {
+    /// The module graph.
+    graph: &'g ModuleGraph,
+    /// Linked names of the graph.
+    table: &'g LinkTable,
+    /// Index of the module being renamed.
+    module: usize,
+    /// Source names of the module's own values defined so far.
+    defined: BTreeSet<String>,
+    /// Local value binders in scope, innermost last.
+    locals: Vec<String>,
+}
+
+impl Renamer<'_> {
+    /// Key of the module being renamed.
+    fn key(&self) -> String {
+        self.graph.modules[self.module].key.clone()
+    }
+
+    /// The origin `name` refers to in namespace `ns`; `None` for a built-in.
+    fn origin(&self, ns: Ns, name: &str) -> Res<Option<Origin>> {
+        let owned = if ns == Ns::Value {
+            self.defined.contains(name)
+        } else {
+            self.table.defines(self.module, ns, name)
+        };
+        if owned {
+            return Ok(Some(Origin::new(self.module, name)));
+        }
+        let names = &self.graph.modules[self.module].scope.unqualified;
+        let origins: Vec<&Origin> = match ns {
+            Ns::Value => names.values.get(name).into_iter().flatten().collect(),
+            Ns::Ctor => names.constructors.get(name).into_iter().flatten().collect(),
+            Ns::Type => names
+                .types
+                .get(name)
+                .into_iter()
+                .flat_map(BTreeMap::keys)
+                .collect(),
+            Ns::Class => names
+                .classes
+                .get(name)
+                .into_iter()
+                .flat_map(BTreeMap::keys)
+                .collect(),
+        };
+        let (name, module) = (name.to_string(), self.key());
+        match origins.as_slice() {
+            [origin] => Ok(Some((*origin).clone())),
+            [] if ns.is_builtin(&name) => Ok(None),
+            [] => Err(ModuleError::NotInScope { name, module }),
+            _ => Err(ModuleError::AmbiguousName { name, module }),
+        }
+    }
+
+    /// The linked name of reference `name` in namespace `ns`.
+    fn resolve(&self, ns: Ns, name: &str) -> Res<String> {
+        Ok(self
+            .origin(ns, name)?
+            .map_or_else(|| name.to_string(), |o| self.table.linked(ns, &o)))
+    }
+
+    /// The linked name of this module's own entity `name`.
+    fn own(&self, ns: Ns, name: &str) -> String {
+        self.table.linked(ns, &Origin::new(self.module, name))
+    }
+
+    /// The linked name of instance method `name` of the class at `class`.
+    fn method(&self, class: Option<&Origin>, name: String) -> String {
+        match class {
+            Some(o)
+                if self.graph.modules[o.module]
+                    .own
+                    .classes
+                    .get(&o.name)
+                    .is_some_and(|entry| entry.methods.contains(&name)) =>
+            {
+                self.table.linked(Ns::Value, &Origin::new(o.module, &name))
+            }
+            _ => name,
+        }
+    }
+
+    /// Renames the class names of superclass or context constraints.
+    fn class_refs(&self, refs: Vec<(String, String)>) -> Res<Vec<(String, String)>> {
+        refs.into_iter()
+            .map(|(class, var)| Ok((self.resolve(Ns::Class, &class)?, var)))
+            .collect()
+    }
+
+    /// Renames constructor definitions (binding sites) and their argument types.
+    fn ctors(&self, ctors: Ctors) -> Res<Ctors> {
+        ctors
+            .into_iter()
+            .map(|(name, args)| Ok((self.own(Ns::Ctor, &name), self.anns(args)?)))
+            .collect()
+    }
+
+    /// Renames type references in a type annotation.
+    fn ann(&self, ann: TypeAnnotation) -> Res<TypeAnnotation> {
+        Ok(match ann {
+            TypeAnnotation::Concrete(name) => {
+                TypeAnnotation::Concrete(self.resolve(Ns::Type, &name)?)
+            }
+            TypeAnnotation::Fun(a, b) => {
+                TypeAnnotation::Fun(Box::new(self.ann(*a)?), Box::new(self.ann(*b)?))
+            }
+            TypeAnnotation::App(name, args) => {
+                TypeAnnotation::App(self.resolve(Ns::Type, &name)?, self.anns(args)?)
+            }
+            TypeAnnotation::VarApp(head, args) => TypeAnnotation::VarApp(head, self.anns(args)?),
+            var @ TypeAnnotation::Var(_) => var,
+        })
+    }
+
+    /// Renames a list of type annotations.
+    fn anns(&self, anns: Vec<TypeAnnotation>) -> Res<Vec<TypeAnnotation>> {
+        anns.into_iter().map(|a| self.ann(a)).collect()
+    }
+
+    /// Renames an optional type annotation.
+    fn opt_ann(&self, ann: Option<TypeAnnotation>) -> Res<Option<TypeAnnotation>> {
+        ann.map(|a| self.ann(a)).transpose()
+    }
+
+    /// Renames alias references in a type expression.
+    fn type_expr(&self, ty: TypeExpr) -> Res<TypeExpr> {
+        Ok(match ty {
+            TypeExpr::Alias(name) => TypeExpr::Alias(self.resolve(Ns::Type, &name)?),
+            TypeExpr::Fun(a, b) => {
+                TypeExpr::Fun(Box::new(self.type_expr(*a)?), Box::new(self.type_expr(*b)?))
+            }
+            other => other,
+        })
+    }
+
+    /// Renames constructors in `pattern`, collecting its variables into `vars`.
+    fn pattern(&self, pattern: Pattern, vars: &mut Vec<String>) -> Res<Pattern> {
+        Ok(match pattern {
+            Pattern::Var(name) => {
+                vars.push(name.clone());
+                Pattern::Var(name)
+            }
+            Pattern::Tuple(items) => Pattern::Tuple(self.patterns(items, vars)?),
+            Pattern::Record(fields) => Pattern::Record(
+                fields
+                    .into_iter()
+                    .map(|(label, p)| Ok((label, self.pattern(p, vars)?)))
+                    .collect::<Res<_>>()?,
+            ),
+            Pattern::Constructor(name, args) => {
+                Pattern::Constructor(self.resolve(Ns::Ctor, &name)?, self.patterns(args, vars)?)
+            }
+            other => other,
+        })
+    }
+
+    /// Renames a list of patterns, collecting their variables into `vars`.
+    fn patterns(&self, patterns: Vec<Pattern>, vars: &mut Vec<String>) -> Res<Vec<Pattern>> {
+        patterns
+            .into_iter()
+            .map(|p| self.pattern(p, vars))
+            .collect()
+    }
+
+    /// Renames `body` with `binders` in scope as locals.
+    fn scoped(&mut self, binders: Vec<String>, body: Expr) -> Res<Expr> {
+        let depth = self.locals.len();
+        self.locals.extend(binders);
+        let result = self.expr(body);
+        self.locals.truncate(depth);
+        result
+    }
+
+    /// Renames one match arm.
+    fn arm(&mut self, pattern: Pattern, body: Expr) -> Res<(Pattern, Expr)> {
+        let mut vars = Vec::new();
+        let pattern = self.pattern(pattern, &mut vars)?;
+        Ok((pattern, self.scoped(vars, body)?))
+    }
+
+    /// Renames `expr` and boxes the result.
+    fn boxed(&mut self, expr: Expr) -> Res<Box<Expr>> {
+        Ok(Box::new(self.expr(expr)?))
+    }
+
+    /// Renames a list of expressions.
+    fn exprs(&mut self, exprs: Vec<Expr>) -> Res<Vec<Expr>> {
+        exprs.into_iter().map(|e| self.expr(e)).collect()
+    }
+
+    /// Renames an expression.
+    fn expr(&mut self, expr: Expr) -> Res<Expr> {
+        Ok(match expr {
+            Expr::Var(name) if self.locals.contains(&name) => Expr::Var(name),
+            Expr::Var(name) => Expr::Var(self.resolve(Ns::Value, &name)?),
+            Expr::BinOp(op, a, b) => Expr::BinOp(op, self.boxed(*a)?, self.boxed(*b)?),
+            Expr::If(c, t, e) => Expr::If(self.boxed(*c)?, self.boxed(*t)?, self.boxed(*e)?),
+            Expr::Let(name, ann, value, body) => {
+                let (ann, value) = (self.opt_ann(ann)?, self.boxed(*value)?);
+                let body = self.scoped(vec![name.clone()], *body)?;
+                Expr::Let(name, ann, value, Box::new(body))
+            }
+            Expr::Fun(param, ann, body) => {
+                let ann = self.opt_ann(ann)?;
+                let body = self.scoped(vec![param.clone()], *body)?;
+                Expr::Fun(param, ann, Box::new(body))
+            }
+            Expr::App(f, a) => Expr::App(self.boxed(*f)?, self.boxed(*a)?),
+            Expr::Load(..) => return Err(ModuleError::LoadInModule { module: self.key() }),
+            Expr::Rec(name, body) => {
+                let body = self.scoped(vec![name.clone()], *body)?;
+                Expr::Rec(name, Box::new(body))
+            }
+            Expr::Match(scrutinee, arms) => Expr::Match(
+                self.boxed(*scrutinee)?,
+                arms.into_iter()
+                    .map(|(p, body)| self.arm(p, body))
+                    .collect::<Res<_>>()?,
+            ),
+            Expr::Tuple(items) => Expr::Tuple(self.exprs(items)?),
+            Expr::TupleProj(tuple, index) => Expr::TupleProj(self.boxed(*tuple)?, index),
+            Expr::TypeAlias(name, ty, body) => Expr::TypeAlias(
+                self.own(Ns::Type, &name),
+                self.type_expr(ty)?,
+                self.boxed(*body)?,
+            ),
+            Expr::Record(fields) => Expr::Record(
+                fields
+                    .into_iter()
+                    .map(|(label, value)| Ok((label, self.expr(value)?)))
+                    .collect::<Res<_>>()?,
+            ),
+            Expr::FieldAccess(record, label) => Expr::FieldAccess(self.boxed(*record)?, label),
+            Expr::TypeDef {
+                name,
+                type_params,
+                constructors,
+                body,
+            } => Expr::TypeDef {
+                name: self.own(Ns::Type, &name),
+                type_params,
+                constructors: self.ctors(constructors)?,
+                body: self.boxed(*body)?,
+            },
+            Expr::Constructor(name, args) => {
+                Expr::Constructor(self.resolve(Ns::Ctor, &name)?, self.exprs(args)?)
+            }
+            lit @ (Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Float(_)) => lit,
+        })
+    }
+
+    /// Renames a declaration; `None` for `module`, `import` and fixity declarations.
+    fn decl(&mut self, decl: Decl) -> Res<Option<Decl>> {
+        Ok(Some(match decl {
+            Decl::Let {
+                name,
+                ty_ann,
+                value,
+                doc,
+            } => {
+                let (ty_ann, value) = (self.opt_ann(ty_ann)?, self.expr(value)?);
+                self.defined.insert(name.clone());
+                let name = self.own(Ns::Value, &name);
+                Decl::Let {
+                    name,
+                    ty_ann,
+                    value,
+                    doc,
+                }
+            }
+            Decl::Data {
+                name,
+                type_params,
+                constructors,
+                doc,
+            } => Decl::Data {
+                name: self.own(Ns::Type, &name),
+                type_params,
+                constructors: self.ctors(constructors)?,
+                doc,
+            },
+            Decl::TypeAlias { name, ty_expr, doc } => Decl::TypeAlias {
+                name: self.own(Ns::Type, &name),
+                ty_expr: self.type_expr(ty_expr)?,
+                doc,
+            },
+            Decl::Class {
+                name,
+                param,
+                superclasses,
+                methods,
+                doc,
+            } => {
+                self.defined.extend(methods.iter().map(|(m, _)| m.clone()));
+                let methods = methods
+                    .into_iter()
+                    .map(|(m, ann)| Ok((self.own(Ns::Value, &m), self.ann(ann)?)))
+                    .collect::<Res<_>>()?;
+                Decl::Class {
+                    name: self.own(Ns::Class, &name),
+                    param,
+                    superclasses: self.class_refs(superclasses)?,
+                    methods,
+                    doc,
+                }
+            }
+            Decl::Instance {
+                class,
+                context,
+                head,
+                methods,
+                doc,
+            } => {
+                let origin = self.origin(Ns::Class, &class)?;
+                let methods = methods
+                    .into_iter()
+                    .map(|(m, e)| Ok((self.method(origin.as_ref(), m), self.expr(e)?)))
+                    .collect::<Res<_>>()?;
+                Decl::Instance {
+                    class: origin
+                        .as_ref()
+                        .map_or(class, |o| self.table.linked(Ns::Class, o)),
+                    context: self.class_refs(context)?,
+                    head: self.ann(head)?,
+                    methods,
+                    doc,
+                }
+            }
+            Decl::Fixity { .. } | Decl::Module { .. } | Decl::Import(_) => return Ok(None),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::{load_graph, MemorySource};
+
+    /// Renames every module of `root`'s graph (`lib.par` is `lib`, `other.par`
+    /// defines `helper`) and returns the `Debug` text of the results.
+    fn renamed(lib: &str, root: &str) -> Res<String> {
+        let source = MemorySource::new()
+            .with_file("lib.par", lib)
+            .with_file("other.par", "let helper = 7;");
+        let graph = load_graph(&source, None, root)?;
+        let table = LinkTable::new(&graph);
+        let modules = (0..graph.modules.len())
+            .map(|m| rename_module(&graph, &table, m))
+            .collect::<Res<Vec<_>>>()?;
+        Ok(format!("{modules:?}"))
+    }
+
+    /// Like `renamed`, but panics on error.
+    fn ok(lib: &str, root: &str) -> String {
+        renamed(lib, root).unwrap()
+    }
+
+    #[test]
+    fn uncontested_import_keeps_its_name() {
+        let text = ok(
+            "let double = fun x -> x + x;",
+            "import \"lib.par\";\ndouble 2",
+        );
+        assert!(text.contains("Var(\"double\")") && !text.contains('#'));
+    }
+
+    #[test]
+    fn colliding_private_helper_is_mangled_and_locals_shadow() {
+        let lib = "let helper = 1;\nlet get = helper;\nlet f = fun helper -> helper;";
+        let text = ok(lib, "import \"lib.par\";\nlet helper = 2;\nget");
+        assert!(text.contains("name: \"#lib.helper\"") && text.contains("Var(\"#lib.helper\")"));
+        assert!(text.contains("name: \"helper\"") && text.contains("Var(\"helper\")"));
+    }
+
+    #[test]
+    fn use_before_own_definition_resolves_to_the_import() {
+        let root = "import \"lib.par\";\nlet a = helper;\nlet helper = 2;\na";
+        let text = ok("let helper = 1;", root);
+        assert!(text.contains("Var(\"#lib.helper\")"));
+    }
+
+    #[test]
+    fn unknown_and_ambiguous_names_are_errors() {
+        let module = "<input>".to_string();
+        let unknown = ModuleError::NotInScope {
+            name: "b".to_string(),
+            module: module.clone(),
+        };
+        assert_eq!(
+            renamed("let a = 1;", "import \"lib.par\";\nb"),
+            Err(unknown)
+        );
+        let root = "import \"lib.par\";\nimport \"other.par\";\nhelper";
+        let ambiguous = ModuleError::AmbiguousName {
+            name: "helper".to_string(),
+            module,
+        };
+        assert_eq!(renamed("let helper = 1;", root), Err(ambiguous));
+    }
+
+    #[test]
+    fn constructors_resolve_in_patterns_and_expressions() {
+        let lib = "data Opt = None | Some Int;\nlet wrap = fun x -> Some x;";
+        let root = "import \"lib.par\";\ndata Mine = Some Bool;\n\
+                    match wrap 1 with | None -> Some true | _ -> Some false";
+        let text = ok(lib, root);
+        assert!(text.contains("(\"#lib.Some\", [Concrete(\"Int\")])"));
+        assert!(text.contains("Constructor(\"#lib.Some\", [Var(\"x\")])"));
+        assert!(text.contains("Constructor(\"None\", [])"));
+        assert!(text.contains("Constructor(\"Some\", [Bool(true)])"));
+    }
+
+    #[test]
+    fn annotations_resolve_types_but_not_type_variables() {
+        let lib = "data T = MkT Int;\nlet k : T -> a -> T = fun t -> fun x -> t;";
+        let text = ok(lib, "import \"lib.par\";\ndata T = Other;\n1");
+        assert!(text.contains("Concrete(\"#lib.T\")") && text.contains("Var(\"a\")"));
+    }
+
+    #[test]
+    fn instance_methods_follow_their_class() {
+        let lib = "class Show a where { show : a -> Int };";
+        let root = "import \"lib.par\";\nlet show = 5;\n\
+                    instance Show Int where { show = fun x -> x };\nshow";
+        let text = ok(lib, root);
+        assert_eq!(text.matches("\"#lib.show\"").count(), 2);
+        assert!(text.contains("name: \"show\""));
+    }
+
+    #[test]
+    fn expression_level_data_is_a_module_entity() {
+        let root = "import \"lib.par\";\ndata T = MkU;\nv";
+        let text = ok("let v = data T = MkT Int in MkT 1;", root);
+        assert!(text.contains("name: \"#lib.T\"") && text.contains("Constructor(\"MkT\""));
+    }
+}
