@@ -1241,14 +1241,14 @@ possible.
 
 | Level | Operators | Associativity | Description |
 |-------|-----------|---------------|-------------|
-| - | `.` (tuple and field projection) | Left | `t.0.1` = `(t.0).1` |
-| - | Function application (juxtaposition) | Left | `f x y` = `(f x) y` |
+| above 9 | `.` (tuple and field projection) | Left | `t.0.1` = `(t.0).1` |
+| above 9 | Function application (juxtaposition) | Left | `f x y` = `(f x) y` |
 | 9 | User operators without a fixity declaration | Left | `a <+> b <+> c` = `(a <+> b) <+> c` |
 | 7 | `*` `/` | Left | Multiplicative |
 | 6 | `+` `-` | Left | Additive |
 | 4 | `==` `!=` `<` `<=` `>` `>=` | Non-associative | Comparison |
 | 0-9 | Declared user operators | As declared | `infixr 5 ++;` |
-| - | `fun` `->`, `if` `then` `else`, `let` `=` `in` | - | Lowest |
+| below 0 | `fun` `->`, `if` `then` `else`, `let` `=` `in` | - | Lowest |
 
 Two adjacent operators of equal precedence must both be left- or both
 right-associative; otherwise the chain is a parse error and needs
