@@ -21,9 +21,15 @@
 //! directory first, then the `PARLANG_PATH` entries, then the embedded
 //! standard library (`STD_MODULES`).
 
+mod interface;
 mod source;
 
 use std::fmt;
+
+pub use interface::{
+    export_interface, import_scope, own_interface, ClassEntry, Interface, Names, Origin,
+    ResolvedImport, Scope, TypeEntry,
+};
 
 pub use source::{search_path_from, FsSource, MemorySource, ModuleSource, STD_MODULES};
 
