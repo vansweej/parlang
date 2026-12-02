@@ -8,6 +8,7 @@
 use clap::{Parser, Subcommand};
 use parlang::fixity::FixityTable;
 use parlang::modules::{FsSource, ModuleError, Session, ROOT_KEY};
+use parlang::pipeline::CoreSession;
 use parlang::typed_ast::{class_load_conflict, contains_load};
 use parlang::Program;
 use parlang::{
@@ -60,9 +61,9 @@ struct ReplResponse {
 struct ReplState {
     env: Environment,
     type_env: TypeEnv,
-    /// Committed declarations when evaluating on Core (`--core`); `None`
+    /// Committed Core state when evaluating on Core (`--core`); `None`
     /// selects the surface evaluator.
-    core_decls: Option<Vec<parlang::Decl>>,
+    core: Option<CoreSession>,
     /// Fixities declared or imported by earlier inputs. Until the first
     /// import, replaced whenever an input parses, even if it then fails to
     /// type check or evaluate; from the first import on, replaced together
@@ -79,7 +80,7 @@ impl ReplState {
         Self {
             env: Environment::new(),
             type_env: TypeEnv::new(),
-            core_decls: None,
+            core: None,
             fixities: FixityTable::default(),
             session: Session::default(),
         }
@@ -88,7 +89,7 @@ impl ReplState {
     /// Creates an empty REPL state that evaluates inputs on the Core machine.
     fn new_core() -> Self {
         Self {
-            core_decls: Some(Vec::new()),
+            core: Some(CoreSession::default()),
             ..Self::new()
         }
     }
@@ -105,8 +106,8 @@ impl ReplState {
                 };
             }
         };
-        let response = if let Some(decls) = self.core_decls.as_mut() {
-            evaluate_core_repl_input(program, decls)
+        let response = if let Some(core) = self.core.as_mut() {
+            evaluate_core_repl_input(&program, core)
         } else {
             evaluate_repl_input(&program, &mut self.env, &mut self.type_env)
         };
@@ -129,30 +130,18 @@ impl ReplState {
 }
 
 /// Evaluates the parsed REPL input `program` on the Core CEK machine against
-/// the committed Core declarations `decls`.
+/// the committed Core state `core`.
 ///
-/// There is no incremental Core API, so the committed declarations plus the
-/// new input are elaborated, linted and run as one whole program; the input's
-/// declarations are appended to `decls` only when that succeeds. A
-/// declaration-only input is evaluated too (with the default body), so a
-/// declaration whose evaluation fails, such as `let x = 1 / 0;`, is rejected
-/// and not committed.
-fn evaluate_core_repl_input(program: Program, decls: &mut Vec<parlang::Decl>) -> ReplResponse {
-    let has_body = program.body.is_some();
-    let candidate = parlang::Program {
-        decls: decls.iter().cloned().chain(program.decls).collect(),
-        body: program.body,
-    };
-    let outcome = parlang::pipeline::run_core(&candidate).map(|text| {
-        if has_body {
-            text.trim_end().to_string()
-        } else {
-            "Declarations added.".to_string()
-        }
+/// Only the input itself is type checked, elaborated, linted and run, against
+/// the types, data types, classes and values earlier inputs committed; `core`
+/// is replaced only when every stage succeeds. Each top-level value of the
+/// input is evaluated before it is committed, so a declaration whose
+/// evaluation fails, such as `let x = 1 / 0;`, is rejected and not committed.
+fn evaluate_core_repl_input(program: &Program, core: &mut CoreSession) -> ReplResponse {
+    let outcome = core.run_input(program).map(|(text, next)| {
+        *core = next;
+        text.unwrap_or_else(|| "Declarations added.".to_string())
     });
-    if outcome.is_ok() {
-        *decls = candidate.decls;
-    }
     ReplResponse {
         type_line: None,
         outcome,
