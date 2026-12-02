@@ -1,6 +1,7 @@
 /// Parser for the `ParLang` language using the combine parser combinator library
 /// This implements a parser for ML-alike functional language syntax
 use crate::ast::{BinOp, Decl, Expr, Literal, Pattern, Program, TypeAnnotation};
+use crate::fixity::{current_fixities, resolve_infix, InfixOp};
 use combine::error::StreamError;
 use combine::parser::char::{alpha_num, letter, string};
 use combine::stream::StreamErrorFor;
@@ -311,6 +312,158 @@ where
     identifier().map(Expr::Var)
 }
 
+/// Characters that may form a symbolic operator, apart from `-`.
+///
+/// `.` is excluded because it introduces projections; `-` is handled by
+/// `operator_symbol` so that it never swallows a literal sign or a comment.
+const OPERATOR_CHARS: &str = "!#$%&*+/<=>?@\\^|~:";
+
+/// Symbolic spellings reserved by the syntax. They are never an infix
+/// operator, an operator value or a binding name, so an infix chain stops in
+/// front of them and `let`, `match`, `do` and type annotations still see them.
+/// Every spelling that starts with `:` is reserved as well (see
+/// `classify_operator`).
+const RESERVED_OPERATORS: &[&str] = &["=", "->", "<-", "=>", "|", ":", "\\", "@", "~"];
+
+/// Left parameter of the eta-expansion of a built-in operator value such as
+/// `(+)`; the `$` prefix makes it unwritable in source programs.
+const OPERATOR_LEFT_PARAM: &str = "$lhs";
+
+/// Right parameter of the eta-expansion of a built-in operator value.
+const OPERATOR_RIGHT_PARAM: &str = "$rhs";
+
+/// Parse the raw spelling of a symbolic operator (maximal munch).
+///
+/// A `-` belongs to the operator only when it is followed by neither a digit
+/// nor another `-`: `x <-1` lexes as `<` then the literal `-1`, and `--`
+/// always starts a comment.
+fn operator_symbol<Input>() -> impl Parser<Input, Output = String>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    many1::<String, _, _>(choice((
+        combine::satisfy(|c: char| OPERATOR_CHARS.contains(c)),
+        // `attempt`: a `-` that starts a literal or a comment must stay
+        // unconsumed for the operand or the comment parser.
+        attempt(token('-').skip(combine::not_followed_by(
+            combine::parser::char::digit().or(token('-')),
+        ))),
+    )))
+}
+
+/// Classify an operator spelling: `None` for a reserved spelling (including
+/// every spelling that starts with `:`, kept free for constructor
+/// operators), a built-in `BinOp` for the ten built-in operators, and a user
+/// operator otherwise.
+fn classify_operator(symbol: &str) -> Option<InfixOp> {
+    if symbol.starts_with(':') || RESERVED_OPERATORS.contains(&symbol) {
+        return None;
+    }
+    let builtin = match symbol {
+        "+" => BinOp::Add,
+        "-" => BinOp::Sub,
+        "*" => BinOp::Mul,
+        "/" => BinOp::Div,
+        "==" => BinOp::Eq,
+        "!=" => BinOp::Neq,
+        "<" => BinOp::Lt,
+        "<=" => BinOp::Le,
+        ">" => BinOp::Gt,
+        ">=" => BinOp::Ge,
+        _ => return Some(InfixOp::User(symbol.to_string())),
+    };
+    Some(InfixOp::Builtin(builtin))
+}
+
+/// Parse an infix operator in operator position: a symbolic operator that is
+/// not reserved, or an identifier between backticks.
+///
+/// Wrapped in `attempt` (once per operator position, as the former comparison
+/// layer was) so a reserved spelling such as `|` or `->` is left unconsumed.
+fn infix_operator<Input>() -> impl Parser<Input, Output = InfixOp>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(choice((
+        operator_symbol().and_then(|symbol: String| {
+            classify_operator(&symbol).ok_or_else(|| {
+                StreamErrorFor::<Input>::unexpected_static_message("reserved operator")
+            })
+        }),
+        between(token('`'), token('`'), identifier()).map(InfixOp::User),
+    )))
+}
+
+/// Eta-expand a built-in operator into a curried two-argument function,
+/// `fun $lhs -> fun $rhs -> $lhs op $rhs`.
+fn eta_expand_builtin(op: BinOp) -> Expr {
+    let body = Expr::BinOp(
+        op,
+        Box::new(Expr::Var(OPERATOR_LEFT_PARAM.to_string())),
+        Box::new(Expr::Var(OPERATOR_RIGHT_PARAM.to_string())),
+    );
+    Expr::Fun(
+        OPERATOR_LEFT_PARAM.to_string(),
+        None,
+        Box::new(Expr::Fun(
+            OPERATOR_RIGHT_PARAM.to_string(),
+            None,
+            Box::new(body),
+        )),
+    )
+}
+
+/// Parse a parenthesised operator used as a value: `(<+>)` is the variable
+/// `<+>`, and a built-in such as `(+)` is eta-expanded. Spaces are allowed
+/// inside the parentheses. Callers wrap it in `attempt` so `(-1)`, `()` and
+/// tuples fall through to `tuple_or_paren`.
+fn operator_value<Input>() -> impl Parser<Input, Output = Expr>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    between(
+        token('(').skip(spaces()),
+        token(')'),
+        operator_symbol().skip(spaces()),
+    )
+    .and_then(|symbol: String| match classify_operator(&symbol) {
+        Some(InfixOp::User(name)) => Ok(Expr::Var(name)),
+        Some(InfixOp::Builtin(op)) => Ok(eta_expand_builtin(op)),
+        None => Err(StreamErrorFor::<Input>::unexpected_static_message(
+            "reserved operator",
+        )),
+    })
+}
+
+/// Parse a binding name: an identifier, or a parenthesised user operator
+/// such as `(<+>)` (spaces allowed inside the parentheses). Built-in and
+/// reserved operators cannot be bound.
+fn binder_name<Input>() -> impl Parser<Input, Output = String>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    identifier().or(
+        // `attempt`: a rejected operator must not commit the enclosing binder.
+        attempt(
+            between(
+                token('(').skip(spaces()),
+                token(')'),
+                operator_symbol().skip(spaces()),
+            )
+            .and_then(|symbol: String| match classify_operator(&symbol) {
+                Some(InfixOp::User(name)) => Ok(name),
+                _ => Err(StreamErrorFor::<Input>::unexpected_static_message(
+                    "built-in or reserved operator cannot be bound",
+                )),
+            }),
+        ),
+    )
+}
+
 /// Parse a constructor name (starts with uppercase)
 fn constructor_name<Input>() -> impl Parser<Input, Output = String>
 where
@@ -410,6 +563,8 @@ parser! {
             attempt(record()),
             attempt(constructor()),  // Try constructor before variable
             attempt(variable()),
+            // `attempt`: `(-1)`, `()` and tuples must fall through to `tuple_or_paren`.
+            attempt(operator_value()),
             attempt(tuple_or_paren()),
         ))
     }
@@ -721,7 +876,7 @@ parser! {
     {
         (
             string("let").skip(spaces()),
-            identifier().skip(spaces()),
+            binder_name().skip(spaces()),
             optional(
                 token(':').skip(spaces())
                     .with(type_annotation().skip(spaces()))
@@ -1144,147 +1299,51 @@ parser! {
     }
 }
 
-// Parse multiplication and division expressions.
-//
-// This parser implements left-associative binary operations with equal precedence:
-// - `*` (multiplication)
-// - `/` (division)
-//
-// # Precedence
-// Higher precedence than addition/subtraction, lower than function application.
-//
-// # Associativity
-// Left-associative: `a * b * c` parses as `(a * b) * c`
-//
-// # Examples
-// - `2 * 3` -> `BinOp(Mul, 2, 3)`
-// - `10 / 2 / 5` -> `BinOp(Div, BinOp(Div, 10, 2), 5)` = `1`
+// Infix-expression layer: a flat chain of application-level operands
+// separated by infix operators. The chain is collected left to right and
+// then resolved into a tree by `crate::fixity::resolve_infix`, using the
+// table returned by `current_fixities()`. Built-in fixities: `*` `/` are
+// infixl 7, `+` `-` are infixl 6, and comparisons are infix 4. User-defined
+// and backtick operators default to infixl 9. A fixity conflict, such as
+// `1 < 2 < 3` (non-associative operators chained together), is reported as
+// a committed parse error.
 parser! {
-    fn mul_expr[Input]()(Input) -> Expr
+    fn infix_expr[Input]()(Input) -> Expr
     where [Input: Stream<Token = char>]
     {
-        let op = choice((
-            token('*').map(|_| BinOp::Mul),
-            token('/').map(|_| BinOp::Div),
-        ));
-
         (
             app_expr().skip(spaces()),
-            many((op.skip(spaces()), app_expr().skip(spaces()))),
+            many((
+                infix_operator().skip(spaces()),
+                app_expr().skip(spaces()),
+            )),
         )
-            .map(|(first, rest): (Expr, Vec<(BinOp, Expr)>)| {
-                rest.into_iter()
-                    .fold(first, |left, (op, right)| {
-                        Expr::BinOp(op, Box::new(left), Box::new(right))
-                    })
+            .and_then(|(first, rest): (Expr, Vec<(InfixOp, Expr)>)| {
+                resolve_infix(&current_fixities(), first, rest)
+                    .map_err(StreamErrorFor::<Input>::message_format)
             })
     }
 }
 
-// Parse addition and subtraction expressions.
+// Top-level expression parser.
 //
-// This parser implements left-associative binary operations with equal precedence:
-// - `+` (addition)
-// - `-` (subtraction)
+// Operator precedence, from lowest to highest:
+//   - comparisons (infix 4)
+//   - `+` `-` (infixl 6)
+//   - `*` `/` (infixl 7)
+//   - user-defined and backtick operators (infixl 9 by default)
+//   - function application
+//   - projection
+//   - atoms
 //
-// # Precedence
-// Lower precedence than multiplication/division, higher than comparisons.
-//
-// # Associativity
-// Left-associative: `a + b - c` parses as `(a + b) - c`
-//
-// # Examples
-// - `1 + 2` -> `BinOp(Add, 1, 2)`
-// - `10 - 3 + 2` -> `BinOp(Add, BinOp(Sub, 10, 3), 2)` = `9`
-parser! {
-    fn add_expr[Input]()(Input) -> Expr
-    where [Input: Stream<Token = char>]
-    {
-        let op = choice((
-            token('+').map(|_| BinOp::Add),
-            token('-').map(|_| BinOp::Sub),
-        ));
-
-        (
-            mul_expr().skip(spaces()),
-            many((op.skip(spaces()), mul_expr().skip(spaces()))),
-        )
-            .map(|(first, rest): (Expr, Vec<(BinOp, Expr)>)| {
-                rest.into_iter()
-                    .fold(first, |left, (op, right)| {
-                        Expr::BinOp(op, Box::new(left), Box::new(right))
-                    })
-            })
-    }
-}
-
-// Parse comparison expressions.
-//
-// This parser implements comparison operations:
-// - `==` (equality)
-// - `!=` (inequality)
-// - `<` (less than)
-// - `<=` (less than or equal)
-// - `>` (greater than)
-// - `>=` (greater than or equal)
-//
-// # Precedence
-// Lowest precedence - comparisons are evaluated last.
-//
-// # Associativity
-// Non-associative: comparison operators cannot be chained.
-// `1 < 2 < 3` is not allowed (unlike in Python).
-//
-// # Examples
-// - `5 > 3` -> `BinOp(Gt, 5, 3)` -> `true`
-// - `1 == 1` -> `BinOp(Eq, 1, 1)` -> `true`
-// - `1 < 2 < 3` -> Parse error (comparisons don't chain)
-parser! {
-    fn cmp_expr[Input]()(Input) -> Expr
-    where [Input: Stream<Token = char>]
-    {
-        let op = choice((
-            attempt(string("==")).map(|_| BinOp::Eq),
-            attempt(string("!=")).map(|_| BinOp::Neq),
-            attempt(string("<=")).map(|_| BinOp::Le),
-            attempt(string(">=")).map(|_| BinOp::Ge),
-            attempt(token('<')).map(|_| BinOp::Lt),
-            attempt(token('>')).map(|_| BinOp::Gt),
-        ));
-
-        (add_expr().skip(spaces()), optional(op.skip(spaces()).and(add_expr())))
-            .map(|(left, rest)| {
-                if let Some((op, right)) = rest {
-                    Expr::BinOp(op, Box::new(left), Box::new(right))
-                } else {
-                    left
-                }
-            })
-    }
-}
-
-// Parse a complete expression.
-//
-// This is the top-level expression parser that handles all expression types.
-// It starts with the lowest precedence operator (assignment) and works up.
-//
-// # Operator Precedence (lowest to highest)
-// 1. Assignment: `:=`
-// 2. Comparisons: `==`, `!=`, `<`, `<=`, `>`, `>=`
-// 3. Addition/Subtraction: `+`, `-`
-// 4. Multiplication/Division: `*`, `/`
-// 5. Function Application: `f x y`
-// 6. Atomic expressions: literals, variables, parenthesized expressions
-//
-// # Examples
-// - `1 + 2 * 3` parses as `1 + (2 * 3)` = `7`
-// - `f x + 1` parses as `(f x) + 1`
+// Examples: `1 + 2 * 3` parses as `1 + (2 * 3)`, and `f x + 1` parses as
+// `(f x) + 1`.
 parser! {
     fn expr[Input]()(Input) -> Expr
     where [Input: Stream<Token = char>]
     {
-        // Top-level expression: delegates to the comparison layer.
-        cmp_expr()
+        // Top-level expression: delegates to the infix-chain layer.
+        infix_expr()
     }
 }
 
@@ -1332,7 +1391,7 @@ parser! {
                 token('}').skip(spaces()),
                 combine::sep_end_by::<Vec<(String, TypeAnnotation)>, _, _, _>(
                     (
-                        identifier().skip(spaces()),
+                        binder_name().skip(spaces()),
                         token(':').skip(spaces()),
                         type_annotation().skip(spaces()),
                     )
@@ -1408,7 +1467,7 @@ parser! {
                 token('}').skip(spaces()),
                 combine::sep_end_by::<Vec<(String, Expr)>, _, _, _>(
                     (
-                        identifier().skip(spaces()),
+                        binder_name().skip(spaces()),
                         token('=').skip(spaces()),
                         expr().skip(spaces()),
                     )
@@ -1437,7 +1496,7 @@ parser! {
             many(attempt(choice((
                 (
                     string("let").skip(spaces()),
-                    identifier().skip(spaces()),
+                    binder_name().skip(spaces()),
                     optional(
                         token(':').skip(spaces())
                             .with(type_annotation().skip(spaces()))
@@ -2595,6 +2654,191 @@ mod tests {
                 panic!("expected annotated Let for {source}, got {expr:?}");
             };
         }
+    }
+
+    fn op_var(name: &str) -> Expr {
+        Expr::Var(name.to_string())
+    }
+
+    fn op_int(n: i64) -> Expr {
+        Expr::Int(n)
+    }
+
+    fn op_bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
+        Expr::BinOp(op, Box::new(lhs), Box::new(rhs))
+    }
+
+    fn op_user(sym: &str, lhs: Expr, rhs: Expr) -> Expr {
+        Expr::App(
+            Box::new(Expr::App(Box::new(op_var(sym)), Box::new(lhs))),
+            Box::new(rhs),
+        )
+    }
+
+    fn op_eta(op: BinOp) -> Expr {
+        Expr::Fun(
+            "$lhs".to_string(),
+            None,
+            Box::new(Expr::Fun(
+                "$rhs".to_string(),
+                None,
+                Box::new(op_bin(op, op_var("$lhs"), op_var("$rhs"))),
+            )),
+        )
+    }
+
+    #[test]
+    fn builtin_levels_are_unchanged() {
+        let expected = op_bin(
+            BinOp::Eq,
+            op_bin(
+                BinOp::Add,
+                op_int(1),
+                op_bin(BinOp::Mul, op_int(2), op_int(3)),
+            ),
+            op_int(7),
+        );
+        assert_eq!(parse("1 + 2 * 3 == 7"), Ok(expected));
+    }
+
+    #[test]
+    fn minus_before_a_digit_stays_with_the_literal() {
+        assert_eq!(
+            parse("a ==-1"),
+            Ok(op_bin(BinOp::Eq, op_var("a"), op_int(-1)))
+        );
+        assert_eq!(
+            parse("a *-2"),
+            Ok(op_bin(BinOp::Mul, op_var("a"), op_int(-2)))
+        );
+    }
+
+    #[test]
+    fn minus_glued_to_a_digit_is_a_negative_literal_argument() {
+        let expected = Expr::App(Box::new(op_var("x")), Box::new(op_int(-1)));
+        assert_eq!(parse("x-1"), Ok(expected));
+    }
+
+    #[test]
+    fn dash_dash_after_an_operator_is_a_comment() {
+        assert_eq!(
+            parse("1 +-- note\n2"),
+            Ok(op_bin(BinOp::Add, op_int(1), op_int(2)))
+        );
+    }
+
+    #[test]
+    fn comparisons_still_do_not_chain() {
+        assert!(parse("1 < 2 < 3").is_err());
+    }
+
+    #[test]
+    fn user_operator_applies_curried() {
+        assert_eq!(
+            parse("a <+> b"),
+            Ok(op_user("<+>", op_var("a"), op_var("b")))
+        );
+    }
+
+    #[test]
+    fn user_operator_is_infixl_9() {
+        assert_eq!(
+            parse("a + b <+> c"),
+            Ok(op_bin(
+                BinOp::Add,
+                op_var("a"),
+                op_user("<+>", op_var("b"), op_var("c"))
+            ))
+        );
+        assert_eq!(
+            parse("a <+> b <+> c"),
+            Ok(op_user(
+                "<+>",
+                op_user("<+>", op_var("a"), op_var("b")),
+                op_var("c")
+            ))
+        );
+        let f_x = Expr::App(Box::new(op_var("f")), Box::new(op_var("x")));
+        let g_y = Expr::App(Box::new(op_var("g")), Box::new(op_var("y")));
+        assert_eq!(parse("f x <+> g y"), Ok(op_user("<+>", f_x, g_y)));
+    }
+
+    #[test]
+    fn backtick_identifier_is_an_infix_application() {
+        let expected = op_bin(
+            BinOp::Mul,
+            op_user("div", op_var("a"), op_var("b")),
+            op_var("c"),
+        );
+        assert_eq!(parse("a `div` b * c"), Ok(expected));
+    }
+
+    #[test]
+    fn parenthesised_user_operator_is_a_variable() {
+        assert_eq!(parse("(<+>)"), Ok(op_var("<+>")));
+        assert_eq!(parse("( <+> )"), Ok(op_var("<+>")));
+    }
+
+    #[test]
+    fn parenthesised_builtin_operator_is_eta_expanded() {
+        assert_eq!(parse("(+)"), Ok(op_eta(BinOp::Add)));
+        assert_eq!(parse("(==)"), Ok(op_eta(BinOp::Eq)));
+    }
+
+    #[test]
+    fn parentheses_around_literals_and_tuples_are_unchanged() {
+        assert_eq!(parse("(-1)"), Ok(op_int(-1)));
+        assert_eq!(parse("()"), Ok(Expr::Tuple(vec![])));
+        assert_eq!(parse("(1, 2)"), Ok(Expr::Tuple(vec![op_int(1), op_int(2)])));
+    }
+
+    #[test]
+    fn let_binds_a_user_operator() {
+        let parsed = parse("let (<+>) = fun x -> fun y -> x in 1 <+> 2");
+        let Ok(Expr::Let(name, _, _, body)) = parsed else {
+            panic!("expected a let expression, got {parsed:?}");
+        };
+        assert_eq!(name, "<+>");
+        assert_eq!(*body, op_user("<+>", op_int(1), op_int(2)));
+    }
+
+    #[test]
+    fn builtin_and_reserved_operators_cannot_be_bound() {
+        assert!(parse("let (+) = 1 in 2").is_err());
+        assert!(parse("let (->) = 1 in 2").is_err());
+    }
+
+    #[test]
+    fn reserved_spellings_are_not_operators() {
+        assert!(parse("a | b").is_err());
+        assert!(parse("a -> b").is_err());
+        assert!(parse("(|)").is_err());
+        assert!(parse("a :: b").is_err());
+    }
+
+    #[test]
+    fn top_level_declarations_bind_operators() {
+        let source = "class Sem a where { (<+>) : a -> a -> a };\n\
+                      instance Sem Int where { (<+>) = fun x -> fun y -> x + y };\n\
+                      let (|>) = fun x -> fun f -> f x;\n\
+                      1 <+> 2 |> (fun n -> n)";
+        let program = parse_program(source).expect("program should parse");
+        assert!(matches!(
+            &program.decls[0],
+            Decl::Class { methods, .. } if methods[0].0 == "<+>"
+        ));
+        assert!(matches!(
+            &program.decls[1],
+            Decl::Instance { methods, .. } if methods[0].0 == "<+>"
+        ));
+        assert!(matches!(&program.decls[2], Decl::Let { name, .. } if name == "|>"));
+        let Some(Expr::App(outer, _)) = &program.body else {
+            panic!("expected an application body, got {:?}", program.body);
+        };
+        let Expr::App(head, _) = outer.as_ref() else {
+            panic!("expected a curried application, got {outer:?}");
+        };
+        assert_eq!(**head, op_var("|>"));
     }
 
     #[test]

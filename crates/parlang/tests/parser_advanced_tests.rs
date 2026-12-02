@@ -579,12 +579,12 @@ fn test_reference_syntax_no_longer_parses() {
     );
 
     // `!x`: the unary deref parser is gone and no `atom` alternative starts
-    // with `!` (the only surviving `!` is inside `string("!=")`), so there is
-    // no producer for a leading `!` and this must fail outright.
+    // with `!` (`!` only appears inside infix operators such as `!=`), so
+    // there is no producer for a leading `!` and this must fail outright.
     assert!(parse("!x").is_err());
 
-    // `x := 5`: `:=` has no producer, so `x` parses as the body and `:= 5` is
-    // left over as trailing input. `parse()` requires the entire input to be
-    // consumed, so this must also fail.
+    // `x := 5`: operator spellings that start with `:` are reserved, so `x`
+    // parses as the body and `:= 5` is left over as trailing input. `parse()`
+    // requires the entire input to be consumed, so this must also fail.
     assert!(parse("x := 5").is_err());
 }
