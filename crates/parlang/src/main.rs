@@ -1217,6 +1217,32 @@ mod tests {
     }
 
     #[test]
+    fn repls_print_imported_lists_with_source_names() {
+        let lib = temp_program(
+            "repl_list_lib",
+            "data List a = Nil | Cons a (List a);\nlet hello = \"hi\";",
+        );
+        let import = format!("import \"{}\";", lib.display());
+        let mut core = ReplState::new_core();
+        assert!(core.eval_input(&import).outcome.is_ok());
+        assert_eq!(core.eval_input("hello").outcome, Ok("\"hi\"".to_string()));
+        let mut surface = ReplState::new();
+        assert!(surface.eval_input(&import).outcome.is_ok());
+        let shown = surface.eval_input("hello");
+        let type_line = shown.type_line.unwrap_or_default();
+        assert!(
+            type_line.contains("List") && !type_line.contains('#'),
+            "{type_line}"
+        );
+        let value = shown.outcome.unwrap_or_default();
+        assert!(
+            value.contains("Cons('h'") && !value.contains('#'),
+            "{value}"
+        );
+        let _ = std::fs::remove_file(&lib);
+    }
+
+    #[test]
     fn banner_lines_match_main_output() {
         let version = env!("CARGO_PKG_VERSION");
         let head = format!("ParLang v{version} - A small ML-alike functional language\n");
