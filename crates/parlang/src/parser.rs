@@ -487,11 +487,171 @@ where
     constructor_name().map(|name| Expr::Constructor(name, vec![]))
 }
 
-/// Parse a tuple or parenthesized expression
-/// This handles:
-/// - () -> empty tuple
-/// - (expr) -> parenthesized expression (not a tuple)
-/// - (expr, expr, ...) -> tuple with 2+ elements
+/// Name of the parameter bound by a desugared operator section. It begins
+/// with `$`, which the lexer never accepts in an identifier, so user code
+/// cannot write or capture it.
+const SECTION_PARAM: &str = "$sec";
+
+/// The first element read inside parentheses, before any `,`.
+enum ParenItem {
+    /// An ordinary expression, such as `e` or `a + b`.
+    Plain(Expr),
+    /// A desugared left section, such as `(a +)`. It cannot be a tuple element.
+    LeftSection(Expr),
+}
+
+/// Returns the `(left, right)` operands of a resolved infix node at the root
+/// of `expr`. Handles `Expr::BinOp` and a user operator applied as
+/// `App(App(Var op, l), r)`.
+fn root_operands(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    match expr {
+        Expr::BinOp(_, lhs, rhs) => Some((lhs, rhs)),
+        Expr::App(fun, rhs) => match fun.as_ref() {
+            Expr::App(head, lhs) if matches!(head.as_ref(), Expr::Var(_)) => Some((lhs, rhs)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Returns `true` when `expr` is exactly the `SECTION_PARAM` placeholder.
+fn is_section_param(expr: &Expr) -> bool {
+    matches!(expr, Expr::Var(name) if name == SECTION_PARAM)
+}
+
+/// Builds `fun $sec -> body` with no parameter annotation.
+fn section_fun(body: Expr) -> Expr {
+    Expr::Fun(SECTION_PARAM.to_string(), None, Box::new(body))
+}
+
+/// Turns the left section `(first op1 e1 ... op)` into
+/// `fun $sec -> first op1 e1 ... op $sec`. The section operator `op` must
+/// end up at the root of the resolved tree.
+fn resolve_left_section(
+    first: Expr,
+    mut rest: Vec<(InfixOp, Expr)>,
+    op: InfixOp,
+) -> Result<Expr, String> {
+    rest.push((op, Expr::Var(SECTION_PARAM.to_string())));
+    let tree = resolve_infix(&current_fixities(), first, rest).map_err(|err| err.to_string())?;
+    match root_operands(&tree) {
+        Some((_, rhs)) if is_section_param(rhs) => Ok(section_fun(tree)),
+        _ => Err(
+            "section operand must bind tighter than the section operator; add parentheses"
+                .to_string(),
+        ),
+    }
+}
+
+/// Turns the right section `(op e1 op2 e2 ...)` into
+/// `fun $sec -> $sec op e1 op2 e2 ...`. The section operator `op` must end up
+/// at the root of the resolved tree. `(- e)` is rejected because there is no
+/// unary minus to fall back on.
+fn resolve_right_section(
+    op: InfixOp,
+    first: Expr,
+    rest: Vec<(InfixOp, Expr)>,
+) -> Result<Expr, String> {
+    if matches!(op, InfixOp::Builtin(BinOp::Sub)) {
+        return Err("(- e) is not a section; use (fun x -> x - e)".to_string());
+    }
+    let mut chain = Vec::with_capacity(rest.len() + 1);
+    chain.push((op, first));
+    chain.extend(rest);
+    let tree = resolve_infix(
+        &current_fixities(),
+        Expr::Var(SECTION_PARAM.to_string()),
+        chain,
+    )
+    .map_err(|err| err.to_string())?;
+    match root_operands(&tree) {
+        Some((lhs, _)) if is_section_param(lhs) => Ok(section_fun(tree)),
+        _ => Err(
+            "section operand must bind tighter than the section operator; add parentheses"
+                .to_string(),
+        ),
+    }
+}
+
+/// Classifies the operand list after the first operand of a paren element.
+/// Returns the resolved operator chain, or a left section when only the last
+/// operand is missing.
+fn classify_paren_chain(
+    first: Expr,
+    rest: Vec<(InfixOp, Option<Expr>)>,
+) -> Result<ParenItem, String> {
+    let missing = rest.iter().filter(|(_, rhs)| rhs.is_none()).count();
+    let last_missing = rest.last().is_some_and(|(_, rhs)| rhs.is_none());
+    if missing == 0 {
+        let chain = rest
+            .into_iter()
+            .filter_map(|(op, rhs)| rhs.map(|operand| (op, operand)))
+            .collect();
+        let tree =
+            resolve_infix(&current_fixities(), first, chain).map_err(|err| err.to_string())?;
+        return Ok(ParenItem::Plain(tree));
+    }
+    if missing > 1 || !last_missing {
+        return Err("operator is missing its right operand".to_string());
+    }
+    let mut chain = rest;
+    let Some((section_op, _)) = chain.pop() else {
+        return Err("operator is missing its right operand".to_string());
+    };
+    let complete = chain
+        .into_iter()
+        .filter_map(|(op, rhs)| rhs.map(|operand| (op, operand)))
+        .collect();
+    resolve_left_section(first, complete, section_op).map(ParenItem::LeftSection)
+}
+
+/// Parses the first element inside parentheses: an operator chain whose final
+/// operand may be missing, which makes it a left section.
+fn paren_element<Input>() -> impl Parser<Input, Output = ParenItem>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    (
+        app_expr().skip(spaces()),
+        many((
+            infix_operator().skip(spaces()),
+            optional(app_expr().skip(spaces())),
+        )),
+    )
+        .and_then(|(first, rest): (Expr, Vec<(InfixOp, Option<Expr>)>)| {
+            classify_paren_chain(first, rest).map_err(StreamErrorFor::<Input>::message_format)
+        })
+}
+
+/// Parses the body of a right section `op e1 op2 e2 ...` that follows `(`.
+/// It fails without consuming input when no operator comes next; a negative
+/// literal such as `-1` is never lexed as an operator.
+fn right_section<Input>() -> impl Parser<Input, Output = Expr>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    (
+        infix_operator().skip(spaces()),
+        app_expr().skip(spaces()),
+        many((infix_operator().skip(spaces()), app_expr().skip(spaces()))),
+    )
+        .and_then(|(op, first, rest): (InfixOp, Expr, Vec<(InfixOp, Expr)>)| {
+            resolve_right_section(op, first, rest).map_err(StreamErrorFor::<Input>::message_format)
+        })
+}
+
+/// Parse a tuple or parenthesized expression.
+///
+/// Accepts:
+/// - `()` (the empty tuple)
+/// - `(e)` (grouping)
+/// - `(e1, e2, ...)` (tuples)
+/// - right sections `(op e)`, which become `fun $sec -> $sec op e`
+/// - left sections `(e op)`, which become `fun $sec -> e op $sec`
+///
+/// `(- e)` is not a section. A section cannot be a tuple element.
 fn tuple_or_paren<Input>() -> impl Parser<Input, Output = Expr>
 where
     Input: Stream<Token = char>,
@@ -500,31 +660,32 @@ where
     between(
         token('(').skip(spaces()),
         token(')'),
-        // Try to parse comma-separated expressions
-        (
-            optional(expr().skip(spaces())),
-            many(token(',').skip(spaces()).with(expr().skip(spaces()))),
-        )
-            .map(|(first_opt, rest): (Option<Expr>, Vec<Expr>)| {
-                match first_opt {
-                    None => {
-                        // Empty parens: ()
-                        Expr::Tuple(vec![])
-                    }
-                    Some(first) => {
-                        if rest.is_empty() {
-                            // Single element with no comma: (expr)
-                            // This is a parenthesized expression, not a tuple
-                            first
-                        } else {
-                            // Multiple elements: (expr, expr, ...)
-                            let mut elements = vec![first];
-                            elements.extend(rest);
-                            Expr::Tuple(elements)
+        choice((
+            right_section(),
+            (
+                optional(paren_element()),
+                many(token(',').skip(spaces()).with(expr().skip(spaces()))),
+            )
+                .and_then(|(first, rest): (Option<ParenItem>, Vec<Expr>)| {
+                    let result = match first {
+                        None => Ok(Expr::Tuple(vec![])),
+                        Some(ParenItem::Plain(item) | ParenItem::LeftSection(item))
+                            if rest.is_empty() =>
+                        {
+                            Ok(item)
                         }
-                    }
-                }
-            }),
+                        Some(ParenItem::LeftSection(_)) => {
+                            Err("a section cannot be a tuple element; parenthesise it".to_string())
+                        }
+                        Some(ParenItem::Plain(item)) => {
+                            let mut items = vec![item];
+                            items.extend(rest);
+                            Ok(Expr::Tuple(items))
+                        }
+                    };
+                    result.map_err(StreamErrorFor::<Input>::message_format)
+                }),
+        )),
     )
 }
 
@@ -2839,6 +3000,83 @@ mod tests {
             panic!("expected a curried application, got {outer:?}");
         };
         assert_eq!(**head, op_var("|>"));
+    }
+
+    fn sec(body: Expr) -> Expr {
+        Expr::Fun("$sec".to_string(), None, Box::new(body))
+    }
+
+    #[test]
+    fn right_builtin_section() {
+        let want = sec(op_bin(BinOp::Add, op_var("$sec"), op_int(1)));
+        assert_eq!(parse("(+ 1)").unwrap(), want);
+    }
+
+    #[test]
+    fn left_builtin_section() {
+        let want = sec(op_bin(BinOp::Add, op_int(1), op_var("$sec")));
+        assert_eq!(parse("(1 +)").unwrap(), want);
+    }
+
+    #[test]
+    fn user_operator_sections() {
+        let right = sec(op_user("<+>", op_var("$sec"), op_var("b")));
+        assert_eq!(parse("(<+> b)").unwrap(), right);
+        let left = sec(op_user("<+>", op_var("a"), op_var("$sec")));
+        assert_eq!(parse("(a <+>)").unwrap(), left);
+    }
+
+    #[test]
+    fn backtick_sections() {
+        let right = sec(op_user("div", op_var("$sec"), op_int(2)));
+        assert_eq!(parse("(`div` 2)").unwrap(), right);
+        let left = sec(op_user("div", op_int(10), op_var("$sec")));
+        assert_eq!(parse("(10 `div`)").unwrap(), left);
+    }
+
+    #[test]
+    fn section_operands_follow_fixity() {
+        let product = op_bin(BinOp::Mul, op_var("a"), op_var("b"));
+        let left = sec(op_bin(BinOp::Add, product.clone(), op_var("$sec")));
+        assert_eq!(parse("(a * b +)").unwrap(), left);
+        let right = sec(op_bin(BinOp::Add, op_var("$sec"), product));
+        assert_eq!(parse("(+ a * b)").unwrap(), right);
+        assert!(parse("(a + b *)").is_err());
+        assert!(parse("(* a + b)").is_err());
+        assert!(parse("(+ b + c)").is_err());
+    }
+
+    #[test]
+    fn minus_is_not_a_section() {
+        assert!(parse("(- 1)").is_err());
+        assert!(parse("(- x)").is_err());
+        assert_eq!(parse("(-1)").unwrap(), op_int(-1));
+    }
+
+    #[test]
+    fn malformed_sections_are_errors() {
+        assert!(parse("(a +, b)").is_err());
+        assert!(parse("(a + + b)").is_err());
+    }
+
+    #[test]
+    fn parens_and_tuples_still_parse() {
+        let sum = op_bin(BinOp::Add, op_var("a"), op_var("b"));
+        assert_eq!(parse("(a + b)").unwrap(), sum);
+        let tuple = Expr::Tuple(vec![op_int(1), op_bin(BinOp::Add, op_int(2), op_int(3))]);
+        assert_eq!(parse("(1, 2 + 3)").unwrap(), tuple);
+        let inner = sec(op_bin(BinOp::Add, op_var("$sec"), op_int(1)));
+        assert_eq!(parse("((+ 1))").unwrap(), inner);
+    }
+
+    #[test]
+    fn section_in_application() {
+        let section = sec(op_bin(BinOp::Add, op_var("$sec"), op_int(1)));
+        let want = Expr::App(
+            Box::new(Expr::App(Box::new(op_var("f")), Box::new(section))),
+            Box::new(op_var("x")),
+        );
+        assert_eq!(parse("f (+ 1) x").unwrap(), want);
     }
 
     #[test]
