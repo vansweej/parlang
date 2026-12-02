@@ -1,0 +1,6 @@
+-- Qualified references: S.name is name from the import aliased S.
+-- A qualified import adds nothing to the unqualified scope.
+import qualified "stdlib.par" as S;
+import "stdlib.par" as T (compose);
+let answer = T.compose S.double S.triple 7;
+S.max answer (compose S.abs S.triple (0 - 1))

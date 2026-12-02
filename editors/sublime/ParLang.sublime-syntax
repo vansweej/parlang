@@ -24,9 +24,11 @@ contexts:
       scope: keyword.control.parlang
     - match: '\b(true|false)\b'
       scope: constant.language.boolean.parlang
+    - match: '\b[A-Z][A-Za-z0-9_]*\.(?=[A-Za-z!#$%&*+\-/<=>?@\\^|~:])'
+      scope: entity.name.type.parlang
     - match: '\b[A-Z][A-Za-z0-9_]*\b'
       scope: entity.name.type.parlang
-    - match: '`[A-Za-z_][A-Za-z0-9_]*`'
+    - match: '`([A-Z][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*`'
       scope: keyword.operator.backtick.parlang
     - match: '[-!#$%&*+/<=>?@\\^|~]+'
       scope: keyword.operator.parlang

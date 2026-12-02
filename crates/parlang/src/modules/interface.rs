@@ -672,22 +672,25 @@ impl Exporter<'_> {
     fn entity(&mut self, name: &str, members: &Members) -> Result<(), ModuleError> {
         let key = self.key;
         let scope = self.scope;
-        let (local, ty, class, imported) = if let Some((names, local)) = qualified_names(key, scope, name)? { (
-            local,
-            unique_entry(key, name, names.types.get(local))?,
-            unique_entry(key, name, names.classes.get(local))?,
-            Some(names),
-        ) } else {
-            let ty = match self.own.types.get(name) {
-                Some(entry) => Some((entry.origin.clone(), entry.constructors.clone())),
-                None => unique_entry(key, name, scope.unqualified.types.get(name))?,
+        let (local, ty, class, imported) =
+            if let Some((names, local)) = qualified_names(key, scope, name)? {
+                (
+                    local,
+                    unique_entry(key, name, names.types.get(local))?,
+                    unique_entry(key, name, names.classes.get(local))?,
+                    Some(names),
+                )
+            } else {
+                let ty = match self.own.types.get(name) {
+                    Some(entry) => Some((entry.origin.clone(), entry.constructors.clone())),
+                    None => unique_entry(key, name, scope.unqualified.types.get(name))?,
+                };
+                let class = match self.own.classes.get(name) {
+                    Some(entry) => Some((entry.origin.clone(), entry.methods.clone())),
+                    None => unique_entry(key, name, scope.unqualified.classes.get(name))?,
+                };
+                (name, ty, class, None)
             };
-            let class = match self.own.classes.get(name) {
-                Some(entry) => Some((entry.origin.clone(), entry.methods.clone())),
-                None => unique_entry(key, name, scope.unqualified.classes.get(name))?,
-            };
-            (name, ty, class, None)
-        };
         if ty.is_none() && class.is_none() {
             return Err(unknown_export(key, name));
         }
