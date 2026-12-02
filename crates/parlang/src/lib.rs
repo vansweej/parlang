@@ -38,6 +38,7 @@ pub mod eval;
 pub mod fixity;
 mod kind_check;
 pub mod match_coverage;
+pub mod modules;
 pub mod parser;
 pub mod pipeline;
 pub mod typechecker;
