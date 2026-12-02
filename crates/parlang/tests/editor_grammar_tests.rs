@@ -364,6 +364,8 @@ fn tree_sitter_highlight_captures() {
         ("x", "property"),
         ("true", "boolean"),
         ("<=", "operator"),
+        ("|>", "operator"),
+        ("`max`", "operator"),
         ("step", "variable.parameter"),
     ];
 
@@ -489,6 +491,8 @@ fn sublime_bat_colors() {
         ("inner", "#FF0606"),
         ("Circle", "#FF0808"),
         ("<=", "#FF0909"),
+        ("|>", "#FF0909"),
+        ("`max`", "#FF0909"),
     ];
 
     let mut mismatches = Vec::new();

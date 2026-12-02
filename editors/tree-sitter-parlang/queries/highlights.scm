@@ -15,6 +15,7 @@
 (identifier) @variable
 (wildcard) @variable.builtin
 (operator) @operator
+(backtick_operator) @operator
 ["(" ")" "{" "}"] @punctuation.bracket
 ["," ";" ":" "|" "->" "=>" "=" "."] @punctuation.delimiter
 

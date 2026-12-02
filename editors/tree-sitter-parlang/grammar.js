@@ -27,6 +27,7 @@ module.exports = grammar({
       $.identifier,
       $.wildcard,
       $.operator,
+      $.backtick_operator,
       'in',
       'if',
       'then',
@@ -54,7 +55,13 @@ module.exports = grammar({
       'infixr',
     ),
 
-    let_binding: $ => seq('let', field('name', $.identifier)),
+    let_binding: $ => seq(
+      'let',
+      choice(
+        field('name', $.identifier),
+        seq('(', field('name', choice($.operator, $.backtick_operator)), ')'),
+      ),
+    ),
 
     fun_binding: $ => seq('fun', optional('('), field('parameter', $.identifier)),
 
@@ -89,7 +96,11 @@ module.exports = grammar({
 
     boolean: $ => choice('true', 'false'),
 
-    operator: $ => choice('+', '-', '*', '/', '==', '!=', '<=', '>=', '<-', '<', '>'),
+    // Any run of operator characters. Unlike the parser this also swallows a
+    // '-' before a digit or another '-' inside a run; highlighting only.
+    operator: $ => /[!#$%&*+\-\/<=>?@\\^|~:]+/,
+
+    backtick_operator: $ => seq('`', field('name', $.identifier), '`'),
 
     escape_sequence: $ => token.immediate(/\\[ntr\\"'0]/),
 
