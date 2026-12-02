@@ -81,6 +81,7 @@ integration tests.
 | `typed_ast.rs` | Typed AST produced by `typecheck_typed` and friends; `typed_program_to_text` renders it |
 | `match_coverage.rs` | Sound type-check-time match exhaustiveness checker (`check_match`); non-exhaustive matches are a `NonExhaustiveMatch` type error |
 | `elaborate.rs` | Typed AST to Core IR elaborator (`elaborate_program`, `check_elaborated`); see `docs/MODULE_ELABORATE.md` |
+| `modules.rs`, `modules/` | Module system: import graph loading (`load_graph`; search path = importer's directory, `PARLANG_PATH`, embedded std), module interfaces, import scopes and export lists |
 | `eval.rs` | Tree-walking interpreter; `eval()`, `Value`, `Environment` |
 | `dot.rs` | AST → Graphviz DOT |
 | `main.rs` | `clap` CLI + `rustyline` REPL |

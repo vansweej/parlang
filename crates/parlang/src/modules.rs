@@ -21,10 +21,13 @@
 //! directory first, then the `PARLANG_PATH` entries, then the embedded
 //! standard library (`STD_MODULES`).
 
+mod graph;
 mod interface;
 mod source;
 
 use std::fmt;
+
+pub use graph::{load_graph, LoadedModule, ModuleGraph, ROOT_KEY};
 
 pub use interface::{
     export_interface, import_scope, own_interface, ClassEntry, Interface, Names, Origin,
