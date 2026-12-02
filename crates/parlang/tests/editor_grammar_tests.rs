@@ -367,6 +367,8 @@ fn tree_sitter_highlight_captures() {
         ("|>", "operator"),
         ("`max`", "operator"),
         ("step", "variable.parameter"),
+        ("qualified", "keyword.import"),
+        ("hiding", "keyword.import"),
     ];
 
     let mut missing = Vec::new();
@@ -493,6 +495,7 @@ fn sublime_bat_colors() {
         ("<=", "#FF0909"),
         ("|>", "#FF0909"),
         ("`max`", "#FF0909"),
+        ("hiding", "#FF0101"),
     ];
 
     let mut mismatches = Vec::new();
