@@ -232,9 +232,11 @@ fn with_file_program(
 ) -> Result<String, String> {
     let contents =
         fs::read_to_string(file).map_err(|e| format!("Failed to read file '{file}': {e}"))?;
-    if let Some(linked) = parlang::pipeline::link_file_imports(Path::new(file), &contents)? { action(&linked.program)
-    .map(|text| linked.demangle(&text))
-    .map_err(|text| linked.demangle(&text)) } else {
+    if let Some(linked) = parlang::pipeline::link_file_imports(Path::new(file), &contents)? {
+        action(&linked.program)
+            .map(|text| linked.demangle(&text))
+            .map_err(|text| linked.demangle(&text))
+    } else {
         let program = parse_program(&contents).map_err(|e| format!("Parse error: {e}"))?;
         action(&program)
     }

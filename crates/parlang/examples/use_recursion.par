@@ -1,5 +1,5 @@
-load "examples/recursion.par"
-in let f5 = factorial 5
+import "recursion.par";
+let f5 = factorial 5
 in let f10 = factorial 10
 in let fib10 = fibonacci 10
 in let sum100 = sum_to_n 0 100
