@@ -2003,6 +2003,24 @@ fn declared_fixities(program: &Program) -> Result<FixityTable, String> {
     Ok(table)
 }
 
+/// Parse `input` in a single lenient pass with an empty fixity table.
+///
+/// The header, the imports and the names of the top-level declarations are
+/// exact, even when the file uses operators whose fixities come from its
+/// imports; only the grouping of user-operator chains inside expressions may
+/// differ from the final parse. The module loader uses this outline to find
+/// the imports and the module's own names before it knows the imported
+/// fixities.
+///
+/// # Errors
+///
+/// Returns an error for invalid syntax or unexpected trailing input.
+pub fn parse_outline(input: &str) -> Result<Program, String> {
+    let (program, _) =
+        with_parse_state(FixityTable::default(), true, || parse_with_installed(input));
+    program
+}
+
 /// Run the program parser with the currently installed fixity state.
 ///
 /// # Errors
@@ -3636,6 +3654,38 @@ mod tests {
         let src = "let modulo = 1;\nlet importance = 2;\nmodulo + importance";
         let program = parse_program(src).unwrap();
         assert_eq!(program.decls.len(), 2);
+    }
+
+    #[test]
+    fn parse_outline_reads_imports_before_fixities_are_known() {
+        let src = "module (x);\nimport \"a.par\";\nimport qualified \"b.par\" as B (f);\nlet x = 1 ++ 2 ++ 3;\nx";
+        let outline = parse_outline(src).unwrap();
+        assert_eq!(outline.decls.len(), 4);
+        let imports: Vec<ImportDecl> = outline
+            .decls
+            .into_iter()
+            .filter_map(|decl| match decl {
+                Decl::Import(import) => Some(import),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            imports,
+            vec![
+                ImportDecl {
+                    path: "a.par".to_string(),
+                    qualified: false,
+                    alias: None,
+                    items: ImportList::All,
+                },
+                ImportDecl {
+                    path: "b.par".to_string(),
+                    qualified: true,
+                    alias: Some("B".to_string()),
+                    items: ImportList::Only(vec![ImportItem::Value("f".to_string())]),
+                },
+            ]
+        );
     }
 
     #[test]
