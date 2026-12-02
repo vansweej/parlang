@@ -297,19 +297,20 @@ with Haddock-style attachment deferred to a later language slice.
 
 ```ebnf
 (* Programs *)
-program ::= (let_binding)* [expression]
+program ::= (let_binding | fixity_decl)* [expression]
 
 (* Top-level declarations *)
-let_binding ::= "let" identifier [':' type_expr] '=' expression ';'
+let_binding ::= "let" binder [':' type_expr] '=' expression ';'
+
+binder ::= identifier | '(' operator ')'
+
+fixity_decl ::= ("infixl" | "infixr" | "infix") digit infix_op (',' infix_op)* ';'
 
 (* Expressions *)
-expression ::= comparison_expr
+(* An operator chain is read flat and resolved by fixity, see 6.1 *)
+expression ::= application_expr (infix_op application_expr)*
 
-comparison_expr ::= additive_expr (comparison_op additive_expr)?
-
-additive_expr ::= multiplicative_expr (('+' | '-') multiplicative_expr)*
-
-multiplicative_expr ::= application_expr (('*' | '/') application_expr)*
+infix_op ::= operator | '`' identifier '`'
 
 application_expr ::= projection_expr+
 
@@ -341,6 +342,9 @@ atom ::= integer
 tuple_expr ::= '(' ')'                                    (* empty tuple *)
              | '(' expression ')'                         (* parenthesized expr *)
              | '(' expression (',' expression)+ ')'       (* tuple with 2+ elements *)
+             | '(' operator ')'                           (* operator as a value *)
+             | '(' infix_op expression ')'                (* right section *)
+             | '(' expression infix_op ')'                (* left section *)
 
 (* Compound expressions *)
 let_expr ::= "let" identifier '=' expression "in" expression
@@ -384,7 +388,10 @@ type_atom ::= "Int"
             | '(' type_expr ')'         (* parenthesized type *)
 
 (* Operators *)
-comparison_op ::= "==" | "!=" | "<=" | ">=" | '<' | '>'
+operator ::= op_char+          (* not a reserved spelling, see 2.2.7 *)
+
+op_char ::= '!' | '#' | '$' | '%' | '&' | '*' | '+' | '-' | '/' | '<' | '='
+          | '>' | '?' | '@' | '\' | '^' | '|' | '~' | ':'
 
 (* Literals *)
 integer ::= '-'? digit+
@@ -2115,21 +2122,20 @@ in sign (-42)
 ### E.1 Complete EBNF
 
 ```ebnf
-program         ::= expr
+program         ::= fixity_decl* expr
 
-expr            ::= cmp_expr
+fixity_decl     ::= ( 'infixl' | 'infixr' | 'infix' ) digit infix_op ( ',' infix_op )* ';'
 
-cmp_expr        ::= add_expr ( cmp_op add_expr )?
+expr            ::= app_expr ( infix_op app_expr )*
 
-add_expr        ::= mul_expr ( ('+' | '-') mul_expr )*
-
-mul_expr        ::= app_expr ( ('*' | '/') app_expr )*
+infix_op        ::= operator | '`' identifier '`'
 
 app_expr        ::= primary_expr+
 
 primary_expr    ::= atom | let_expr | if_expr | fun_expr
 
 atom            ::= integer | boolean | identifier | '(' expr ')'
+                  | '(' operator ')' | '(' infix_op expr ')' | '(' expr infix_op ')'
 
 let_expr        ::= 'let' identifier '=' expr 'in' expr
 
@@ -2137,7 +2143,10 @@ if_expr         ::= 'if' expr 'then' expr 'else' expr
 
 fun_expr        ::= 'fun' identifier '->' expr
 
-cmp_op          ::= '==' | '!=' | '<=' | '>=' | '<' | '>'
+operator        ::= op_char+          (not a reserved spelling, see 2.2.7)
+
+op_char         ::= '!' | '#' | '$' | '%' | '&' | '*' | '+' | '-' | '/' | '<'
+                  | '=' | '>' | '?' | '@' | '\' | '^' | '|' | '~' | ':'
 
 integer         ::= '-'? digit+
 
