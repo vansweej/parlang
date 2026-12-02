@@ -1,12 +1,14 @@
 //! Shared Core pipeline used by the parlang and parlang-driver binaries: elaborate, lint, run, dump and trace on Core.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 
 use crate::dictionary::{erase_program, insert_dictionaries, EraseError};
+use crate::elaborate::{ElabError, ElabSession};
 use crate::modules::{link, load_graph, FsSource, Linked};
 use crate::parser::parse_outline;
-use crate::typechecker::TypeEnv;
+use crate::typechecker::{TypeEnv, TypeError};
 use crate::typed_ast::{TypedDecl, TypedProgram};
 use crate::{
     check_elaborated, elaborate_program, typecheck_program_typed_with_env, Decl, Elaborated,
@@ -127,6 +129,105 @@ pub fn run_core(program: &Program) -> Result<String, String> {
     let elab = core_of_program(program)?;
     let value = eval(&elab.term, &Environment::new()).map_err(|e| format!("eval error: {e}"))?;
     Ok(with_newline(render_value(&value, &elab.ty, &elab.env)))
+}
+
+/// Core REPL state kept across inputs: the type environment, the
+/// elaboration session and the values of every committed global.
+#[derive(Clone, Default)]
+pub struct CoreSession {
+    /// Types of the committed globals, data types and classes.
+    type_env: TypeEnv,
+    /// Elaborator state and the Core types of the committed globals.
+    elab: ElabSession,
+    /// Values of the committed globals.
+    values: Environment,
+    /// Top-level data type and type alias names declared so far.
+    type_names: BTreeSet<String>,
+    /// Data constructor names declared so far.
+    constructors: BTreeSet<String>,
+}
+
+impl CoreSession {
+    /// Rejects a top-level data type, type alias or constructor that an
+    /// earlier input already declared, with the type checker's messages, and
+    /// records the names `program` declares.
+    fn declare_types(&mut self, program: &Program) -> Result<(), String> {
+        for decl in &program.decls {
+            let (name, ctors) = match decl {
+                Decl::Data {
+                    name, constructors, ..
+                } => (name, constructors.as_slice()),
+                Decl::TypeAlias { name, .. } => (name, [].as_slice()),
+                _ => continue,
+            };
+            if self.type_names.contains(name) {
+                let error = TypeError::DuplicateTypeName(name.clone());
+                return Err(format!("type error: {error}"));
+            }
+            if let Some((ctor, _)) = ctors
+                .iter()
+                .find(|(ctor, _)| self.constructors.contains(ctor))
+            {
+                let error = TypeError::DuplicateConstructor(ctor.clone());
+                return Err(format!("type error: {error}"));
+            }
+            self.type_names.insert(name.clone());
+            self.constructors
+                .extend(ctors.iter().map(|(ctor, _)| ctor.clone()));
+        }
+        Ok(())
+    }
+
+    /// Type checks, elaborates, lints and runs REPL input `program` against
+    /// what earlier inputs committed, without processing them again. Each
+    /// top-level value is linted and evaluated in order, so a
+    /// declaration-only input is evaluated too. Returns the rendered value of
+    /// the body (`None` without one) and the session to commit.
+    ///
+    /// # Errors
+    ///
+    /// The messages of [`run_core`]: `type error: ...`, the type-class
+    /// `load` message, `dictionary insertion error: ...`,
+    /// `elaboration error: ...`, `lint error: ...` and `eval error: ...`.
+    pub fn run_input(&self, program: &Program) -> Result<(Option<String>, CoreSession), String> {
+        let mut next = self.clone();
+        next.declare_types(program)?;
+        let typed = typecheck_program_typed_with_env(program, &mut next.type_env)
+            .map_err(|e| format!("type error: {e}"))?;
+        if let Some(reason) = crate::typed_ast::class_load_conflict(&typed) {
+            return Err(reason);
+        }
+        let translated = insert_dictionaries(&typed, &next.type_env)
+            .map_err(|e| format!("dictionary insertion error: {e}"))?;
+        let input = next
+            .elab
+            .elaborate_input(&translated)
+            .map_err(|e| format!("elaboration error: {e}"))?;
+        for (name, term) in &input.globals {
+            let ty = next
+                .elab
+                .lint(term)
+                .map_err(|e| format!("lint error: {e}"))?;
+            let value = eval(term, &next.values).map_err(|e| format!("eval error: {e}"))?;
+            next.elab.add_global(name, ty);
+            next.values = next.values.extend(name, value);
+        }
+        let Some(body) = &input.body else {
+            return Ok((None, next));
+        };
+        let core = next
+            .elab
+            .lint(body)
+            .map_err(|e| format!("lint error: {e}"))?;
+        if !core.alpha_eq(&input.ty) {
+            let surface = input.ty.clone();
+            let mismatch = ElabError::TypeMismatch { surface, core };
+            return Err(format!("lint error: {mismatch}"));
+        }
+        let value = eval(body, &next.values).map_err(|e| format!("eval error: {e}"))?;
+        let text = render_value(&value, &input.ty, next.elab.env());
+        Ok((Some(text), next))
+    }
 }
 
 /// Elaborates `program` to Core and dumps it as text or DOT, skipping Core
@@ -358,6 +459,84 @@ mod tests {
     fn run_core_string() {
         let src = "data List a = Nil | Cons a (List a) ;\nlet keep = fun s -> s in keep \"ab\"";
         assert_eq!(run_core(&prog(src)), Ok("\"ab\"\n".to_string()));
+    }
+
+    /// Runs `inputs` one after another on one Core session, committing
+    /// each, and returns their outputs (`None` for declaration-only inputs).
+    fn session_outputs(inputs: &[&str]) -> Vec<Option<String>> {
+        let mut session = CoreSession::default();
+        inputs
+            .iter()
+            .map(|input| {
+                let (output, next) = session.run_input(&prog(input)).unwrap();
+                session = next;
+                output
+            })
+            .collect()
+    }
+
+    #[test]
+    fn core_session_runs_inputs_against_committed_state() {
+        let outputs = session_outputs(&[
+            "let id = fun x -> x;",
+            "data Color = Red | Green;",
+            "let pick = fun c -> (match c with | Red -> 1 | Green -> 2);",
+            "(id (pick Green), id true)",
+        ]);
+        assert_eq!(outputs[..3], [None, None, None]);
+        assert_eq!(outputs[3].as_deref(), Some("(2, true)"));
+    }
+
+    #[test]
+    fn core_session_carries_classes_and_constrained_bindings() {
+        let outputs = session_outputs(&[
+            "class Size a where { size : a -> Int };",
+            "instance Size Bool where { size = fun b -> if b then 1 else 0 };",
+            "let twice = fun x -> size x + size x;",
+            "twice true",
+            "let same = fun x -> fun y -> x == y;",
+            "same 'a' 'a'",
+            "instance Size Int where { size = fun n -> n };",
+            "let both = fun x -> fun y -> size x + size y;",
+            "both true 5",
+        ]);
+        assert_eq!(outputs[3].as_deref(), Some("2"));
+        assert_eq!(outputs[5].as_deref(), Some("true"));
+        assert_eq!(outputs[8].as_deref(), Some("6"));
+    }
+
+    #[test]
+    fn core_session_rejects_redeclared_types_and_constructors() {
+        let first = prog("data Color = Red | Green;");
+        let (_, session) = CoreSession::default().run_input(&first).unwrap();
+        let duplicate = session.run_input(&prog("data Color = Blue;")).err();
+        let expected = "type error: Duplicate type name: Color";
+        assert_eq!(duplicate.as_deref(), Some(expected));
+        let alias = session.run_input(&prog("type Color = Int;")).err();
+        assert_eq!(alias.as_deref(), Some(expected));
+        let reused = session.run_input(&prog("data Shade = Red;")).err();
+        let expected = "type error: Duplicate constructor: Red";
+        assert_eq!(reused.as_deref(), Some(expected));
+        assert!(session.run_input(&prog("data Shade = Dark;")).is_ok());
+    }
+
+    #[test]
+    fn core_session_elaborates_only_the_new_input() {
+        let first = prog("let a = 1;\nlet b = 2;");
+        let (_, session) = CoreSession::default().run_input(&first).unwrap();
+        let mut env = session.type_env.clone();
+        let typed = typecheck_program_typed_with_env(&prog("let c = a + b;\nc"), &mut env).unwrap();
+        let translated = insert_dictionaries(&typed, &env).unwrap();
+        let input = session.elab.clone().elaborate_input(&translated).unwrap();
+        assert_eq!(input.globals.len(), 1);
+        assert_eq!(input.globals[0].0, "c");
+        let (output, _) = session.run_input(&prog("let c = a + b;\nc")).unwrap();
+        assert_eq!(output.as_deref(), Some("3"));
+        let failed = session.run_input(&prog("let x = 1 / 0;"));
+        assert_eq!(
+            failed.err().as_deref(),
+            Some("eval error: integer division by zero")
+        );
     }
 
     #[test]

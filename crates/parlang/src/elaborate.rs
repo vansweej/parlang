@@ -93,7 +93,7 @@ fn unsupported(construct: &str, reason: &str) -> ElabError {
 }
 
 /// Mutable elaboration state threaded through the translation.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Elab {
     /// The Core data environment being built.
     env: LintEnv,
@@ -669,50 +669,58 @@ impl Elab {
         self.elab_expr(body)
     }
 
+    /// Elaborates one top-level declaration: registers a data type or a
+    /// class, or returns a `let`'s name and value term.
+    fn elab_decl(&mut self, decl: &TypedDecl) -> Result<Option<(String, Term)>, ElabError> {
+        match decl {
+            TypedDecl::Data {
+                name,
+                type_params,
+                param_kinds,
+                constructors,
+                ..
+            } => {
+                self.data_decl(name, type_params, param_kinds, constructors)?;
+                Ok(None)
+            }
+            // Surface types never contain alias names: `TypeEnv` resolves
+            // aliases to their underlying `Type` before inference
+            // records them on any node, so there is nothing to elaborate.
+            TypedDecl::TypeAlias { .. } => Ok(None),
+            TypedDecl::Class {
+                name,
+                param_kind,
+                superclasses,
+                methods,
+                ..
+            } => {
+                self.register_class(name, param_kind, superclasses, methods)?;
+                Ok(None)
+            }
+            TypedDecl::Instance { .. } => Err(unsupported(
+                "instance declaration",
+                "insert dictionaries before elaborating",
+            )),
+            TypedDecl::Let {
+                name,
+                scheme,
+                value,
+                ..
+            } => {
+                let value_term = if dictionary::is_instance_dictionary(name) {
+                    self.elab_instance_dict(name, scheme, value)?
+                } else {
+                    self.elab_generalized(scheme, value)?
+                };
+                Ok(Some((name.clone(), value_term)))
+            }
+        }
+    }
+
     fn elab_program(&mut self, program: &TypedProgram) -> Result<Term, ElabError> {
         let mut lets: Vec<(String, Term)> = Vec::new();
         for decl in &program.decls {
-            match decl {
-                TypedDecl::Data {
-                    name,
-                    type_params,
-                    param_kinds,
-                    constructors,
-                    ..
-                } => {
-                    self.data_decl(name, type_params, param_kinds, constructors)?;
-                }
-                // Surface types never contain alias names: `TypeEnv` resolves
-                // aliases to their underlying `Type` before inference
-                // records them on any node, so there is nothing to elaborate.
-                TypedDecl::TypeAlias { .. } => {}
-                TypedDecl::Class {
-                    name,
-                    param_kind,
-                    superclasses,
-                    methods,
-                    ..
-                } => self.register_class(name, param_kind, superclasses, methods)?,
-                TypedDecl::Instance { .. } => {
-                    return Err(unsupported(
-                        "instance declaration",
-                        "insert dictionaries before elaborating",
-                    ));
-                }
-                TypedDecl::Let {
-                    name,
-                    scheme,
-                    value,
-                    ..
-                } => {
-                    let value_term = if dictionary::is_instance_dictionary(name) {
-                        self.elab_instance_dict(name, scheme, value)?
-                    } else {
-                        self.elab_generalized(scheme, value)?
-                    };
-                    lets.push((name.clone(), value_term));
-                }
-            }
+            lets.extend(self.elab_decl(decl)?);
         }
 
         let mut acc = match &program.body {
@@ -741,6 +749,79 @@ pub fn elaborate_program(program: &TypedProgram) -> Result<Elaborated, ElabError
         env: elab.env,
         ty,
     })
+}
+
+/// One REPL input elaborated against an [`ElabSession`].
+#[derive(Debug, Clone)]
+pub struct ElaboratedInput {
+    /// The input's top-level values in declaration order, each wrapped in
+    /// the built-in dictionaries it uses; free variables name globals of
+    /// earlier inputs or earlier values of this input.
+    pub globals: Vec<(String, Term)>,
+    /// The input's elaborated body, if it has one.
+    pub body: Option<Term>,
+    /// The input's surface type converted to Core, with residual variables
+    /// defaulted to `Unit`.
+    pub ty: CoreType,
+}
+
+/// Elaboration state kept across REPL inputs: the registered data types
+/// (user, tuple, record and dictionary types), the classes, the fresh-name
+/// counter, and the Core types of the globals committed so far.
+#[derive(Default, Clone)]
+pub struct ElabSession {
+    /// The elaborator state; its `env` also binds the committed globals.
+    elab: Elab,
+}
+
+impl ElabSession {
+    /// Elaborates the dictionary-explicit REPL input `program`, registering
+    /// its data types and classes in this session.
+    ///
+    /// # Errors
+    ///
+    /// As [`elaborate_program`]; on error the session may hold a partial
+    /// registration, so elaborate on a clone and keep it only on success.
+    pub fn elaborate_input(
+        &mut self,
+        program: &TypedProgram,
+    ) -> Result<ElaboratedInput, ElabError> {
+        let mut globals = Vec::new();
+        for decl in &program.decls {
+            if let Some((name, value)) = self.elab.elab_decl(decl)? {
+                globals.push((name, self.elab.wrap_builtin_dicts(value)?));
+            }
+        }
+        let body = match &program.body {
+            Some(body) => {
+                let term = self.elab.elab_expr(body)?;
+                Some(self.elab.wrap_builtin_dicts(term)?)
+            }
+            None => None,
+        };
+        let ty = self.elab.conv_type(&program.ty)?;
+        Ok(ElaboratedInput { globals, body, ty })
+    }
+
+    /// The Core type Core Lint synthesizes for `term` in this session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ElabError::Lint`] when Core Lint rejects `term`.
+    pub fn lint(&self, term: &Term) -> Result<CoreType, ElabError> {
+        parlang_core::lint(term, &self.elab.env).map_err(ElabError::Lint)
+    }
+
+    /// Makes the global `name` of Core type `ty` visible to later terms,
+    /// shadowing an earlier global of the same name.
+    pub fn add_global(&mut self, name: &str, ty: CoreType) {
+        self.elab.env = std::mem::take(&mut self.elab.env).with_term(name, ty);
+    }
+
+    /// The data environment committed values render with.
+    pub fn env(&self) -> &LintEnv {
+        &self.elab.env
+    }
 }
 
 /// Runs Core Lint on `elab` and checks its synthesized type against the
@@ -782,6 +863,25 @@ mod tests {
         let checked = check_elaborated(&e);
         assert!(checked.is_ok(), "check_elaborated: {checked:?}");
         parlang_core::eval(&e.term, &parlang_core::Environment::new()).expect("eval")
+    }
+
+    /// An `ElabSession` input yields its values as separate globals and
+    /// keeps its data types for later inputs.
+    #[test]
+    fn session_elaborates_one_input_at_a_time() {
+        let mut session = ElabSession::default();
+        let src = "data Color = Red | Green;\nlet a = 1;\nlet b = Red;";
+        let input = session.elaborate_input(&typed(src)).unwrap();
+        let names: Vec<&str> = input
+            .globals
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        assert!(input.body.is_none());
+        assert!(session.env().data_type("Color").is_some());
+        let lint = session.lint(&input.globals[1].1).unwrap();
+        assert_eq!(lint, CoreType::Con("Color".to_string()));
     }
 
     /// `1 + 2 * 3 - 4 / 2` evaluates to `5` under Core arithmetic.
