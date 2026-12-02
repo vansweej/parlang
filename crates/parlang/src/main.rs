@@ -7,6 +7,7 @@
 /// - Core evaluation (--core) and Core machine tracing (trace subcommand)
 use clap::{Parser, Subcommand};
 use parlang::fixity::FixityTable;
+use parlang::modules::{FsSource, ModuleError, Session, ROOT_KEY};
 use parlang::typed_ast::{class_load_conflict, contains_load};
 use parlang::Program;
 use parlang::{
@@ -62,9 +63,14 @@ struct ReplState {
     /// Committed declarations when evaluating on Core (`--core`); `None`
     /// selects the surface evaluator.
     core_decls: Option<Vec<parlang::Decl>>,
-    /// Fixities declared by earlier inputs; replaced whenever an input
-    /// parses, even if it then fails to type check or evaluate.
+    /// Fixities declared or imported by earlier inputs. Until the first
+    /// import, replaced whenever an input parses, even if it then fails to
+    /// type check or evaluate; from the first import on, replaced together
+    /// with `session`, only when an input succeeds.
     fixities: FixityTable,
+    /// Modules imported by earlier inputs and the names they bring into
+    /// scope; replaced only when an input succeeds.
+    session: Session,
 }
 
 impl ReplState {
@@ -75,6 +81,7 @@ impl ReplState {
             type_env: TypeEnv::new(),
             core_decls: None,
             fixities: FixityTable::default(),
+            session: Session::default(),
         }
     }
 
@@ -89,15 +96,40 @@ impl ReplState {
     /// Evaluates `input` on the selected evaluator, committing state only
     /// when every stage succeeds.
     fn eval_input(&mut self, input: &str) -> ReplResponse {
-        if let Some(decls) = self.core_decls.as_mut() {
-            return evaluate_core_repl_input(input, decls, &mut self.fixities);
+        let (program, next) = match repl_front_end(input, &self.session, &mut self.fixities) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return ReplResponse {
+                    type_line: None,
+                    outcome: Err(error),
+                };
+            }
+        };
+        let response = if let Some(decls) = self.core_decls.as_mut() {
+            evaluate_core_repl_input(program, decls)
+        } else {
+            evaluate_repl_input(&program, &mut self.env, &mut self.type_env)
+        };
+        let Some((next, table)) = next else {
+            return response;
+        };
+        let response = ReplResponse {
+            type_line: response.type_line.map(|line| next.demangle(&line)),
+            outcome: response
+                .outcome
+                .map(|text| next.demangle(&text))
+                .map_err(|text| next.demangle(&text)),
+        };
+        if response.outcome.is_ok() {
+            self.session = next;
+            self.fixities = table;
         }
-        evaluate_repl_input(input, &mut self.env, &mut self.type_env, &mut self.fixities)
+        response
     }
 }
 
-/// Evaluates `input` on the Core CEK machine against the committed Core
-/// declarations `decls`.
+/// Evaluates the parsed REPL input `program` on the Core CEK machine against
+/// the committed Core declarations `decls`.
 ///
 /// There is no incremental Core API, so the committed declarations plus the
 /// new input are elaborated, linted and run as one whole program; the input's
@@ -105,23 +137,7 @@ impl ReplState {
 /// declaration-only input is evaluated too (with the default body), so a
 /// declaration whose evaluation fails, such as `let x = 1 / 0;`, is rejected
 /// and not committed.
-fn evaluate_core_repl_input(
-    input: &str,
-    decls: &mut Vec<parlang::Decl>,
-    fixities: &mut FixityTable,
-) -> ReplResponse {
-    let program = match parse_program_with_fixities(input, fixities) {
-        Ok((program, table)) => {
-            *fixities = table;
-            program
-        }
-        Err(error) => {
-            return ReplResponse {
-                type_line: None,
-                outcome: Err(format!("Parse error: {error}")),
-            };
-        }
-    };
+fn evaluate_core_repl_input(program: Program, decls: &mut Vec<parlang::Decl>) -> ReplResponse {
     let has_body = program.body.is_some();
     let candidate = parlang::Program {
         decls: decls.iter().cloned().chain(program.decls).collect(),
@@ -485,26 +501,49 @@ fn start_repl_worker(
         })
 }
 
-fn evaluate_repl_input(
+/// Parses REPL `input` with the fixities of earlier inputs. While the
+/// module `session` is empty, an input without imports is parsed as before
+/// and replaces `fixities` whenever it parses. An input that imports a
+/// module, and every input after the first import, is renamed through the
+/// session instead (imports resolve from the current directory); the session
+/// and fixity table it leads to are returned for the caller to commit once
+/// the input succeeds.
+fn repl_front_end(
     input: &str,
+    session: &Session,
+    fixities: &mut FixityTable,
+) -> Result<(Program, Option<(Session, FixityTable)>), String> {
+    if session.is_empty() {
+        let (program, table) = parse_program_with_fixities(input, fixities)
+            .map_err(|error| format!("Parse error: {error}"))?;
+        let imports = program
+            .decls
+            .iter()
+            .any(|decl| matches!(decl, parlang::Decl::Import(_)));
+        if !imports {
+            *fixities = table;
+            return Ok((program, None));
+        }
+    }
+    let base = std::env::current_dir().map_err(|error| format!("Module error: {error}"))?;
+    let pending = session
+        .process(&FsSource::from_env(base), input, fixities)
+        .map_err(|error| match error {
+            ModuleError::Parse { module, message } if module == ROOT_KEY => {
+                format!("Parse error: {message}")
+            }
+            error => format!("Module error: {}", session.demangle(&error.to_string())),
+        })?;
+    Ok((pending.program, Some((pending.session, pending.fixities))))
+}
+
+fn evaluate_repl_input(
+    program: &Program,
     env: &mut Environment,
     type_env: &mut TypeEnv,
-    fixities: &mut FixityTable,
 ) -> ReplResponse {
-    let program = match parse_program_with_fixities(input, fixities) {
-        Ok((program, table)) => {
-            *fixities = table;
-            program
-        }
-        Err(error) => {
-            return ReplResponse {
-                type_line: None,
-                outcome: Err(format!("Parse error: {error}")),
-            };
-        }
-    };
     let mut next_type_env = type_env.clone();
-    let typed = match typecheck_program_typed_with_env(&program, &mut next_type_env) {
+    let typed = match typecheck_program_typed_with_env(program, &mut next_type_env) {
         Ok(typed) => typed,
         Err(error) => {
             return ReplResponse {
@@ -532,7 +571,7 @@ fn evaluate_repl_input(
     }
     // Each translated line re-prepends the builtin `$dict_Eq_*` lets it
     // uses; re-binding them shadows identical values, which is harmless.
-    let runnable = match parlang::pipeline::surface_program(&program, &typed, &next_type_env) {
+    let runnable = match parlang::pipeline::surface_program(program, &typed, &next_type_env) {
         Ok(runnable) => runnable,
         Err(error) => {
             return ReplResponse {
@@ -1098,6 +1137,109 @@ mod tests {
         let response = state.eval_input("1 + 2");
         assert_eq!(response.type_line.as_deref(), Some("Type: Int"));
         assert_eq!(response.outcome, Ok("3".to_string()));
+    }
+
+    #[test]
+    fn repls_use_imports_on_later_lines() {
+        let lib = temp_program(
+            "repl_lib",
+            "data Shape = Dot | Box Int;\nlet double = fun x -> x * 2;\nlet (<+>) = fun x -> fun y -> x - y;\ninfixr 5 <+>;",
+        );
+        let import = format!("import \"{}\";", lib.display());
+        let added = Ok("Declarations added.".to_string());
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            assert_eq!(state.eval_input(&import).outcome, added);
+            assert_eq!(state.eval_input("double 21").outcome, Ok("42".to_string()));
+            let chain = state.eval_input("10 <+> 3 <+> 2");
+            assert_eq!(chain.outcome, Ok("9".to_string()));
+            let shape = state.eval_input("Box (double 2)");
+            let shown = format!("{:?} {:?}", shape.type_line, shape.outcome);
+            assert!(shown.contains("Box") && !shown.contains('#'), "{shown}");
+            assert_eq!(state.eval_input(&import).outcome, added);
+            let matched = state.eval_input("match Dot with | Dot -> 1 | Box n -> n");
+            assert_eq!(matched.outcome, Ok("1".to_string()));
+        }
+        let _ = std::fs::remove_file(&lib);
+    }
+
+    #[test]
+    fn repl_definitions_shadow_imports_but_qualified_names_reach_them() {
+        let lib = temp_program("repl_shadow_lib", "let double = fun x -> x * 2;");
+        let import = format!("import \"{}\" as L;", lib.display());
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            assert!(state.eval_input(&import).outcome.is_ok());
+            assert!(state
+                .eval_input("let double = fun x -> x + 1;")
+                .outcome
+                .is_ok());
+            assert_eq!(state.eval_input("double 5").outcome, Ok("6".to_string()));
+            assert_eq!(state.eval_input("L.double 5").outcome, Ok("10".to_string()));
+        }
+        let _ = std::fs::remove_file(&lib);
+    }
+
+    #[test]
+    fn repl_qualified_imports_stay_qualified() {
+        let lib = temp_program("repl_qualified_lib", "let triple = fun x -> x * 3;");
+        let import = format!("import qualified \"{}\" as M;", lib.display());
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            assert!(state.eval_input(&import).outcome.is_ok());
+            assert_eq!(state.eval_input("M.triple 2").outcome, Ok("6".to_string()));
+            assert!(state.eval_input("triple 2").outcome.is_err());
+        }
+        let _ = std::fs::remove_file(&lib);
+    }
+
+    #[test]
+    fn repl_failed_imports_do_not_commit() {
+        let lib = temp_program(
+            "repl_failed_lib",
+            "data Shape = Dot;\nlet size = fun s -> 1;",
+        );
+        let import = format!("import \"{}\";", lib.display());
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            let missing = state.eval_input("import \"/nonexistent/parlang_missing.par\";");
+            let missing = missing.outcome.unwrap_err();
+            assert!(missing.starts_with("Module error:"), "{missing}");
+            let failed = state.eval_input(&format!("{import}\nlet bad = true + 1;"));
+            assert!(failed.outcome.is_err());
+            assert!(state.eval_input("size Dot").outcome.is_err());
+            assert!(state.eval_input(&import).outcome.is_ok());
+            assert_eq!(state.eval_input("size Dot").outcome, Ok("1".to_string()));
+            let redefined = state
+                .eval_input("data Shape = Circle;")
+                .outcome
+                .unwrap_err();
+            assert!(redefined.contains("redefines Shape"), "{redefined}");
+            assert_eq!(state.eval_input("size Dot").outcome, Ok("1".to_string()));
+        }
+        let _ = std::fs::remove_file(&lib);
+    }
+
+    #[test]
+    fn repls_print_imported_lists_with_source_names() {
+        let lib = temp_program(
+            "repl_list_lib",
+            "data List a = Nil | Cons a (List a);\nlet hello = \"hi\";",
+        );
+        let import = format!("import \"{}\";", lib.display());
+        let mut core = ReplState::new_core();
+        assert!(core.eval_input(&import).outcome.is_ok());
+        assert_eq!(core.eval_input("hello").outcome, Ok("\"hi\"".to_string()));
+        let mut surface = ReplState::new();
+        assert!(surface.eval_input(&import).outcome.is_ok());
+        let shown = surface.eval_input("hello");
+        let type_line = shown.type_line.unwrap_or_default();
+        assert!(
+            type_line.contains("List") && !type_line.contains('#'),
+            "{type_line}"
+        );
+        let value = shown.outcome.unwrap_or_default();
+        assert!(
+            value.contains("Cons('h'") && !value.contains('#'),
+            "{value}"
+        );
+        let _ = std::fs::remove_file(&lib);
     }
 
     #[test]

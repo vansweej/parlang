@@ -28,7 +28,7 @@ pub(super) enum Ns {
 
 impl Ns {
     /// Every namespace, in index order.
-    const ALL: [Ns; 4] = [Ns::Value, Ns::Ctor, Ns::Type, Ns::Class];
+    pub(super) const ALL: [Ns; 4] = [Ns::Value, Ns::Ctor, Ns::Type, Ns::Class];
 
     /// Whether `name` is built into this namespace.
     pub(super) fn is_builtin(self, name: &str) -> bool {
@@ -52,6 +52,9 @@ pub(super) struct LinkTable {
     names: Vec<String>,
     /// Index of the root module.
     pub(super) root: usize,
+    /// Whether every non-root entity is mangled (a REPL session), not only
+    /// contested ones.
+    mangle_all: bool,
 }
 
 impl LinkTable {
@@ -83,7 +86,26 @@ impl LinkTable {
             contested,
             names: graph.modules.iter().map(|m| m.name.clone()).collect(),
             root: graph.modules.len().saturating_sub(1),
+            mangle_all: false,
         }
+    }
+
+    /// A REPL session table: every entity of non-root module `i` is
+    /// `#<prefixes[i]>.<name>`, with prefixes that stay stable across inputs.
+    pub(super) fn with_session(graph: &ModuleGraph, prefixes: Vec<String>) -> Self {
+        Self {
+            names: prefixes,
+            mangle_all: true,
+            ..Self::new(graph)
+        }
+    }
+
+    /// The source names module `module` defines in namespace `ns`.
+    pub(super) fn module_names(&self, module: usize, ns: Ns) -> impl Iterator<Item = &String> {
+        self.entities
+            .get(module)
+            .into_iter()
+            .flat_map(move |own| own[ns as usize].iter())
     }
 
     /// Whether module `module` defines `name` in namespace `ns`.
@@ -95,7 +117,9 @@ impl LinkTable {
 
     /// The linked name of the entity `origin` in namespace `ns`.
     pub(super) fn linked(&self, ns: Ns, origin: &Origin) -> String {
-        if origin.module != self.root && self.contested[ns as usize].contains(&origin.name) {
+        if origin.module != self.root
+            && (self.mangle_all || self.contested[ns as usize].contains(&origin.name))
+        {
             format!("#{}.{}", self.names[origin.module], origin.name)
         } else {
             origin.name.clone()
@@ -243,7 +267,7 @@ fn subexprs(expr: &Expr) -> Vec<&Expr> {
 }
 
 /// Whether `expr` contains a `load` expression.
-fn has_load(expr: &Expr) -> bool {
+pub(super) fn has_load(expr: &Expr) -> bool {
     let mut stack = vec![expr];
     while let Some(next) = stack.pop() {
         if matches!(next, Expr::Load(..)) {

@@ -59,19 +59,28 @@ fn field_types(dt: &DataType, args: &[&Type], ctor: &str, arity: usize) -> Optio
     )
 }
 
-/// Returns true if `dt` is the canonical `List a = Nil | Cons a (List a)` shape.
+/// `name` without the `#<module>.` prefix the module linker gives imported
+/// entities.
+fn source_name(name: &str) -> &str {
+    name.strip_prefix('#')
+        .and_then(|linked| linked.split_once('.'))
+        .map_or(name, |(_, local)| local)
+}
+
+/// Returns true if `dt` is the canonical `List a = Nil | Cons a (List a)`
+/// shape, under its source names or names linked from a module.
 fn is_list(dt: &DataType) -> bool {
-    dt.name == "List"
+    source_name(&dt.name) == "List"
         && dt.params.len() == 1
         && dt.ctors.len() == 2
         && dt
             .ctors
             .iter()
-            .any(|c| c.name == "Nil" && c.fields.is_empty())
+            .any(|c| source_name(&c.name) == "Nil" && c.fields.is_empty())
         && dt
             .ctors
             .iter()
-            .any(|c| c.name == "Cons" && c.fields.len() == 2)
+            .any(|c| source_name(&c.name) == "Cons" && c.fields.len() == 2)
 }
 
 /// Renders a `Char` the way the surface evaluator's `Value::Char` Display does.
@@ -154,14 +163,14 @@ fn render_list(mut value: &Value, elem_ty: &Type, env: &LintEnv) -> Option<Strin
     let mut heads: Vec<&Value> = Vec::new();
     loop {
         match value {
-            Value::Con(name, args) if name == "Cons" => {
+            Value::Con(name, args) if source_name(name) == "Cons" => {
                 let [head, tail] = &args[..] else {
                     return None;
                 };
                 heads.push(head);
                 value = tail;
             }
-            Value::Con(name, args) if name == "Nil" && args.is_empty() => break,
+            Value::Con(name, args) if source_name(name) == "Nil" && args.is_empty() => break,
             _ => return None,
         }
     }
@@ -300,6 +309,38 @@ mod tests {
         assert_eq!(
             render_value(&v, &list_ty(Type::Base(BaseType::Char)), &env),
             "\"ab\""
+        );
+    }
+
+    #[test]
+    fn renders_linked_char_list_as_string() {
+        let list_of =
+            |arg: Type| Type::App(Box::new(Type::Con("#p_2.List".to_string())), Box::new(arg));
+        let list = DataType {
+            name: "#p_2.List".to_string(),
+            params: vec!["a".to_string()],
+            param_kinds: vec![crate::kind::Kind::Star],
+            ctors: vec![
+                DataCon {
+                    name: "#p_2.Nil".to_string(),
+                    fields: vec![],
+                },
+                DataCon {
+                    name: "#p_2.Cons".to_string(),
+                    fields: vec![
+                        Type::Var("a".to_string()),
+                        list_of(Type::Var("a".to_string())),
+                    ],
+                },
+            ],
+        };
+        let env = LintEnv::new().with_data(list);
+        let nil = Value::Con("#p_2.Nil".to_string(), vec![]);
+        let tail = Value::Con("#p_2.Cons".to_string(), vec![Value::Char('i'), nil]);
+        let value = Value::Con("#p_2.Cons".to_string(), vec![Value::Char('h'), tail]);
+        assert_eq!(
+            render_value(&value, &list_of(Type::Base(BaseType::Char)), &env),
+            "\"hi\""
         );
     }
 
