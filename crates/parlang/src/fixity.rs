@@ -6,6 +6,7 @@
 //! using a [`FixityTable`]. Built-in operators have fixed fixities; every
 //! other operator defaults to [`Fixity::DEFAULT`] (`infixl 9`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::iter::Peekable;
@@ -100,17 +101,105 @@ impl FixityTable {
             InfixOp::User(name) => self.user.get(name).copied().unwrap_or(Fixity::DEFAULT),
         }
     }
+
+    /// Whether no user operator has a recorded fixity.
+    pub fn is_empty(&self) -> bool {
+        self.user.is_empty()
+    }
+
+    /// The recorded `(name, fixity)` pairs, in unspecified order.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, Fixity)> + '_ {
+        self.user
+            .iter()
+            .map(|(name, fixity)| (name.as_str(), *fixity))
+    }
+
+    /// Copy every entry of `other` into `self`; entries of `other` win.
+    pub fn extend_from(&mut self, other: &FixityTable) {
+        let copied = other
+            .user
+            .iter()
+            .map(|(name, fixity)| (name.clone(), *fixity));
+        self.user.extend(copied);
+    }
 }
 
 /// The fixity table the parser resolves infix chains with.
 ///
-/// Extension point for fixity declarations: today it always returns an empty
-/// [`FixityTable`], so every user operator is `infixl 9`. Fixity
-/// declarations will make it return the declarations of the program being
-/// parsed (expected direction: a table installed by a two-pass
-/// `parse_program`); callers must not assume the table is empty.
+/// Outside [`with_parse_state`] the table is empty, so every user operator
+/// is `infixl 9`. Callers must not assume the table is empty.
 pub fn current_fixities() -> FixityTable {
-    FixityTable::default()
+    STATE.with(|state| state.borrow().table.clone())
+}
+
+/// Parser state that infix resolution reads on the current thread.
+#[derive(Debug, Default)]
+struct ParseState {
+    /// Fixities of user operators.
+    table: FixityTable,
+    /// When `true`, [`tolerate`] swallows resolution errors.
+    lenient: bool,
+    /// Set when [`tolerate`] swallowed an error in lenient mode.
+    suppressed: bool,
+}
+
+thread_local! {
+    /// The installed parse state; strict with an empty table by default.
+    static STATE: RefCell<ParseState> = RefCell::new(ParseState::default());
+}
+
+/// Restores the previous [`ParseState`] on drop, including during unwinding.
+struct StateGuard {
+    /// The state that was installed before this guard.
+    previous: ParseState,
+}
+
+impl Drop for StateGuard {
+    fn drop(&mut self) {
+        let previous = std::mem::take(&mut self.previous);
+        STATE.with(|state| *state.borrow_mut() = previous);
+    }
+}
+
+/// Run `f` with `table` installed, in lenient mode when `lenient` is `true`.
+///
+/// Returns the result of `f` and whether [`tolerate`] suppressed any error
+/// during `f`. The previous state is restored afterwards, even if `f`
+/// panics.
+pub fn with_parse_state<R>(table: FixityTable, lenient: bool, f: impl FnOnce() -> R) -> (R, bool) {
+    let installed = ParseState {
+        table,
+        lenient,
+        suppressed: false,
+    };
+    let previous = STATE.with(|state| state.replace(installed));
+    let guard = StateGuard { previous };
+    let result = f();
+    let suppressed = STATE.with(|state| state.borrow().suppressed);
+    drop(guard);
+    (result, suppressed)
+}
+
+/// Resolve a fixity failure according to the installed mode.
+///
+/// # Errors
+///
+/// Returns `err` unchanged in strict mode. In lenient mode it records the
+/// suppression and returns a placeholder empty `Expr::Tuple` instead.
+pub fn tolerate<E>(err: E) -> Result<Expr, E> {
+    let lenient = STATE.with(|state| {
+        let mut current = state.borrow_mut();
+        if current.lenient {
+            current.suppressed = true;
+        }
+        current.lenient
+    });
+    if lenient {
+        drop(err);
+        Ok(Expr::Tuple(Vec::new()))
+    } else {
+        Err(err)
+    }
 }
 
 /// Error produced when an infix chain cannot be resolved.
@@ -352,5 +441,88 @@ mod tests {
         };
         assert!(conflict.to_string().contains("'@@'"));
         assert_eq!(resolve_infix(&table, leaf("a"), chain), Err(conflict));
+    }
+
+    fn rightish() -> Fixity {
+        Fixity {
+            assoc: Assoc::Right,
+            prec: 5,
+        }
+    }
+
+    fn table_with(name: &str) -> FixityTable {
+        let mut table = FixityTable::default();
+        table.insert(name, rightish());
+        table
+    }
+
+    #[test]
+    fn with_parse_state_installs_and_restores() {
+        let result = with_parse_state(table_with("++"), false, || {
+            current_fixities().lookup(&user_op("++"))
+        });
+        assert_eq!(result, (rightish(), false));
+        assert!(current_fixities().is_empty());
+    }
+
+    #[test]
+    fn nested_parse_state_restores_outer() {
+        let (outer, _) = with_parse_state(table_with("++"), false, || {
+            let (inner, _) = with_parse_state(table_with("**"), false, || {
+                current_fixities().lookup(&user_op("**"))
+            });
+            assert_eq!(inner, rightish());
+            let table = current_fixities();
+            (table.lookup(&user_op("**")), table.lookup(&user_op("++")))
+        });
+        assert_eq!(outer, (Fixity::DEFAULT, rightish()));
+        assert!(current_fixities().is_empty());
+    }
+
+    #[test]
+    fn parse_state_restored_after_panic() {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_parse_state(table_with("++"), true, || -> u8 { panic!("boom") })
+        }));
+        assert!(outcome.is_err());
+        assert!(current_fixities().is_empty());
+        assert_eq!(tolerate("e"), Err("e"));
+    }
+
+    #[test]
+    fn tolerate_strict_returns_error() {
+        assert_eq!(tolerate("bad"), Err("bad"));
+        let result = with_parse_state(FixityTable::default(), false, || tolerate("bad"));
+        assert_eq!(result, (Err("bad"), false));
+    }
+
+    #[test]
+    fn tolerate_lenient_returns_placeholder_and_flags() {
+        let result = with_parse_state(FixityTable::default(), true, || tolerate("bad"));
+        assert_eq!(result, (Ok(Expr::Tuple(Vec::new())), true));
+        let quiet = with_parse_state(FixityTable::default(), true, || 1);
+        assert_eq!(quiet, (1, false));
+    }
+
+    #[test]
+    fn extend_from_overwrites_and_adds() {
+        let mut base = FixityTable::default();
+        base.insert("++", Fixity::DEFAULT);
+        let mut other = table_with("++");
+        let nonassoc = Fixity {
+            assoc: Assoc::NonAssoc,
+            prec: 4,
+        };
+        other.insert("**", nonassoc);
+        base.extend_from(&other);
+        assert_eq!(base.lookup(&user_op("++")), rightish());
+        assert_eq!(base.lookup(&user_op("**")), nonassoc);
+        assert_eq!(base.entries().count(), 2);
+    }
+
+    #[test]
+    fn is_empty_tracks_entries() {
+        assert!(FixityTable::default().is_empty());
+        assert!(!table_with("++").is_empty());
     }
 }
