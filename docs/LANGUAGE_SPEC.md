@@ -1619,9 +1619,8 @@ The grammar encodes precedence through hierarchical nesting:
 
 ```
 expr          (lowest precedence)
-  └─ cmp_expr       (==, !=, <, <=, >, >=)
-      └─ add_expr    (+, -)
-          └─ mul_expr (*, /)
+  └─ infix_expr     (operator chain resolved by fixity: 4 comparisons,
+                     6 + -, 7 * /, 9 undeclared user operators)
               └─ app_expr (function application)
                   └─ primary (atoms, let, if, fun)
                                 (highest precedence)
@@ -1859,17 +1858,13 @@ graph TB
 ```mermaid
 graph TB
     Program["Program"] --> Expr["Expression"]
-    Expr --> Cmp["Comparison<br/>(==, !=, <, <=, >, >=)<br/>Level 3"]
-    Cmp --> Add["Additive<br/>(+, -)<br/>Level 4"]
-    Add --> Mul["Multiplicative<br/>(*, /)<br/>Level 5"]
-    Mul --> App["Application<br/>(juxtaposition)<br/>Level 6"]
+    Expr --> Infix["Infix chain<br/>(resolved by fixity, levels 0-9)"]
+    Infix --> App["Application<br/>(juxtaposition)"]
     App --> Primary["Primary<br/>(atoms, let, if, fun)<br/>Highest"]
     
     style Program fill:#e3f2fd
     style Expr fill:#f3e5f5
-    style Cmp fill:#fff9c4
-    style Add fill:#ffecb3
-    style Mul fill:#ffe0b2
+    style Infix fill:#fff9c4
     style App fill:#ffccbc
     style Primary fill:#d7ccc8
 ```
