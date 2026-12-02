@@ -148,7 +148,11 @@ pub fn program_to_dot(program: &Program) -> String {
                 );
                 let _ = writeln!(output, "  {decl_id} -> {type_id} [label=\"type\"];");
             }
-            Decl::Class { .. } | Decl::Instance { .. } | Decl::Fixity { .. } => {
+            Decl::Class { .. }
+            | Decl::Instance { .. }
+            | Decl::Fixity { .. }
+            | Decl::Module { .. }
+            | Decl::Import(_) => {
                 dot_class_like_decl(decl, &program_id, index, &mut output, &mut gen);
             }
         }
@@ -162,9 +166,9 @@ pub fn program_to_dot(program: &Program) -> String {
     output
 }
 
-/// Write the DOT nodes of a `class`, `instance` or fixity declaration and link
-/// it to the program node; other declaration kinds are handled by
-/// `program_to_dot`.
+/// Write the DOT nodes of a `class`, `instance`, fixity, `module` header or
+/// `import` declaration and link it to the program node; other declaration
+/// kinds are handled by `program_to_dot`.
 fn dot_class_like_decl(
     decl: &Decl,
     program_id: &str,
@@ -191,6 +195,20 @@ fn dot_class_like_decl(
             let label = escape_label(&text);
             let _ = writeln!(output, "  {fixity_id} [label=\"Fixity\\n{label}\"];");
             fixity_id
+        }
+        Decl::Module { exports } => {
+            let text = crate::ast::module_decl_text(exports);
+            let module_id = gen.next();
+            let label = escape_label(&text);
+            let _ = writeln!(output, "  {module_id} [label=\"Module\\n{label}\"];");
+            module_id
+        }
+        Decl::Import(import) => {
+            let text = crate::ast::import_decl_text(import);
+            let import_id = gen.next();
+            let label = escape_label(&text);
+            let _ = writeln!(output, "  {import_id} [label=\"Import\\n{label}\"];");
+            import_id
         }
         Decl::Let { .. } | Decl::Data { .. } | Decl::TypeAlias { .. } => return,
     };
@@ -1091,6 +1109,28 @@ mod tests {
         let dot = program_to_dot(&program);
         assert!(dot.contains("Fixity\\ninfixl 6 <+>"), "{dot}");
         assert!(dot.contains("[label=\"decl 0\"]"), "{dot}");
+    }
+
+    #[test]
+    fn program_to_dot_renders_module_and_import_decls() {
+        let program = Program {
+            decls: vec![
+                Decl::Module {
+                    exports: vec![ExportItem::Item(ImportItem::Value("f".to_string()))],
+                },
+                Decl::Import(ImportDecl {
+                    path: "a.par".to_string(),
+                    qualified: false,
+                    alias: None,
+                    items: ImportList::All,
+                }),
+            ],
+            body: None,
+        };
+        let dot = program_to_dot(&program);
+        assert!(dot.contains("Module\\nmodule (f)"), "{dot}");
+        assert!(dot.contains("Import\\nimport \\\"a.par\\\""), "{dot}");
+        assert!(dot.contains("[label=\"decl 1\"]"), "{dot}");
     }
 
     #[test]
