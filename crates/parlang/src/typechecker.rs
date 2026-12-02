@@ -3063,6 +3063,8 @@ fn collect_typed_decls(
                 doc.as_deref(),
                 program_env,
             )?),
+            // Fixity declarations only affect parsing.
+            Decl::Fixity { .. } => {}
         }
     }
     Ok(decls)
@@ -3171,7 +3173,8 @@ pub fn typecheck_program_typed_with_env(
             }
             // Classes and instances are checked in declaration order by
             // `collect_typed_decls`.
-            Decl::Let { .. } | Decl::Class { .. } | Decl::Instance { .. } => {}
+            Decl::Let { .. } | Decl::Class { .. } | Decl::Instance { .. } | Decl::Fixity { .. } => {
+            }
         }
     }
 

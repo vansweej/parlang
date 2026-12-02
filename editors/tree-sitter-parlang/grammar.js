@@ -49,6 +49,9 @@ module.exports = grammar({
       'instance',
       'where',
       'do',
+      'infix',
+      'infixl',
+      'infixr',
     ),
 
     let_binding: $ => seq('let', field('name', $.identifier)),

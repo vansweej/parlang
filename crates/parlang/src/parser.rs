@@ -1,7 +1,10 @@
 /// Parser for the `ParLang` language using the combine parser combinator library
 /// This implements a parser for ML-alike functional language syntax
 use crate::ast::{BinOp, Decl, Expr, Literal, Pattern, Program, TypeAnnotation};
-use crate::fixity::{current_fixities, resolve_infix, InfixOp};
+use crate::fixity::{
+    current_fixities, resolve_infix, tolerate, with_parse_state, Assoc, Fixity, FixityTable,
+    InfixOp,
+};
 use combine::error::StreamError;
 use combine::parser::char::{alpha_num, letter, string};
 use combine::stream::StreamErrorFor;
@@ -281,7 +284,7 @@ where
 /// Reserved keywords that cannot be used as identifiers; also consumed by the editor-grammar tests.
 pub const KEYWORDS: &[&str] = &[
     "let", "in", "if", "then", "else", "fun", "true", "false", "load", "rec", "match", "with",
-    "type", "data", "class", "instance", "where", "do",
+    "type", "data", "class", "instance", "where", "do", "infix", "infixl", "infixr",
 ];
 
 /// Parse an identifier (variable name) - ensures it's not a keyword
@@ -487,6 +490,83 @@ where
     constructor_name().map(|name| Expr::Constructor(name, vec![]))
 }
 
+/// Parse a fixity keyword as a whole word: `infixl`, `infixr` or `infix`.
+fn fixity_keyword<Input>() -> impl Parser<Input, Output = Assoc>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(
+        raw_identifier().and_then(|word: String| match word.as_str() {
+            "infixl" => Ok(Assoc::Left),
+            "infixr" => Ok(Assoc::Right),
+            "infix" => Ok(Assoc::NonAssoc),
+            _ => Err(StreamErrorFor::<Input>::unexpected_static_message(
+                "fixity keyword",
+            )),
+        }),
+    )
+}
+
+/// Parse an operator named in a fixity declaration: a user-defined symbolic
+/// operator, or an identifier between backticks (stored without them).
+fn fixity_operator<Input>() -> impl Parser<Input, Output = String>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    choice((
+        operator_symbol().and_then(|symbol: String| match classify_operator(&symbol) {
+            Some(InfixOp::User(name)) => Ok(name),
+            _ => Err(StreamErrorFor::<Input>::unexpected_static_message(
+                "a fixity declaration needs user-defined operators",
+            )),
+        }),
+        between(token('`'), token('`'), identifier()),
+    ))
+}
+
+/// Parse a top-level fixity declaration such as `infixl 6 <+>;` into
+/// `Decl::Fixity`. The precedence is a single digit; an operator may appear
+/// only once per declaration.
+fn fixity_decl<Input>() -> impl Parser<Input, Output = Decl>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    (
+        fixity_keyword().skip(spaces()),
+        combine::parser::char::digit()
+            .skip(combine::not_followed_by(combine::parser::char::digit()))
+            .skip(spaces()),
+        combine::sep_by1::<Vec<String>, _, _, _>(
+            fixity_operator().skip(spaces()),
+            token(',').skip(spaces()),
+        ),
+        token(';').skip(spaces()),
+    )
+        .and_then(|(assoc, digit, ops, _): (Assoc, char, Vec<String>, char)| {
+            let Some(prec) = digit
+                .to_digit(10)
+                .and_then(|value| u8::try_from(value).ok())
+            else {
+                return Err(StreamErrorFor::<Input>::unexpected_static_message(
+                    "fixity precedence must be a digit",
+                ));
+            };
+            if ops
+                .iter()
+                .enumerate()
+                .any(|(index, op)| ops[..index].contains(op))
+            {
+                return Err(StreamErrorFor::<Input>::unexpected_static_message(
+                    "operator repeated in a fixity declaration",
+                ));
+            }
+            Ok(Decl::Fixity { assoc, prec, ops })
+        })
+}
+
 /// Name of the parameter bound by a desugared operator section. It begins
 /// with `$`, which the lexer never accepts in an identifier, so user code
 /// cannot write or capture it.
@@ -533,10 +613,12 @@ fn resolve_left_section(
     op: InfixOp,
 ) -> Result<Expr, String> {
     rest.push((op, Expr::Var(SECTION_PARAM.to_string())));
-    let tree = resolve_infix(&current_fixities(), first, rest).map_err(|err| err.to_string())?;
+    let tree = resolve_infix(&current_fixities(), first, rest)
+        .or_else(tolerate)
+        .map_err(|err| err.to_string())?;
     match root_operands(&tree) {
         Some((_, rhs)) if is_section_param(rhs) => Ok(section_fun(tree)),
-        _ => Err(
+        _ => tolerate(
             "section operand must bind tighter than the section operator; add parentheses"
                 .to_string(),
         ),
@@ -563,10 +645,11 @@ fn resolve_right_section(
         Expr::Var(SECTION_PARAM.to_string()),
         chain,
     )
+    .or_else(tolerate)
     .map_err(|err| err.to_string())?;
     match root_operands(&tree) {
         Some((lhs, _)) if is_section_param(lhs) => Ok(section_fun(tree)),
-        _ => Err(
+        _ => tolerate(
             "section operand must bind tighter than the section operator; add parentheses"
                 .to_string(),
         ),
@@ -587,8 +670,9 @@ fn classify_paren_chain(
             .into_iter()
             .filter_map(|(op, rhs)| rhs.map(|operand| (op, operand)))
             .collect();
-        let tree =
-            resolve_infix(&current_fixities(), first, chain).map_err(|err| err.to_string())?;
+        let tree = resolve_infix(&current_fixities(), first, chain)
+            .or_else(tolerate)
+            .map_err(|err| err.to_string())?;
         return Ok(ParenItem::Plain(tree));
     }
     if missing > 1 || !last_missing {
@@ -1481,6 +1565,7 @@ parser! {
         )
             .and_then(|(first, rest): (Expr, Vec<(InfixOp, Expr)>)| {
                 resolve_infix(&current_fixities(), first, rest)
+                    .or_else(tolerate)
                     .map_err(StreamErrorFor::<Input>::message_format)
             })
     }
@@ -1686,7 +1771,8 @@ parser! {
                     doc: None,
                 }),
                 class_decl(),
-                instance_decl(),
+                attempt(instance_decl()),
+                fixity_decl(),
             )))),
             optional(expr()).skip(spaces())
         )
@@ -1697,14 +1783,79 @@ parser! {
     }
 }
 
-/// Parse a string into a program.
+/// Parse a string into a program, applying its own top-level fixity
+/// declarations to the whole program.
 ///
 /// # Errors
 ///
 /// Returns an error if:
 /// - The input contains invalid syntax
 /// - There is unexpected input after a valid expression
+/// - An operator is declared twice, or an infix chain or section violates the
+///   declared fixities
 pub fn parse_program(input: &str) -> Result<Program, String> {
+    parse_program_with_fixities(input, &FixityTable::default()).map(|(program, _)| program)
+}
+
+/// Parse a program whose infix chains use `base` extended by the program's
+/// own top-level fixity declarations (which win), and return the program with
+/// that combined table.
+///
+/// Declarations apply to the whole program, including uses before them: a
+/// lenient first pass collects them, and a strict second pass re-parses with
+/// the combined table unless that table is empty and the first pass
+/// suppressed nothing.
+///
+/// # Errors
+///
+/// Returns the same errors as [`parse_program`].
+pub fn parse_program_with_fixities(
+    input: &str,
+    base: &FixityTable,
+) -> Result<(Program, FixityTable), String> {
+    let (first, suppressed) =
+        with_parse_state(FixityTable::default(), true, || parse_with_installed(input));
+    let first = first?;
+    let mut table = base.clone();
+    table.extend_from(&declared_fixities(&first)?);
+    if table.is_empty() && !suppressed {
+        return Ok((first, table));
+    }
+    let (second, _) = with_parse_state(table.clone(), false, || parse_with_installed(input));
+    Ok((second?, table))
+}
+
+/// The fixities declared by the top-level fixity declarations of `program`.
+///
+/// # Errors
+///
+/// Returns an error if an operator is declared more than once.
+fn declared_fixities(program: &Program) -> Result<FixityTable, String> {
+    let mut table = FixityTable::default();
+    for decl in &program.decls {
+        if let Decl::Fixity { assoc, prec, ops } = decl {
+            for op in ops {
+                let fixity = Fixity {
+                    assoc: *assoc,
+                    prec: *prec,
+                };
+                if table.insert(op.clone(), fixity).is_some() {
+                    return Err(format!(
+                        "Parse error: duplicate fixity declaration for {op}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(table)
+}
+
+/// Run the program parser with the currently installed fixity state.
+///
+/// # Errors
+///
+/// Returns an error for invalid syntax or unexpected trailing input.
+fn parse_with_installed(input: &str) -> Result<Program, String> {
     match program().easy_parse(input) {
         Ok((expr, rest)) => {
             if rest.is_empty() {
@@ -3077,6 +3228,154 @@ mod tests {
             Box::new(op_var("x")),
         );
         assert_eq!(parse("f (+ 1) x").unwrap(), want);
+    }
+
+    #[test]
+    fn parses_fixity_declarations() {
+        let decls = parse_program("infixr 5 ++; infixl 7 `div`, <+>; infix 4 <=>; 1")
+            .unwrap()
+            .decls;
+        let expected = vec![
+            Decl::Fixity {
+                assoc: Assoc::Right,
+                prec: 5,
+                ops: vec!["++".to_string()],
+            },
+            Decl::Fixity {
+                assoc: Assoc::Left,
+                prec: 7,
+                ops: vec!["div".to_string(), "<+>".to_string()],
+            },
+            Decl::Fixity {
+                assoc: Assoc::NonAssoc,
+                prec: 4,
+                ops: vec!["<=>".to_string()],
+            },
+        ];
+        assert_eq!(decls, expected);
+    }
+
+    #[test]
+    fn malformed_fixity_declarations_are_errors() {
+        assert!(parse_program("infixl 6 +; 1").is_err());
+        assert!(parse_program("infixr 5 ->; 1").is_err());
+        assert!(parse_program("infixl 10 <+>; 1").is_err());
+        assert!(parse_program("infixl 6 <+>, <+>; 1").is_err());
+        assert!(parse_program("infixl <+>; 1").is_err());
+        assert!(parse_program("infixl 6 <+> 1").is_err());
+    }
+
+    #[test]
+    fn fixity_words_are_keywords() {
+        assert!(parse("let infix = 1 in infix").is_err());
+        assert!(parse("let infixl = 1 in infixl").is_err());
+        assert!(parse("let infixr = 1 in infixr").is_err());
+        assert!(parse("let infixer = 1 in infixer").is_ok());
+    }
+
+    fn right_nested_plus_plus() -> Expr {
+        op_user("++", op_var("a"), op_user("++", op_var("b"), op_var("c")))
+    }
+
+    #[test]
+    fn infixr_declaration_makes_chains_right_nested() {
+        let program = parse_program("infixr 5 ++;\na ++ b ++ c").unwrap();
+        assert_eq!(program.body, Some(right_nested_plus_plus()));
+    }
+
+    #[test]
+    fn fixity_declaration_after_use_applies() {
+        let program =
+            parse_program("let f = fun a -> fun b -> fun c -> a ++ b ++ c;\ninfixr 5 ++;\nf")
+                .unwrap();
+        let expected = ["c", "b", "a"]
+            .iter()
+            .fold(right_nested_plus_plus(), |body, param| {
+                Expr::Fun((*param).to_string(), None, Box::new(body))
+            });
+        assert!(matches!(&program.decls[0], Decl::Let { value, .. } if *value == expected));
+    }
+
+    #[test]
+    fn declared_non_associative_operator_cannot_chain() {
+        assert!(parse_program("infix 4 <=>;\na <=> b").is_ok());
+        assert!(parse_program("infix 4 <=>;\na <=> b <=> c").is_err());
+    }
+
+    #[test]
+    fn declared_precedence_mixes_with_builtins() {
+        let program = parse_program("infixl 6 <+>;\na <+> b + c").unwrap();
+        let left = op_bin(
+            BinOp::Add,
+            op_user("<+>", op_var("a"), op_var("b")),
+            op_var("c"),
+        );
+        assert_eq!(program.body, Some(left));
+        let program = parse_program("infixl 6 <+>;\na + b <+> c").unwrap();
+        let right = op_user(
+            "<+>",
+            op_bin(BinOp::Add, op_var("a"), op_var("b")),
+            op_var("c"),
+        );
+        assert_eq!(program.body, Some(right));
+        assert!(parse_program("infixr 6 <+>;\na + b <+> c").is_err());
+    }
+
+    #[test]
+    fn duplicate_fixity_declarations_are_errors() {
+        assert!(parse_program("infixl 6 <+>;\ninfixr 6 <+>;\n1").is_err());
+        assert!(parse_program("infixl 6 <+>;\ninfixl 6 <+>;\n1").is_err());
+    }
+
+    #[test]
+    fn backtick_fixity_declaration_applies() {
+        let program = parse_program("infixl 5 `div`;\na `div` b * c").unwrap();
+        let expected = op_user(
+            "div",
+            op_var("a"),
+            op_bin(BinOp::Mul, op_var("b"), op_var("c")),
+        );
+        assert_eq!(program.body, Some(expected));
+    }
+
+    #[test]
+    fn sections_respect_declared_fixity() {
+        let program = parse_program("infixl 5 <+>;\n(<+> a + b)").unwrap();
+        let sum = op_bin(BinOp::Add, op_var("a"), op_var("b"));
+        assert_eq!(program.body, Some(sec(op_user("<+>", op_var("$sec"), sum))));
+        assert!(parse_program("(<+> a + b)").is_err());
+    }
+
+    #[test]
+    fn fixity_declarations_are_top_level_only() {
+        assert!(parse_program("let y = 1 in infixl 6 <+>; y").is_err());
+    }
+
+    #[test]
+    fn fixity_text_inside_strings_is_ignored() {
+        let program = parse_program("let s = \"infixr 5 ++;\";\na ++ b ++ c").unwrap();
+        let left = op_user("++", op_user("++", op_var("a"), op_var("b")), op_var("c"));
+        assert_eq!(program.body, Some(left));
+    }
+
+    #[test]
+    fn parse_program_with_fixities_extends_and_returns_the_base() {
+        let right = Fixity {
+            assoc: Assoc::Right,
+            prec: 5,
+        };
+        let mut base = FixityTable::default();
+        base.insert("++", right);
+        let (program, table) = parse_program_with_fixities("a ++ b ++ c", &base).unwrap();
+        assert_eq!(program.body, Some(right_nested_plus_plus()));
+        assert_eq!(table, base);
+        let (_, extended) = parse_program_with_fixities("infixl 7 <+>;\n1", &base).unwrap();
+        let declared = Fixity {
+            assoc: Assoc::Left,
+            prec: 7,
+        };
+        assert_eq!(extended.lookup(&InfixOp::User("<+>".to_string())), declared);
+        assert_eq!(extended.lookup(&InfixOp::User("++".to_string())), right);
     }
 
     #[test]

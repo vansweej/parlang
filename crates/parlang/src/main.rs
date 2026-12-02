@@ -6,10 +6,12 @@
 /// - AST dumping to stdout as text IR (--dump) or DOT (--dump-dot), parsed, typed, core or lint (--stage)
 /// - Core evaluation (--core) and Core machine tracing (trace subcommand)
 use clap::{Parser, Subcommand};
+use parlang::fixity::FixityTable;
 use parlang::typed_ast::{class_load_conflict, contains_load};
 use parlang::{
-    eval_program, eval_program_with_env, parse_program, program_to_dot, run_on_evaluator_stack,
-    typecheck_program_typed_with_env, Environment, TypeEnv, EVALUATOR_STACK_SIZE,
+    eval_program, eval_program_with_env, parse_program, parse_program_with_fixities,
+    program_to_dot, run_on_evaluator_stack, typecheck_program_typed_with_env, Environment, TypeEnv,
+    EVALUATOR_STACK_SIZE,
 };
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
@@ -58,6 +60,9 @@ struct ReplState {
     /// Committed declarations when evaluating on Core (`--core`); `None`
     /// selects the surface evaluator.
     core_decls: Option<Vec<parlang::Decl>>,
+    /// Fixities declared by earlier inputs; replaced whenever an input
+    /// parses, even if it then fails to type check or evaluate.
+    fixities: FixityTable,
 }
 
 impl ReplState {
@@ -67,6 +72,7 @@ impl ReplState {
             env: Environment::new(),
             type_env: TypeEnv::new(),
             core_decls: None,
+            fixities: FixityTable::default(),
         }
     }
 
@@ -82,9 +88,9 @@ impl ReplState {
     /// when every stage succeeds.
     fn eval_input(&mut self, input: &str) -> ReplResponse {
         if let Some(decls) = self.core_decls.as_mut() {
-            return evaluate_core_repl_input(input, decls);
+            return evaluate_core_repl_input(input, decls, &mut self.fixities);
         }
-        evaluate_repl_input(input, &mut self.env, &mut self.type_env)
+        evaluate_repl_input(input, &mut self.env, &mut self.type_env, &mut self.fixities)
     }
 }
 
@@ -97,9 +103,16 @@ impl ReplState {
 /// declaration-only input is evaluated too (with the default body), so a
 /// declaration whose evaluation fails, such as `let x = 1 / 0;`, is rejected
 /// and not committed.
-fn evaluate_core_repl_input(input: &str, decls: &mut Vec<parlang::Decl>) -> ReplResponse {
-    let program = match parse_program(input) {
-        Ok(program) => program,
+fn evaluate_core_repl_input(
+    input: &str,
+    decls: &mut Vec<parlang::Decl>,
+    fixities: &mut FixityTable,
+) -> ReplResponse {
+    let program = match parse_program_with_fixities(input, fixities) {
+        Ok((program, table)) => {
+            *fixities = table;
+            program
+        }
         Err(error) => {
             return ReplResponse {
                 type_line: None,
@@ -312,7 +325,7 @@ fn main() {
 fn repl(core: bool) -> bool {
     let mut rl = DefaultEditor::new().expect("Failed to initialize line editor");
     let (input_sender, input_receiver) = mpsc::channel::<String>();
-    let (response_sender, response_receiver) = mpsc::channel::<ReplResponse>();
+    let (response_sender, response_receiver) = mpsc::channel::<(ReplResponse, FixityTable)>();
     let worker = match start_repl_worker(input_receiver, response_sender, core) {
         Ok(worker) => worker,
         Err(error) => {
@@ -321,6 +334,9 @@ fn repl(core: bool) -> bool {
         }
     };
     let mut failed = false;
+    // The worker returns its fixity table with every response, so the
+    // completeness check below parses with the same fixities.
+    let mut fixities = FixityTable::default();
 
     'session: loop {
         // Accumulate multiline input
@@ -362,7 +378,7 @@ fn repl(core: bool) -> bool {
                     let accumulated = lines.concat();
                     let accumulated_trimmed = accumulated.trim();
 
-                    if parse_program(accumulated_trimmed).is_ok() {
+                    if parse_program_with_fixities(accumulated_trimmed, &fixities).is_ok() {
                         // Input is complete and parseable, submit it
                         break;
                     }
@@ -397,7 +413,8 @@ fn repl(core: bool) -> bool {
                 break;
             }
 
-            if let Ok(response) = response_receiver.recv() {
+            if let Ok((response, table)) = response_receiver.recv() {
+                fixities = table;
                 if let Some(type_line) = response.type_line {
                     println!("{type_line}");
                 }
@@ -424,7 +441,7 @@ fn repl(core: bool) -> bool {
 
 fn start_repl_worker(
     input_receiver: mpsc::Receiver<String>,
-    response_sender: mpsc::Sender<ReplResponse>,
+    response_sender: mpsc::Sender<(ReplResponse, FixityTable)>,
     core: bool,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
@@ -438,16 +455,27 @@ fn start_repl_worker(
 
             while let Ok(input) = input_receiver.recv() {
                 let response = state.eval_input(&input);
-                if response_sender.send(response).is_err() {
+                if response_sender
+                    .send((response, state.fixities.clone()))
+                    .is_err()
+                {
                     return;
                 }
             }
         })
 }
 
-fn evaluate_repl_input(input: &str, env: &mut Environment, type_env: &mut TypeEnv) -> ReplResponse {
-    let program = match parse_program(input) {
-        Ok(program) => program,
+fn evaluate_repl_input(
+    input: &str,
+    env: &mut Environment,
+    type_env: &mut TypeEnv,
+    fixities: &mut FixityTable,
+) -> ReplResponse {
+    let program = match parse_program_with_fixities(input, fixities) {
+        Ok((program, table)) => {
+            *fixities = table;
+            program
+        }
         Err(error) => {
             return ReplResponse {
                 type_line: None,
@@ -730,6 +758,32 @@ mod tests {
         let second = state.eval_input("x + 1");
         assert_eq!(second.type_line.as_deref(), Some("Type: Int"));
         assert_eq!(second.outcome, Ok("42".to_string()));
+    }
+
+    #[test]
+    fn repl_fixity_declarations_persist_across_inputs() {
+        let added = Ok("Declarations added.".to_string());
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            let declared = state.eval_input("let (++) = fun x -> fun y -> x - y;\ninfixr 5 ++;");
+            assert_eq!(declared.outcome, added);
+            let used = state.eval_input("10 ++ 3 ++ 2");
+            assert_eq!(used.outcome, Ok("9".to_string()));
+            let redeclared = state.eval_input("infixl 5 ++;");
+            assert_eq!(redeclared.outcome, added);
+            let left = state.eval_input("10 ++ 3 ++ 2");
+            assert_eq!(left.outcome, Ok("5".to_string()));
+        }
+    }
+
+    #[test]
+    fn repl_fixity_survives_a_type_error_in_the_same_input() {
+        let mut state = ReplState::new();
+        let failed = state.eval_input("infixr 5 ++;\nlet bad = true + 1;");
+        assert!(failed.outcome.is_err());
+        let defined = state.eval_input("let (++) = fun x -> fun y -> x - y;");
+        assert_eq!(defined.outcome, Ok("Declarations added.".to_string()));
+        let used = state.eval_input("10 ++ 3 ++ 2");
+        assert_eq!(used.outcome, Ok("9".to_string()));
     }
 
     #[test]

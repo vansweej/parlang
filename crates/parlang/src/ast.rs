@@ -60,6 +60,7 @@
 ///     Expr::Int(42),
 ///     BinOp(Add, Var("x"), Expr::Int(1)))
 /// ```
+use crate::fixity::Assoc;
 use std::fmt;
 
 /// Literal values for pattern matching
@@ -183,6 +184,16 @@ pub enum Decl {
         /// Reserved landing pad for attached doc text. Always `None` this
         /// slice; populated when Haddock-style attachment lands.
         doc: Option<String>,
+    },
+
+    /// A top-level fixity declaration such as `infixr 5 ++;` (keywords
+    /// `infixl`, `infixr`, `infix`). It applies to the whole file while
+    /// parsing; later stages ignore it. Operators named by an identifier
+    /// (written in backticks in source) are stored without the backticks.
+    Fixity {
+        assoc: Assoc,
+        prec: u8,
+        ops: Vec<String>,
     },
 }
 
@@ -356,6 +367,27 @@ fn fmt_constraint_context(f: &mut fmt::Formatter, context: &[(String, String)]) 
         .map(|(name, var)| format!("{name} {var}"))
         .collect();
     write!(f, "({}) => ", constraints.join(", "))
+}
+
+/// Render a fixity declaration without its trailing `;`, for example
+/// `infixl 6 <+>`. Operators named by an identifier are written in backticks.
+pub fn fixity_decl_text(assoc: Assoc, prec: u8, ops: &[String]) -> String {
+    let keyword = match assoc {
+        Assoc::Left => "infixl",
+        Assoc::Right => "infixr",
+        Assoc::NonAssoc => "infix",
+    };
+    let names: Vec<String> = ops
+        .iter()
+        .map(|op| {
+            if op.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+                format!("`{op}`")
+            } else {
+                op.clone()
+            }
+        })
+        .collect();
+    format!("{keyword} {prec} {}", names.join(", "))
 }
 
 /// Format a `class` declaration (extracted from the `Program` Display impl to
@@ -552,6 +584,9 @@ impl fmt::Display for Program {
                     methods,
                     ..
                 } => fmt_instance_decl(f, class, context, head, methods)?,
+                Decl::Fixity { assoc, prec, ops } => {
+                    f.write_str(&fixity_decl_text(*assoc, *prec, ops))?;
+                }
             }
         }
         if let Some(body) = &self.body {
@@ -673,6 +708,21 @@ impl fmt::Display for BinOp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixity_decl_display() {
+        let program = Program {
+            decls: vec![Decl::Fixity {
+                assoc: crate::fixity::Assoc::Right,
+                prec: 5,
+                ops: vec!["++".to_string(), "div".to_string()],
+            }],
+            body: Some(Expr::Int(1)),
+        };
+        assert_eq!(program.to_string(), "(infixr 5 ++, `div`; 1)");
+        let text = fixity_decl_text(crate::fixity::Assoc::NonAssoc, 4, &["<=>".to_string()]);
+        assert_eq!(text, "infix 4 <=>");
+    }
 
     // Test Expr variants construction and equality
     #[test]
