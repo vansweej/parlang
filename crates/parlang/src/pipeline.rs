@@ -677,6 +677,24 @@ mod tests {
     }
 
     #[test]
+    fn core_runs_declared_right_associative_operator() {
+        let src = "let (<+>) = fun x -> fun y -> x * 10 + y;\ninfixr 5 <+>;\n1 <+> 2 <+> 3";
+        assert_eq!(class_value(src), "33");
+    }
+
+    #[test]
+    fn core_runs_declared_operator_mixed_with_builtins() {
+        let src = "let (<+>) = fun x -> fun y -> x * 10 + y;\ninfixl 6 <+>;\n1 + 2 <+> 3 + 4";
+        assert_eq!(class_value(src), "37");
+    }
+
+    #[test]
+    fn core_runs_declared_backtick_fixity() {
+        let src = "let minus = fun x -> fun y -> x - y;\ninfixl 6 `minus`;\n10 `minus` 2 * 3";
+        assert_eq!(class_value(src), "4");
+    }
+
+    #[test]
     fn core_runs_do_option() {
         let src = format!(
             "{MONAD_DECLS}getOr 0 (do {{ x <- Some 3; y <- Some 4; return (x + y) }}) + getOr 100 (do {{ x <- None; return (x + 1) }})"

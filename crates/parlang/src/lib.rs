@@ -53,7 +53,7 @@ pub use eval::{
     run_on_evaluator_stack, Environment, EvalError, EvaluatorStackError, Value,
     EVALUATOR_STACK_SIZE,
 };
-pub use parser::{parse_expr, parse_program};
+pub use parser::{parse_expr, parse_program, parse_program_with_fixities};
 pub use typechecker::{
     typecheck, typecheck_program, typecheck_program_typed, typecheck_program_typed_with_env,
     typecheck_program_with_env, typecheck_typed, TypeEnv, TypeError,
