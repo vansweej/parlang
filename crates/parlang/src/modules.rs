@@ -23,11 +23,15 @@
 
 mod graph;
 mod interface;
+mod link;
+mod rename;
 mod source;
 
 use std::fmt;
 
 pub use graph::{load_graph, LoadedModule, ModuleGraph, ROOT_KEY};
+
+pub use link::{link, Linked};
 
 pub use interface::{
     export_interface, import_scope, own_interface, ClassEntry, Interface, Names, Origin,
@@ -109,6 +113,29 @@ pub enum ModuleError {
         /// Key of the exporting module.
         module: String,
     },
+    /// A reference to a name that is neither local, defined earlier in the
+    /// module, imported nor built in. Displays as
+    /// `<module> uses <name>, which is not in scope`.
+    NotInScope {
+        /// The unresolved name.
+        name: String,
+        /// Key of the module containing the reference.
+        module: String,
+    },
+    /// A reference to a name imported from more than one defining module.
+    /// Displays as `<module> uses <name>, which is ambiguous between imports`.
+    AmbiguousName {
+        /// The ambiguous name.
+        name: String,
+        /// Key of the module containing the reference.
+        module: String,
+    },
+    /// A `load` expression in a program that imports modules. Displays as
+    /// `module <module> uses load; load cannot be combined with import`.
+    LoadInModule {
+        /// Key of the module containing the `load`.
+        module: String,
+    },
 }
 
 impl fmt::Display for ModuleError {
@@ -145,6 +172,16 @@ impl fmt::Display for ModuleError {
             ModuleError::AmbiguousExport { name, module } => write!(
                 f,
                 "module {module} exports {name}, which names entities from more than one module"
+            ),
+            ModuleError::NotInScope { name, module } => {
+                write!(f, "{module} uses {name}, which is not in scope")
+            }
+            ModuleError::AmbiguousName { name, module } => {
+                write!(f, "{module} uses {name}, which is ambiguous between imports")
+            }
+            ModuleError::LoadInModule { module } => write!(
+                f,
+                "module {module} uses load; load cannot be combined with import"
             ),
         }
     }
