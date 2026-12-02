@@ -1,6 +1,9 @@
 /// Parser for the `ParLang` language using the combine parser combinator library
 /// This implements a parser for ML-alike functional language syntax
-use crate::ast::{BinOp, Decl, Expr, Literal, Pattern, Program, TypeAnnotation};
+use crate::ast::{
+    BinOp, Decl, ExportItem, Expr, ImportDecl, ImportItem, ImportList, Literal, Members, Pattern,
+    Program, TypeAnnotation,
+};
 use crate::fixity::{
     current_fixities, resolve_infix, tolerate, with_parse_state, Assoc, Fixity, FixityTable,
     InfixOp,
@@ -284,7 +287,8 @@ where
 /// Reserved keywords that cannot be used as identifiers; also consumed by the editor-grammar tests.
 pub const KEYWORDS: &[&str] = &[
     "let", "in", "if", "then", "else", "fun", "true", "false", "load", "rec", "match", "with",
-    "type", "data", "class", "instance", "where", "do", "infix", "infixl", "infixr",
+    "type", "data", "class", "instance", "where", "do", "infix", "infixl", "infixr", "import",
+    "module",
 ];
 
 /// Parse an identifier (variable name) - ensures it's not a keyword
@@ -564,6 +568,153 @@ where
                 ));
             }
             Ok(Decl::Fixity { assoc, prec, ops })
+        })
+}
+
+/// Match the exact word `expected` (a keyword or a contextual word such as
+/// `qualified`) and the spaces after it. Wrapped in `attempt`, so a longer
+/// word such as `modulo` or `importance` consumes nothing.
+fn word<Input>(expected: &'static str) -> impl Parser<Input, Output = ()>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(raw_identifier().and_then(move |found: String| {
+        if found == expected {
+            Ok(())
+        } else {
+            Err(StreamErrorFor::<Input>::unexpected_static_message("word"))
+        }
+    }))
+    .skip(spaces())
+}
+
+/// Parse the member list after a type or class name in an import or export
+/// item: `(..)` for all members, or `(A, m, (<+>))` for the named ones. An
+/// empty list `()` means the bare name.
+fn member_list<Input>() -> impl Parser<Input, Output = Members>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    let member_name = choice((constructor_name(), binder_name())).skip(spaces());
+    between(
+        token('(').skip(spaces()),
+        token(')').skip(spaces()),
+        choice((
+            attempt(string("..")).skip(spaces()).map(|_| Members::All),
+            combine::sep_by::<Vec<String>, _, _, _>(member_name, token(',').skip(spaces())).map(
+                |names: Vec<String>| {
+                    if names.is_empty() {
+                        Members::NameOnly
+                    } else {
+                        Members::Listed(names)
+                    }
+                },
+            ),
+        )),
+    )
+}
+
+/// Parse one import item: `T`, `T(..)`, `C(m)`, `f` or `(<+>)`. The
+/// uppercase branch is tried first because `identifier` also accepts an
+/// uppercase word.
+fn import_item<Input>() -> impl Parser<Input, Output = ImportItem>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    choice((
+        attempt(constructor_name().skip(spaces()))
+            .and(optional(member_list()))
+            .map(|(name, members)| ImportItem::Entity {
+                name,
+                members: members.unwrap_or(Members::NameOnly),
+            }),
+        binder_name().skip(spaces()).map(ImportItem::Value),
+    ))
+}
+
+/// Parse one export item: `module M` or an import item.
+fn export_item<Input>() -> impl Parser<Input, Output = ExportItem>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    choice((
+        word("module")
+            .with(constructor_name().skip(spaces()))
+            .map(ExportItem::Module),
+        import_item().map(ExportItem::Item),
+    ))
+}
+
+/// Parse a parenthesised, comma-separated, possibly empty list of `item`.
+fn item_list<Input, P>(item: P) -> impl Parser<Input, Output = Vec<P::Output>>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+    P: Parser<Input>,
+{
+    between(
+        token('(').skip(spaces()),
+        token(')').skip(spaces()),
+        combine::sep_by::<Vec<P::Output>, _, _, _>(item, token(',').skip(spaces())),
+    )
+}
+
+/// Parse the optional `module (...);` export-list header.
+fn module_header<Input>() -> impl Parser<Input, Output = Decl>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    word("module")
+        .with(item_list(export_item()))
+        .skip(token(';').skip(spaces()))
+        .map(|exports| Decl::Module { exports })
+}
+
+/// Parse the head of an import after the `import` keyword: the path and the
+/// optional alias. A qualified import needs an alias, because modules have no
+/// names of their own: `qualified "p" as M`.
+fn import_head<Input>() -> impl Parser<Input, Output = (bool, String, Option<String>)>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    let alias_clause = || word("as").with(constructor_name().skip(spaces()));
+    choice((
+        word("qualified")
+            .with((raw_string().skip(spaces()), alias_clause()))
+            .map(|(path, alias)| (true, path, Some(alias))),
+        (raw_string().skip(spaces()), optional(alias_clause()))
+            .map(|(path, alias)| (false, path, alias)),
+    ))
+}
+
+/// Parse `import [qualified] "path" [as M] [[hiding] (items)];`.
+fn import_decl<Input>() -> impl Parser<Input, Output = Decl>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    let items = optional(choice((
+        word("hiding")
+            .with(item_list(import_item()))
+            .map(ImportList::Hiding),
+        item_list(import_item()).map(ImportList::Only),
+    )))
+    .map(|items| items.unwrap_or(ImportList::All));
+    (word("import"), import_head(), items)
+        .skip(token(';').skip(spaces()))
+        .map(|((), (qualified, path, alias), items)| {
+            Decl::Import(ImportDecl {
+                path,
+                qualified,
+                alias,
+                items,
+            })
         })
 }
 
@@ -1739,7 +1890,9 @@ parser! {
     {
         (
             spaces(),
-            many(attempt(choice((
+            optional(module_header()),
+            many::<Vec<Decl>, _, _>(import_decl()),
+            many::<Vec<Decl>, _, _>(attempt(choice((
                 (
                     string("let").skip(spaces()),
                     binder_name().skip(spaces()),
@@ -1776,8 +1929,8 @@ parser! {
             )))),
             optional(expr()).skip(spaces())
         )
-            .map(|((), decls, body)| Program {
-                decls,
+            .map(|((), header, imports, decls, body)| Program {
+                decls: header.into_iter().chain(imports).chain(decls).collect(),
                 body,
             })
     }
@@ -3376,6 +3529,139 @@ mod tests {
         };
         assert_eq!(extended.lookup(&InfixOp::User("<+>".to_string())), declared);
         assert_eq!(extended.lookup(&InfixOp::User("++".to_string())), right);
+    }
+
+    fn entity(name: &str, members: Members) -> ImportItem {
+        ImportItem::Entity {
+            name: name.to_string(),
+            members,
+        }
+    }
+
+    fn value(name: &str) -> ImportItem {
+        ImportItem::Value(name.to_string())
+    }
+
+    fn only_import(src: &str) -> ImportDecl {
+        let program = parse_program(src).unwrap();
+        match &program.decls[0] {
+            Decl::Import(import) => import.clone(),
+            other => panic!("expected an import, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn module_header_parses_every_export_form() {
+        let src = "module (double, (>>=), Tree(..), Shape, Eq(eq, (<+>)), module L);\n1";
+        let program = parse_program(src).unwrap();
+        let eq_members = Members::Listed(vec!["eq".to_string(), "<+>".to_string()]);
+        let exports = vec![
+            ExportItem::Item(value("double")),
+            ExportItem::Item(value(">>=")),
+            ExportItem::Item(entity("Tree", Members::All)),
+            ExportItem::Item(entity("Shape", Members::NameOnly)),
+            ExportItem::Item(entity("Eq", eq_members)),
+            ExportItem::Module("L".to_string()),
+        ];
+        assert_eq!(program.decls, vec![Decl::Module { exports }]);
+        assert_eq!(program.body, Some(Expr::Int(1)));
+    }
+
+    #[test]
+    fn import_forms_parse() {
+        let plain = ImportDecl {
+            path: "lib.par".to_string(),
+            qualified: false,
+            alias: None,
+            items: ImportList::All,
+        };
+        assert_eq!(only_import("import \"lib.par\";\n1"), plain);
+        let selective = vec![value("f"), entity("T", Members::All), value("<+>")];
+        let parsed = only_import("import \"p\" (f, T(..), (<+>));\n1");
+        assert_eq!(parsed.items, ImportList::Only(selective));
+        let parsed = only_import("import \"p\" hiding (map);\n1");
+        assert_eq!(parsed.items, ImportList::Hiding(vec![value("map")]));
+        let parsed = only_import("import \"p\" as M;\n1");
+        assert_eq!(parsed.alias, Some("M".to_string()));
+        let listed = Members::Listed(vec!["A".to_string(), "B".to_string()]);
+        let qualified = ImportDecl {
+            path: "std/list.par".to_string(),
+            qualified: true,
+            alias: Some("L".to_string()),
+            items: ImportList::Only(vec![entity("C", listed)]),
+        };
+        let parsed = only_import("import qualified \"std/list.par\" as L (C(A, B));\n1");
+        assert_eq!(parsed, qualified);
+        let parsed = only_import("import \"p\" ();\n1");
+        assert_eq!(parsed.items, ImportList::Only(Vec::new()));
+        let parsed = only_import("import \"p\" (T());\n1");
+        let bare = vec![entity("T", Members::NameOnly)];
+        assert_eq!(parsed.items, ImportList::Only(bare));
+        let program = parse_program("import \"a.par\";\nimport \"b.par\" as B;\n1").unwrap();
+        assert_eq!(program.decls.len(), 2);
+    }
+
+    #[test]
+    fn qualified_import_needs_an_alias() {
+        assert!(parse_program("import qualified \"p\";\n1").is_err());
+    }
+
+    #[test]
+    fn imports_must_precede_declarations() {
+        assert!(parse_program("let x = 1;\nimport \"a.par\";\nx").is_err());
+    }
+
+    #[test]
+    fn module_header_must_come_first() {
+        assert!(parse_program("import \"a.par\";\nmodule (x);\n1").is_err());
+    }
+
+    #[test]
+    fn contextual_import_words_stay_identifiers() {
+        let src = "let as = 1;\nlet hiding = 2;\nlet qualified = 3;\nas + hiding + qualified";
+        let program = parse_program(src).unwrap();
+        assert!(matches!(program.body, Some(Expr::BinOp(..))));
+        let program = parse_program("import \"a.par\" as M;\nlet as = 1;\nas").unwrap();
+        assert_eq!(program.decls.len(), 2);
+    }
+
+    #[test]
+    fn import_and_module_are_keywords() {
+        assert!(parse_program("let import = 1;\nimport").is_err());
+        assert!(parse_program("let module = 1;\n1").is_err());
+    }
+
+    #[test]
+    fn words_with_keyword_prefixes_still_parse() {
+        let src = "let modulo = 1;\nlet importance = 2;\nmodulo + importance";
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.decls.len(), 2);
+    }
+
+    #[test]
+    fn import_round_trips_through_display() {
+        let src = "import qualified \"std/list.par\" as L hiding (map, (++));\n1";
+        let expected = "(import qualified \"std/list.par\" as L hiding (map, (++)); 1)";
+        assert_eq!(parse_program(src).unwrap().to_string(), expected);
+        let sources = [
+            "module (double, (>>=), Tree(..), Shape, Eq(eq, (<+>)), module L);\n1",
+            "module ();\n1",
+            "import \"lib.par\";\n1",
+            "import \"p\" (f, T(..), C(A, (<+>)), (<+>));\n1",
+            "import \"p\" hiding (map);\n1",
+            "import \"p\" as M ();\n1",
+            src,
+        ];
+        for source in sources {
+            let program = parse_program(source).unwrap();
+            let text = match &program.decls[0] {
+                Decl::Module { exports } => crate::ast::module_decl_text(exports),
+                Decl::Import(import) => crate::ast::import_decl_text(import),
+                other => panic!("expected a module header or an import, got {other:?}"),
+            };
+            let reparsed = parse_program(&format!("{text};\n1")).unwrap();
+            assert_eq!(reparsed, program, "{source}");
+        }
     }
 
     #[test]

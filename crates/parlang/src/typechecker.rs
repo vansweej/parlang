@@ -888,6 +888,9 @@ pub enum TypeError {
         instance: String,
         method: String,
     },
+    /// An `import` reached the type checker; the module loader links imports
+    /// away before type checking.
+    UnresolvedImport(String),
 }
 
 impl fmt::Display for TypeError {
@@ -962,6 +965,10 @@ impl fmt::Display for TypeError {
                     "Kind mismatch for {ty}: expected kind {expected}, found {found}"
                 )
             }
+            TypeError::UnresolvedImport(path) => write!(
+                f,
+                "unresolved import \"{path}\": imports are linked by the module loader before type checking"
+            ),
             TypeError::NoInstance(_)
             | TypeError::AmbiguousConstraint(_)
             | TypeError::DuplicateClass(_)
@@ -3063,8 +3070,10 @@ fn collect_typed_decls(
                 doc.as_deref(),
                 program_env,
             )?),
-            // Fixity declarations only affect parsing.
-            Decl::Fixity { .. } => {}
+            // Fixity declarations only affect parsing, the export list only
+            // matters to the module resolver, and the declaration pre-scan in
+            // typecheck_program_typed_with_env rejects every import.
+            Decl::Fixity { .. } | Decl::Module { .. } | Decl::Import(_) => {}
         }
     }
     Ok(decls)
@@ -3173,7 +3182,16 @@ pub fn typecheck_program_typed_with_env(
             }
             // Classes and instances are checked in declaration order by
             // `collect_typed_decls`.
-            Decl::Let { .. } | Decl::Class { .. } | Decl::Instance { .. } | Decl::Fixity { .. } => {
+            Decl::Let { .. }
+            | Decl::Class { .. }
+            | Decl::Instance { .. }
+            | Decl::Fixity { .. }
+            | Decl::Module { .. } => {}
+            // The module loader links imports away before type checking, so
+            // any import left here is an error (the parser places imports
+            // before every other declaration).
+            Decl::Import(import) => {
+                return Err(TypeError::UnresolvedImport(import.path.clone()));
             }
         }
     }
@@ -3317,6 +3335,48 @@ mod tests {
     fn check_program(source: &str) -> crate::typed_ast::TypedProgram {
         let program = crate::parser::parse_program(source).unwrap();
         typecheck_program_typed(&program).unwrap()
+    }
+
+    #[test]
+    fn unresolved_import_is_a_type_error() {
+        use crate::ast::{Decl, Expr, ImportDecl, ImportList, Program};
+        let import = ImportDecl {
+            path: "lib.par".to_string(),
+            qualified: false,
+            alias: None,
+            items: ImportList::All,
+        };
+        let program = Program {
+            decls: vec![Decl::Import(import)],
+            body: Some(Expr::Int(1)),
+        };
+        let Err(err) = typecheck_program_typed(&program) else {
+            panic!("an unresolved import must not type-check");
+        };
+        assert_eq!(err, TypeError::UnresolvedImport("lib.par".to_string()));
+        let expected = "unresolved import \"lib.par\": imports are linked by the module loader \
+                        before type checking";
+        assert_eq!(err.to_string(), expected);
+    }
+
+    #[test]
+    fn module_header_is_ignored_by_the_typechecker() {
+        use crate::ast::{Decl, ExportItem, Expr, ImportItem, Program};
+        let exports = vec![ExportItem::Item(ImportItem::Value("x".to_string()))];
+        let binding = Decl::Let {
+            name: "x".to_string(),
+            ty_ann: None,
+            value: Expr::Int(1),
+            doc: None,
+        };
+        let program = Program {
+            decls: vec![Decl::Module { exports }, binding],
+            body: Some(Expr::Var("x".to_string())),
+        };
+        let Ok(typed) = typecheck_program_typed(&program) else {
+            panic!("a module header must not affect type checking");
+        };
+        assert_eq!(typed.ty, Type::Int);
     }
 
     #[test]

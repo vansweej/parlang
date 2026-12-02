@@ -2,6 +2,8 @@
 -- ^ It exercises every token class that the grammar tests check.
 -- A plain line comment.
 {- outer {- inner -} outer -}
+module (area, Shape(..), (|>));
+import qualified "shapes.par" as S hiding (unit);
 data Shape a = Circle a | Square a a | Empty;
 type IntFn = Int -> Int;
 let answer : Int = 42;

@@ -1361,7 +1361,16 @@ pub fn extend_env_with_program(
                 let value = eval(value, &current_env)?;
                 current_env = current_env.extend(name.clone(), value);
             }
-            Decl::Data { .. } | Decl::TypeAlias { .. } | Decl::Fixity { .. } => {}
+            Decl::Data { .. }
+            | Decl::TypeAlias { .. }
+            | Decl::Fixity { .. }
+            | Decl::Module { .. } => {}
+            Decl::Import(import) => {
+                return Err(EvalError::LoadError(format!(
+                    "unresolved import \"{}\": imports are linked by the module loader",
+                    import.path
+                )));
+            }
             Decl::Class { name, .. } => {
                 return Err(EvalError::ClassesNotExecutable(format!("class {name}")));
             }
@@ -2779,6 +2788,27 @@ mod tests {
     fn test_eval_error_display_load_error() {
         let err = EvalError::LoadError("test load error".to_string());
         assert_eq!(format!("{err}"), "Load error: test load error");
+    }
+
+    #[test]
+    fn test_eval_program_rejects_unresolved_import() {
+        let env = Environment::new();
+        let program = Program {
+            decls: vec![Decl::Import(crate::ast::ImportDecl {
+                path: "lib.par".to_string(),
+                qualified: false,
+                alias: None,
+                items: crate::ast::ImportList::All,
+            })],
+            body: Some(Expr::Int(1)),
+        };
+        assert_eq!(
+            eval_program(&program, &env),
+            Err(EvalError::LoadError(
+                "unresolved import \"lib.par\": imports are linked by the module loader"
+                    .to_string()
+            ))
+        );
     }
 
     // Test top-level program evaluation

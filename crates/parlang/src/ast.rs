@@ -122,8 +122,75 @@ pub enum TypeAnnotation {
     VarApp(String, Vec<TypeAnnotation>),
 }
 
+/// The members listed after a type or class name in an export or import item.
+///
+/// For a type, `T` names the type alone (abstract: no constructors), `T(..)`
+/// adds every constructor and `T(A, B)` the listed ones. For a class, `C` and
+/// `C(..)` both name the class with all its methods, and `C(m, (<+>))` only
+/// the listed methods. An empty list `T()` parses as `NameOnly`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Members {
+    /// Only the name: an abstract type, or a class with all its methods.
+    NameOnly,
+    /// The name and every constructor or method (`T(..)`).
+    All,
+    /// The name and the listed constructors or methods; operators are stored
+    /// without parentheses.
+    Listed(Vec<String>),
+}
+
+/// One entry of an import item list or of an export list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportItem {
+    /// A value such as `f`, or an operator `(<+>)` stored as `<+>`.
+    Value(String),
+    /// An uppercase type or class name with its selected members. A bare
+    /// uppercase item never names a data constructor: constructors travel only
+    /// through `T(..)` or `T(A)`.
+    Entity {
+        /// The type or class name.
+        name: String,
+        /// The constructors or methods that travel with it.
+        members: Members,
+    },
+}
+
+/// One entry of a `module (...)` export list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportItem {
+    /// A value, type or class exported by name.
+    Item(ImportItem),
+    /// `module M`: re-export every entity imported under the alias `M`.
+    Module(String),
+}
+
+/// Which names an import brings into scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportList {
+    /// Every exported name (no item list).
+    All,
+    /// Only the listed names (`(f, T(..))`); an empty list imports only instances.
+    Only(Vec<ImportItem>),
+    /// Every exported name except the listed ones (`hiding (f)`).
+    Hiding(Vec<ImportItem>),
+}
+
+/// A top-level `import [qualified] "path" [as M] [[hiding] (items)];` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportDecl {
+    /// The module path exactly as written between the quotes.
+    pub path: String,
+    /// Whether names are only reachable through the alias (`qualified`).
+    pub qualified: bool,
+    /// The `as M` alias, if any.
+    pub alias: Option<String>,
+    /// Which names the import brings into scope.
+    pub items: ImportList,
+}
+
 /// A top-level declaration. The enum carries `Let`, `Data`, `TypeAlias`,
-/// `Class`, and `Instance` variants; `doc` is a reserved landing pad for
+/// `Class`, `Instance`, `Fixity`, `Module` and `Import` variants; `doc` is a
+/// reserved landing pad for
 /// Haddock-style attachment and is always `None` this slice.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decl {
@@ -195,6 +262,19 @@ pub enum Decl {
         prec: u8,
         ops: Vec<String>,
     },
+
+    /// The optional `module (...)` export-list header. It must be the first
+    /// declaration; later stages ignore it until the module resolver
+    /// interprets it.
+    Module {
+        /// The exported items, in source order.
+        exports: Vec<ExportItem>,
+    },
+
+    /// An `import` declaration. Imports come before every other declaration
+    /// except the header; the module loader links them away, and the type
+    /// checker rejects any import that is still unresolved.
+    Import(ImportDecl),
 }
 
 /// A whole `ParLang` program: a list of declarations followed by an optional
@@ -388,6 +468,82 @@ pub fn fixity_decl_text(assoc: Assoc, prec: u8, ops: &[String]) -> String {
         })
         .collect();
     format!("{keyword} {prec} {}", names.join(", "))
+}
+
+/// Render a value name in an import or export item: identifiers print bare,
+/// operators in parentheses (`f`, `(<+>)`).
+fn value_name_text(name: &str) -> String {
+    if name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        name.to_string()
+    } else {
+        format!("({name})")
+    }
+}
+
+/// Render one import or export item (`f`, `(<+>)`, `T`, `T(..)`, `C(m, (<+>))`).
+fn import_item_text(item: &ImportItem) -> String {
+    match item {
+        ImportItem::Value(name) => value_name_text(name),
+        ImportItem::Entity { name, members } => match members {
+            Members::NameOnly => name.clone(),
+            Members::All => format!("{name}(..)"),
+            Members::Listed(names) => {
+                let listed: Vec<String> = names
+                    .iter()
+                    .map(String::as_str)
+                    .map(value_name_text)
+                    .collect();
+                format!("{name}({})", listed.join(", "))
+            }
+        },
+    }
+}
+
+/// Render a parenthesised, comma-separated item list such as `(f, T(..))`.
+fn import_items_text(items: &[ImportItem]) -> String {
+    let rendered: Vec<String> = items.iter().map(import_item_text).collect();
+    format!("({})", rendered.join(", "))
+}
+
+/// Render a `module (...)` export-list header without its trailing `;`,
+/// for example `module (double, (>>=), Tree(..), module L)`.
+pub fn module_decl_text(exports: &[ExportItem]) -> String {
+    let rendered: Vec<String> = exports
+        .iter()
+        .map(|export| match export {
+            ExportItem::Item(item) => import_item_text(item),
+            ExportItem::Module(alias) => format!("module {alias}"),
+        })
+        .collect();
+    format!("module ({})", rendered.join(", "))
+}
+
+/// Render an `import` declaration without its trailing `;`, for example
+/// `import qualified "std/list.par" as L hiding (map)`.
+pub fn import_decl_text(import: &ImportDecl) -> String {
+    let mut text = String::from("import ");
+    if import.qualified {
+        text.push_str("qualified ");
+    }
+    text.push('"');
+    text.push_str(&import.path);
+    text.push('"');
+    if let Some(alias) = &import.alias {
+        text.push_str(" as ");
+        text.push_str(alias);
+    }
+    match &import.items {
+        ImportList::All => {}
+        ImportList::Only(items) => {
+            text.push(' ');
+            text.push_str(&import_items_text(items));
+        }
+        ImportList::Hiding(items) => {
+            text.push_str(" hiding ");
+            text.push_str(&import_items_text(items));
+        }
+    }
+    text
 }
 
 /// Format a `class` declaration (extracted from the `Program` Display impl to
@@ -587,6 +743,12 @@ impl fmt::Display for Program {
                 Decl::Fixity { assoc, prec, ops } => {
                     f.write_str(&fixity_decl_text(*assoc, *prec, ops))?;
                 }
+                Decl::Module { exports } => {
+                    f.write_str(&module_decl_text(exports))?;
+                }
+                Decl::Import(import) => {
+                    f.write_str(&import_decl_text(import))?;
+                }
             }
         }
         if let Some(body) = &self.body {
@@ -722,6 +884,95 @@ mod tests {
         assert_eq!(program.to_string(), "(infixr 5 ++, `div`; 1)");
         let text = fixity_decl_text(crate::fixity::Assoc::NonAssoc, 4, &["<=>".to_string()]);
         assert_eq!(text, "infix 4 <=>");
+    }
+
+    #[test]
+    fn module_and_import_decl_display() {
+        let exports = vec![
+            ExportItem::Item(ImportItem::Value("double".to_string())),
+            ExportItem::Item(ImportItem::Value(">>=".to_string())),
+            ExportItem::Item(ImportItem::Entity {
+                name: "Tree".to_string(),
+                members: Members::All,
+            }),
+            ExportItem::Item(ImportItem::Entity {
+                name: "Shape".to_string(),
+                members: Members::NameOnly,
+            }),
+            ExportItem::Item(ImportItem::Entity {
+                name: "Eq".to_string(),
+                members: Members::Listed(vec!["eq".to_string(), "<+>".to_string()]),
+            }),
+            ExportItem::Module("L".to_string()),
+        ];
+        assert_eq!(
+            module_decl_text(&exports),
+            "module (double, (>>=), Tree(..), Shape, Eq(eq, (<+>)), module L)"
+        );
+        assert_eq!(module_decl_text(&[]), "module ()");
+
+        let plain = ImportDecl {
+            path: "lib.par".to_string(),
+            qualified: false,
+            alias: None,
+            items: ImportList::All,
+        };
+        assert_eq!(import_decl_text(&plain), "import \"lib.par\"");
+
+        let hiding = ImportDecl {
+            path: "std/list.par".to_string(),
+            qualified: true,
+            alias: Some("L".to_string()),
+            items: ImportList::Hiding(vec![
+                ImportItem::Value("map".to_string()),
+                ImportItem::Value("++".to_string()),
+            ]),
+        };
+        assert_eq!(
+            import_decl_text(&hiding),
+            "import qualified \"std/list.par\" as L hiding (map, (++))"
+        );
+
+        let only = ImportDecl {
+            path: "p".to_string(),
+            qualified: false,
+            alias: None,
+            items: ImportList::Only(vec![
+                ImportItem::Value("f".to_string()),
+                ImportItem::Entity {
+                    name: "T".to_string(),
+                    members: Members::All,
+                },
+            ]),
+        };
+        assert_eq!(import_decl_text(&only), "import \"p\" (f, T(..))");
+
+        let empty = ImportDecl {
+            path: "p".to_string(),
+            qualified: false,
+            alias: None,
+            items: ImportList::Only(Vec::new()),
+        };
+        assert_eq!(import_decl_text(&empty), "import \"p\" ()");
+
+        let aliased = ImportDecl {
+            path: "p".to_string(),
+            qualified: false,
+            alias: Some("M".to_string()),
+            items: ImportList::All,
+        };
+        assert_eq!(import_decl_text(&aliased), "import \"p\" as M");
+
+        let program = Program {
+            decls: vec![
+                Decl::Module {
+                    exports: vec![ExportItem::Item(ImportItem::Value("f".to_string()))],
+                },
+                Decl::Import(plain),
+            ],
+            body: Some(Expr::Int(1)),
+        };
+        assert_eq!(program.to_string(), "(module (f); import \"lib.par\"; 1)");
     }
 
     // Test Expr variants construction and equality
