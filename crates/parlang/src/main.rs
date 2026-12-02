@@ -8,6 +8,7 @@
 use clap::{Parser, Subcommand};
 use parlang::fixity::FixityTable;
 use parlang::typed_ast::{class_load_conflict, contains_load};
+use parlang::Program;
 use parlang::{
     eval_program, eval_program_with_env, parse_program, parse_program_with_fixities,
     program_to_dot, run_on_evaluator_stack, typecheck_program_typed_with_env, Environment, TypeEnv,
@@ -16,6 +17,7 @@ use parlang::{
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
 use std::fs;
+use std::path::Path;
 use std::process;
 use std::sync::mpsc;
 
@@ -209,18 +211,33 @@ enum Commands {
 
 /// Kernel-check function `name` in `file`, returning the verdict or the error text.
 fn run_kernel_check(file: &str, name: &str) -> Result<String, String> {
-    fs::read_to_string(file)
-        .map_err(|e| format!("Failed to read file '{file}': {e}"))
-        .and_then(|contents| parse_program(&contents).map_err(|e| format!("Parse error: {e}")))
-        .and_then(|program| parlang::pipeline::kernel_check(&program, name))
+    with_file_program(file, |program| {
+        parlang::pipeline::kernel_check(program, name)
+    })
 }
 
 /// Trace `file` on the Core machine, returning the trace text or the error line.
 fn run_trace(file: &str, fuel: usize, raw: bool) -> Result<String, String> {
-    fs::read_to_string(file)
-        .map_err(|e| format!("Failed to read file '{file}': {e}"))
-        .and_then(|contents| parse_program(&contents).map_err(|e| format!("Parse error: {e}")))
-        .and_then(|program| parlang::pipeline::trace_core(&program, fuel, raw))
+    with_file_program(file, |program| {
+        parlang::pipeline::trace_core(program, fuel, raw)
+    })
+}
+
+/// Read `file`, link its imports (a file without imports parses exactly as
+/// before) and run `action` on the program. Renamed names in the text
+/// `action` returns (output and errors alike) are demangled.
+fn with_file_program(
+    file: &str,
+    action: impl FnOnce(&Program) -> Result<String, String>,
+) -> Result<String, String> {
+    let contents =
+        fs::read_to_string(file).map_err(|e| format!("Failed to read file '{file}': {e}"))?;
+    if let Some(linked) = parlang::pipeline::link_file_imports(Path::new(file), &contents)? { action(&linked.program)
+    .map(|text| linked.demangle(&text))
+    .map_err(|text| linked.demangle(&text)) } else {
+        let program = parse_program(&contents).map_err(|e| format!("Parse error: {e}"))?;
+        action(&program)
+    }
 }
 
 /// Whether `cli` selects the interactive REPL: the `repl` subcommand, or no
@@ -236,28 +253,29 @@ fn wants_repl(cli: &Cli) -> bool {
 /// Run file mode for `filename`: dump, Core evaluation, or type check plus
 /// surface evaluation, returning the exact stdout text or the stderr line.
 fn run_file(cli: &Cli, filename: &str) -> Result<String, String> {
-    let contents = fs::read_to_string(filename)
-        .map_err(|e| format!("Failed to read file '{filename}': {e}"))?;
-    let program = parse_program(&contents).map_err(|e| format!("Parse error: {e}"))?;
+    with_file_program(filename, |program| run_program(cli, program))
+}
 
+/// File mode on a parsed (and linked) `program`.
+fn run_program(cli: &Cli, program: &Program) -> Result<String, String> {
     // Terminal dump modes: print AST then skip evaluation.
     if cli.dump || cli.dump_dot {
-        return run_dump(&program, cli.stage.unwrap_or(Stage::Parsed), cli.dump_dot);
+        return run_dump(program, cli.stage.unwrap_or(Stage::Parsed), cli.dump_dot);
     }
 
     if cli.core {
-        return parlang::pipeline::run_core(&program);
+        return parlang::pipeline::run_core(program);
     }
 
     // Type check, reject a class program that contains `load`, then run
     // the erased dictionary translation when there is one.
     let mut type_env = TypeEnv::new();
-    let typed = typecheck_program_typed_with_env(&program, &mut type_env)
+    let typed = typecheck_program_typed_with_env(program, &mut type_env)
         .map_err(|e| format!("type error: {e}"))?;
     if let Some(reason) = class_load_conflict(&typed) {
         return Err(reason);
     }
-    let program = parlang::pipeline::surface_program(&program, &typed, &type_env)?;
+    let program = parlang::pipeline::surface_program(program, &typed, &type_env)?;
 
     let value = run_on_evaluator_stack(move || {
         let env = Environment::new();
@@ -646,6 +664,73 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let expected = "kernel-check error: unknown function: nope";
         assert_eq!(out, Err(expected.to_string()));
+    }
+
+    /// A library with an operator and a function, imported by the tests below.
+    const IMPORT_LIB: &str =
+        "infixr 5 ++;\nlet (++) = fun a -> fun b -> a * 10 + b;\nlet double = fun x -> x + x;";
+
+    /// Writes `files` into a pid-unique temp directory tagged `tag`, runs the
+    /// CLI with `args` (`MAIN` stands for the path of `main.par` there),
+    /// then removes the directory.
+    fn run_modules(tag: &str, files: &[(&str, &str)], args: &[&str]) -> Result<String, String> {
+        let dir = std::env::temp_dir().join(format!("parlang_main_{}_{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp module directory");
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).expect("write temp module");
+        }
+        let main: PathBuf = dir.join("main.par");
+        let main = main.to_string_lossy().into_owned();
+        let full: Vec<&str> = args
+            .iter()
+            .map(|arg| if *arg == "MAIN" { main.as_str() } else { *arg })
+            .collect();
+        let result = run_args(&full);
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    #[test]
+    fn file_mode_links_imports_on_both_evaluators() {
+        let main = "import \"lib.par\";\ndouble (1 ++ 2 ++ 3)";
+        let files = [("lib.par", IMPORT_LIB), ("main.par", main)];
+        assert_eq!(
+            run_modules("imports", &files, &["MAIN"]),
+            Ok("66\n".to_string())
+        );
+        let core = run_modules("imports_core", &files, &["MAIN", "--core"]);
+        assert_eq!(core, Ok("66\n".to_string()));
+    }
+
+    #[test]
+    fn trace_and_kernel_check_link_imports() {
+        let main = "import \"lib.par\";\nlet quad = fun x -> double (double x);\nquad 2";
+        let files = [("lib.par", IMPORT_LIB), ("main.par", main)];
+        let trace = run_modules("imports_trace", &files, &["trace", "MAIN"]);
+        let trace = trace.expect("trace succeeds");
+        assert!(trace.contains("result: 8"), "{trace}");
+        let args = ["kernel-check", "MAIN", "--fn", "quad"];
+        let verdict = run_modules("imports_kc", &files, &args);
+        assert_eq!(verdict, Ok("eligible: quad\n".to_string()));
+    }
+
+    #[test]
+    fn module_errors_and_renamed_names_are_reported_readably() {
+        let files = [("main.par", "import \"nope.par\";\n1")];
+        let err =
+            run_modules("imports_missing", &files, &["MAIN"]).expect_err("nope.par is missing");
+        assert!(
+            err.starts_with("module error: module \"nope.par\" imported by "),
+            "{err}"
+        );
+        let main = "import \"lib.par\";\ndata T = A;\nlet f = fun (t : T) -> 1;\nf a";
+        let files = [("lib.par", "data T = A;\nlet a = A;"), ("main.par", main)];
+        let err = run_modules("imports_renamed", &files, &["MAIN"]).expect_err("the two T differ");
+        assert!(
+            err.starts_with("type error") && err.contains("lib.T"),
+            "{err}"
+        );
+        assert!(!err.contains('#'), "{err}");
     }
 
     #[test]
