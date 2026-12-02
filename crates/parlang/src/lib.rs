@@ -35,6 +35,7 @@ pub mod dictionary;
 pub mod dot;
 pub mod elaborate;
 pub mod eval;
+pub mod fixity;
 mod kind_check;
 pub mod match_coverage;
 pub mod parser;
