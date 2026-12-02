@@ -55,6 +55,9 @@ pub struct LoadedModule {
 pub struct ModuleGraph {
     /// The loaded modules.
     pub modules: Vec<LoadedModule>,
+    /// The fixity table the root's parse ended with: its base fixities, the
+    /// ones it imports and its own declarations.
+    pub fixities: FixityTable,
 }
 
 impl ModuleGraph {
@@ -82,16 +85,33 @@ pub fn load_graph(
     root_key: Option<&str>,
     root_source: &str,
 ) -> Result<ModuleGraph, ModuleError> {
+    load_graph_with(source, root_key, root_source, &FixityTable::default())
+}
+
+/// [`load_graph`] where the root is parsed with `root_fixities` (a REPL's
+/// fixities of earlier inputs) beneath the fixities it imports.
+///
+/// # Errors
+///
+/// As [`load_graph`].
+pub fn load_graph_with(
+    source: &dyn ModuleSource,
+    root_key: Option<&str>,
+    root_source: &str,
+    root_fixities: &FixityTable,
+) -> Result<ModuleGraph, ModuleError> {
     let mut loader = Loader {
         source,
         modules: Vec::new(),
         index: HashMap::new(),
         stack: Vec::new(),
         used_names: BTreeSet::new(),
+        fixities: root_fixities.clone(),
     };
     loader.load(root_key, root_source)?;
     Ok(ModuleGraph {
         modules: loader.modules,
+        fixities: loader.fixities,
     })
 }
 
@@ -107,6 +127,9 @@ struct Loader<'s> {
     stack: Vec<String>,
     /// Mangle prefixes already taken.
     used_names: BTreeSet<String>,
+    /// The root's base fixities until the root is parsed, then the table its
+    /// parse ended with.
+    fixities: FixityTable,
 }
 
 impl Loader<'_> {
@@ -188,7 +211,11 @@ impl Loader<'_> {
         // The outline parse is kept on purpose: it is the only way to know the
         // module's own names before the imported fixities are installed.
         let shadowed = own_interface(0, outline).values;
-        let mut base = FixityTable::default();
+        let mut base = if self.stack.is_empty() {
+            self.fixities.clone()
+        } else {
+            FixityTable::default()
+        };
         for (op, fixity) in &scope.unqualified.fixities {
             if !shadowed.contains_key(op) {
                 base.insert(op.clone(), *fixity);
@@ -199,11 +226,14 @@ impl Loader<'_> {
                 base.insert(format!("{alias}.{op}"), *fixity);
             }
         }
-        let (program, _) =
+        let (program, table) =
             parse_program_with_fixities(text, &base).map_err(|message| ModuleError::Parse {
                 module: label.to_string(),
                 message,
             })?;
+        if self.stack.is_empty() {
+            self.fixities = table;
+        }
         let index = self.modules.len();
         let own = own_interface(index, &program);
         let interface = export_interface(label, &program, &own, &scope)?;

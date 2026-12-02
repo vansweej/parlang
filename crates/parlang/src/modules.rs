@@ -25,6 +25,7 @@ mod graph;
 mod interface;
 mod link;
 mod rename;
+mod session;
 mod source;
 
 use std::fmt;
@@ -32,6 +33,8 @@ use std::fmt;
 pub use graph::{load_graph, LoadedModule, ModuleGraph, ROOT_KEY};
 
 pub use link::{link, Linked};
+
+pub use session::{Pending, Session};
 
 pub use interface::{
     export_interface, import_scope, own_interface, ClassEntry, Interface, Names, Origin,
@@ -144,6 +147,14 @@ pub enum ModuleError {
         /// Key of the module containing the `load`.
         module: String,
     },
+    /// A REPL input defines a type, constructor or class that an import
+    /// provides. Displays as `<module> redefines <name>, which an import provides`.
+    ImportedRedefinition {
+        /// The redefined name.
+        name: String,
+        /// Key of the module (the REPL input) defining it.
+        module: String,
+    },
 }
 
 impl fmt::Display for ModuleError {
@@ -195,6 +206,9 @@ impl fmt::Display for ModuleError {
                 f,
                 "module {module} uses load; load cannot be combined with import"
             ),
+            ModuleError::ImportedRedefinition { name, module } => {
+                write!(f, "{module} redefines {name}, which an import provides")
+            }
         }
     }
 }

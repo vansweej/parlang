@@ -34,23 +34,40 @@ pub(super) fn rename_module(
     table: &LinkTable,
     module: usize,
 ) -> Res<(Vec<Decl>, Option<Expr>)> {
-    let mut renamer = Renamer {
+    Renamer {
         graph,
         table,
         module,
         defined: BTreeSet::new(),
         locals: Vec::new(),
-    };
-    let program = &graph.modules[module].program;
-    let mut decls = Vec::new();
-    for decl in &program.decls {
-        decls.extend(renamer.decl(decl.clone())?);
+        outer: None,
     }
-    let body = match &program.body {
-        Some(body) if module == table.root => Some(renamer.expr(body.clone())?),
-        _ => None,
-    };
-    Ok((decls, body))
+    .run()
+}
+
+/// Renames the root of `graph`, a REPL input, against the names earlier
+/// inputs linked (`outer`). A name the input neither defines nor imports
+/// refers to `outer` before the built-ins, and stays as written when `outer`
+/// has no entry for it, so the type checker reports it as before.
+///
+/// # Errors
+///
+/// As [`rename_module`], except that an unknown unqualified name is not an
+/// error.
+pub(super) fn rename_line(
+    graph: &ModuleGraph,
+    table: &LinkTable,
+    outer: &Outer<'_>,
+) -> Res<(Vec<Decl>, Option<Expr>)> {
+    Renamer {
+        graph,
+        table,
+        module: table.root,
+        defined: BTreeSet::new(),
+        locals: Vec::new(),
+        outer: Some(outer),
+    }
+    .run()
 }
 
 /// Renaming state for one module.
@@ -65,6 +82,32 @@ struct Renamer<'g> {
     defined: BTreeSet<String>,
     /// Local value binders in scope, innermost last.
     locals: Vec<String>,
+    /// Names linked by earlier REPL inputs; `None` outside a REPL session.
+    outer: Option<&'g Outer<'g>>,
+}
+
+/// Per-namespace linked name of each source name, indexed by `Ns`; an empty
+/// linked name marks a name that is ambiguous between imports.
+pub(super) type NameMap = [BTreeMap<String, String>; 4];
+
+/// The names earlier inputs of a REPL session link references to.
+pub(super) struct Outer<'s> {
+    /// Linked name of each unqualified name.
+    pub(super) plain: &'s NameMap,
+    /// Linked names visible as `alias.name`, per alias.
+    pub(super) qualified: &'s BTreeMap<String, NameMap>,
+    /// Linked method names of each imported class, by linked class name.
+    pub(super) methods: &'s BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// What a reference names.
+enum Target {
+    /// An entity of the module graph.
+    Graph(Origin),
+    /// An entity an earlier REPL input linked.
+    Linked(String),
+    /// A built-in, or in a REPL input a name nothing defines, kept as written.
+    Plain,
 }
 
 impl Renamer<'_> {
@@ -73,10 +116,31 @@ impl Renamer<'_> {
         self.graph.modules[self.module].key.clone()
     }
 
-    /// The origin `name` refers to in namespace `ns`; `None` for a built-in.
-    fn origin(&self, ns: Ns, name: &str) -> Res<Option<Origin>> {
+    /// Renames the whole module: its declarations and, for the root, its body.
+    fn run(mut self) -> Res<(Vec<Decl>, Option<Expr>)> {
+        let graph = self.graph;
+        let program = &graph.modules[self.module].program;
+        let mut decls = Vec::new();
+        for decl in &program.decls {
+            decls.extend(self.decl(decl.clone())?);
+        }
+        let body = match &program.body {
+            Some(body) if self.module == self.table.root => Some(self.expr(body.clone())?),
+            _ => None,
+        };
+        Ok((decls, body))
+    }
+
+    /// What `name` refers to in namespace `ns`.
+    fn origin(&self, ns: Ns, name: &str) -> Res<Target> {
         if let Some((alias, local)) = split_qualifier(name) {
-            return self.qualified_origin(ns, alias, local, name).map(Some);
+            return match self.qualified_origin(ns, alias, local, name) {
+                Ok(origin) => Ok(Target::Graph(origin)),
+                Err(error @ ModuleError::UnknownQualifier { .. }) => self
+                    .outer_qualified(ns, alias, local, name)
+                    .unwrap_or(Err(error)),
+                Err(error) => Err(error),
+            };
         }
         let owned = if ns == Ns::Value {
             self.defined.contains(name)
@@ -84,17 +148,36 @@ impl Renamer<'_> {
             self.table.defines(self.module, ns, name)
         };
         if owned {
-            return Ok(Some(Origin::new(self.module, name)));
+            return Ok(Target::Graph(Origin::new(self.module, name)));
         }
         let names = &self.graph.modules[self.module].scope.unqualified;
         let origins = origins_in(names, ns, name);
         let (name, module) = (name.to_string(), self.key());
-        match origins.as_slice() {
-            [origin] => Ok(Some((*origin).clone())),
-            [] if ns.is_builtin(&name) => Ok(None),
-            [] => Err(ModuleError::NotInScope { name, module }),
+        match (origins.as_slice(), self.outer) {
+            ([origin], _) => Ok(Target::Graph((*origin).clone())),
+            ([], Some(outer)) => match outer.plain[ns as usize].get(&name) {
+                Some(linked) if linked.is_empty() => {
+                    Err(ModuleError::AmbiguousName { name, module })
+                }
+                Some(linked) => Ok(Target::Linked(linked.clone())),
+                None => Ok(Target::Plain),
+            },
+            ([], None) if ns.is_builtin(&name) => Ok(Target::Plain),
+            ([], None) => Err(ModuleError::NotInScope { name, module }),
             _ => Err(ModuleError::AmbiguousName { name, module }),
         }
+    }
+
+    /// The linked name an earlier REPL input gave `alias.local` (written
+    /// `name`); `None` when no earlier input imported anything as `alias`.
+    fn outer_qualified(&self, ns: Ns, alias: &str, local: &str, name: &str) -> Option<Res<Target>> {
+        let names = self.outer?.qualified.get(alias)?;
+        let (name, module) = (name.to_string(), self.key());
+        Some(match names[ns as usize].get(local) {
+            Some(linked) if linked.is_empty() => Err(ModuleError::AmbiguousName { name, module }),
+            Some(linked) => Ok(Target::Linked(linked.clone())),
+            None => Err(ModuleError::NotInScope { name, module }),
+        })
     }
 
     /// The origin of the qualified reference `name` (`alias.local`) in
@@ -115,9 +198,17 @@ impl Renamer<'_> {
 
     /// The linked name of reference `name` in namespace `ns`.
     fn resolve(&self, ns: Ns, name: &str) -> Res<String> {
-        Ok(self
-            .origin(ns, name)?
-            .map_or_else(|| name.to_string(), |o| self.table.linked(ns, &o)))
+        let target = self.origin(ns, name)?;
+        Ok(self.target_name(ns, target, name.to_string()))
+    }
+
+    /// The linked name of `target`, which the source name `name` refers to.
+    fn target_name(&self, ns: Ns, target: Target, name: String) -> String {
+        match target {
+            Target::Graph(origin) => self.table.linked(ns, &origin),
+            Target::Linked(linked) => linked,
+            Target::Plain => name,
+        }
     }
 
     /// The linked name of this module's own entity `name`.
@@ -125,10 +216,10 @@ impl Renamer<'_> {
         self.table.linked(ns, &Origin::new(self.module, name))
     }
 
-    /// The linked name of instance method `name` of the class at `class`.
-    fn method(&self, class: Option<&Origin>, name: String) -> String {
+    /// The linked name of instance method `name` of the class `class`.
+    fn method(&self, class: &Target, name: String) -> String {
         match class {
-            Some(o)
+            Target::Graph(o)
                 if self.graph.modules[o.module]
                     .own
                     .classes
@@ -137,6 +228,12 @@ impl Renamer<'_> {
             {
                 self.table.linked(Ns::Value, &Origin::new(o.module, &name))
             }
+            Target::Linked(linked) => self
+                .outer
+                .and_then(|outer| outer.methods.get(linked))
+                .and_then(|methods| methods.get(&name))
+                .cloned()
+                .unwrap_or(name),
             _ => name,
         }
     }
@@ -372,15 +469,13 @@ impl Renamer<'_> {
                 methods,
                 doc,
             } => {
-                let origin = self.origin(Ns::Class, &class)?;
+                let target = self.origin(Ns::Class, &class)?;
                 let methods = methods
                     .into_iter()
-                    .map(|(m, e)| Ok((self.method(origin.as_ref(), m), self.expr(e)?)))
+                    .map(|(m, e)| Ok((self.method(&target, m), self.expr(e)?)))
                     .collect::<Res<_>>()?;
                 Decl::Instance {
-                    class: origin
-                        .as_ref()
-                        .map_or(class, |o| self.table.linked(Ns::Class, o)),
+                    class: self.target_name(Ns::Class, target, class),
                     context: self.class_refs(context)?,
                     head: self.ann(head)?,
                     methods,
@@ -393,7 +488,7 @@ impl Renamer<'_> {
 }
 
 /// The origins `names` gives `name` in namespace `ns`.
-fn origins_in<'n>(names: &'n Names, ns: Ns, name: &str) -> Vec<&'n Origin> {
+pub(super) fn origins_in<'n>(names: &'n Names, ns: Ns, name: &str) -> Vec<&'n Origin> {
     match ns {
         Ns::Value => names.values.get(name).into_iter().flatten().collect(),
         Ns::Ctor => names.constructors.get(name).into_iter().flatten().collect(),
