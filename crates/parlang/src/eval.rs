@@ -1361,7 +1361,7 @@ pub fn extend_env_with_program(
                 let value = eval(value, &current_env)?;
                 current_env = current_env.extend(name.clone(), value);
             }
-            Decl::Data { .. } | Decl::TypeAlias { .. } => {}
+            Decl::Data { .. } | Decl::TypeAlias { .. } | Decl::Fixity { .. } => {}
             Decl::Class { name, .. } => {
                 return Err(EvalError::ClassesNotExecutable(format!("class {name}")));
             }

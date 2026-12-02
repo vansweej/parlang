@@ -148,7 +148,7 @@ pub fn program_to_dot(program: &Program) -> String {
                 );
                 let _ = writeln!(output, "  {decl_id} -> {type_id} [label=\"type\"];");
             }
-            Decl::Class { .. } | Decl::Instance { .. } => {
+            Decl::Class { .. } | Decl::Instance { .. } | Decl::Fixity { .. } => {
                 dot_class_like_decl(decl, &program_id, index, &mut output, &mut gen);
             }
         }
@@ -162,8 +162,9 @@ pub fn program_to_dot(program: &Program) -> String {
     output
 }
 
-/// Write the DOT nodes of a `class` or `instance` declaration and link it to
-/// the program node; other declaration kinds are handled by `program_to_dot`.
+/// Write the DOT nodes of a `class`, `instance` or fixity declaration and link
+/// it to the program node; other declaration kinds are handled by
+/// `program_to_dot`.
 fn dot_class_like_decl(
     decl: &Decl,
     program_id: &str,
@@ -184,6 +185,13 @@ fn dot_class_like_decl(
             methods,
             ..
         } => dot_instance(class, head, methods, output, gen),
+        Decl::Fixity { assoc, prec, ops } => {
+            let text = crate::ast::fixity_decl_text(*assoc, *prec, ops);
+            let fixity_id = gen.next();
+            let label = escape_label(&text);
+            let _ = writeln!(output, "  {fixity_id} [label=\"Fixity\\n{label}\"];");
+            fixity_id
+        }
         Decl::Let { .. } | Decl::Data { .. } | Decl::TypeAlias { .. } => return,
     };
     let _ = writeln!(
@@ -1069,6 +1077,21 @@ pub fn typed_program_to_dot(program: &TypedProgram) -> String {
 mod tests {
     use super::*;
     use crate::ast::*;
+
+    #[test]
+    fn program_to_dot_renders_fixity_decl() {
+        let program = Program {
+            decls: vec![Decl::Fixity {
+                assoc: crate::fixity::Assoc::Left,
+                prec: 6,
+                ops: vec!["<+>".to_string()],
+            }],
+            body: None,
+        };
+        let dot = program_to_dot(&program);
+        assert!(dot.contains("Fixity\\ninfixl 6 <+>"), "{dot}");
+        assert!(dot.contains("[label=\"decl 0\"]"), "{dot}");
+    }
 
     #[test]
     fn typed_dot_identity_header_and_labels() {
