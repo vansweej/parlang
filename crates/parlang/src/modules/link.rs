@@ -238,3 +238,112 @@ fn has_load(expr: &Expr) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::{eval_program, Environment};
+    use crate::modules::{load_graph, MemorySource};
+    use crate::pipeline::surface_program;
+    use crate::typecheck_program_typed_with_env;
+    use crate::typechecker::TypeEnv;
+
+    /// Loads `root` with `lib.par` = `lib`, then links, type checks and evaluates it.
+    fn run(lib: &str, root: &str) -> Result<String, String> {
+        let source = MemorySource::new().with_file("lib.par", lib);
+        let graph = load_graph(&source, None, root).map_err(|e| e.to_string())?;
+        let program = link(&graph).map_err(|e| e.to_string())?.program;
+        let mut env = TypeEnv::new();
+        let typed =
+            typecheck_program_typed_with_env(&program, &mut env).map_err(|e| e.to_string())?;
+        let surface = surface_program(&program, &typed, &env)?;
+        let value = eval_program(&surface, &Environment::new()).map_err(|e| e.to_string())?;
+        Ok(value.to_string())
+    }
+
+    #[test]
+    fn imported_value_runs() {
+        let lib = "let double = fun x -> x + x;";
+        assert_eq!(
+            run(lib, "import \"lib.par\";\ndouble 21"),
+            Ok("42".to_string())
+        );
+    }
+
+    #[test]
+    fn colliding_helpers_stay_distinct() {
+        let lib = "let helper = 10;\nlet get = helper + 1;";
+        let root = "import \"lib.par\";\nlet helper = 100;\nhelper + get";
+        assert_eq!(run(lib, root), Ok("111".to_string()));
+    }
+
+    #[test]
+    fn colliding_private_data_types_stay_distinct() {
+        let lib = "data T = A | B;\nlet lib_b = B;\n\
+                   let is_b = fun t -> match t with | B -> 1 | A -> 0;";
+        let root = "import \"lib.par\";\ndata T = A | B | C;\n\
+                    let mine = fun t -> match t with | A -> 10 | B -> 20 | C -> 30;\n\
+                    mine C + is_b lib_b";
+        assert_eq!(run(lib, root), Ok("31".to_string()));
+    }
+
+    #[test]
+    fn selective_import_hides_other_names() {
+        let lib = "let double = fun x -> x + x;\nlet triple = fun x -> x + x + x;";
+        let expected = "<input> uses triple, which is not in scope".to_string();
+        assert_eq!(
+            run(lib, "import \"lib.par\" (double);\ntriple 1"),
+            Err(expected)
+        );
+    }
+
+    #[test]
+    fn imported_class_and_instance_run() {
+        let lib = "class Size a where { size : a -> Int };\n\
+                   instance Size Bool where { size = fun b -> if b then 1 else 0 };";
+        let root = "import \"lib.par\";\n\
+                    instance Size Int where { size = fun n -> n };\nsize true + size 41";
+        assert_eq!(run(lib, root), Ok("42".to_string()));
+    }
+
+    #[test]
+    fn imported_operator_keeps_its_fixity() {
+        let lib = "infixr 5 ++;\nlet (++) = fun a -> fun b -> a * 10 + b;";
+        assert_eq!(
+            run(lib, "import \"lib.par\";\n1 ++ 2 ++ 3"),
+            Ok("33".to_string())
+        );
+    }
+
+    #[test]
+    fn single_module_links_unchanged() {
+        let graph = load_graph(&MemorySource::new(), None, "let x = 1;\nx + 1").unwrap();
+        let linked = link(&graph).unwrap();
+        assert_eq!(linked.program, graph.modules[0].program);
+        assert!(linked.renamed.is_empty());
+    }
+
+    #[test]
+    fn load_in_a_module_graph_is_rejected() {
+        let source = MemorySource::new().with_file("lib.par", "let f = load \"x.par\" in 1;");
+        let graph = load_graph(&source, None, "import \"lib.par\";\n1").unwrap();
+        assert!(matches!(
+            link(&graph),
+            Err(ModuleError::LoadInModule { .. })
+        ));
+    }
+
+    #[test]
+    fn string_literals_use_each_modules_own_list() {
+        let list = "data List = Nil | Cons Char List;\n";
+        let lib = format!("{list}let n = match \"hi\" with | Nil -> 0 | Cons c t -> 1;");
+        let root =
+            format!("import \"lib.par\";\n{list}n + match \"abc\" with | Nil -> 0 | Cons c t -> 1");
+        assert_eq!(run(&lib, &root), Ok("2".to_string()));
+        let source = MemorySource::new().with_file("lib.par", &lib);
+        let renamed = link(&load_graph(&source, None, &root).unwrap())
+            .unwrap()
+            .renamed;
+        assert!(renamed.contains_key("#lib.List") && renamed.contains_key("#lib.Cons"));
+    }
+}
