@@ -1,7 +1,7 @@
 /// Parser for the `ParLang` language using the combine parser combinator library
 /// This implements a parser for ML-alike functional language syntax
 use crate::ast::{BinOp, Decl, Expr, Literal, Pattern, Program, TypeAnnotation};
-use crate::fixity::{current_fixities, resolve_infix, InfixOp};
+use crate::fixity::{current_fixities, resolve_infix, Assoc, InfixOp};
 use combine::error::StreamError;
 use combine::parser::char::{alpha_num, letter, string};
 use combine::stream::StreamErrorFor;
@@ -281,7 +281,7 @@ where
 /// Reserved keywords that cannot be used as identifiers; also consumed by the editor-grammar tests.
 pub const KEYWORDS: &[&str] = &[
     "let", "in", "if", "then", "else", "fun", "true", "false", "load", "rec", "match", "with",
-    "type", "data", "class", "instance", "where", "do",
+    "type", "data", "class", "instance", "where", "do", "infix", "infixl", "infixr",
 ];
 
 /// Parse an identifier (variable name) - ensures it's not a keyword
@@ -485,6 +485,83 @@ where
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
 {
     constructor_name().map(|name| Expr::Constructor(name, vec![]))
+}
+
+/// Parse a fixity keyword as a whole word: `infixl`, `infixr` or `infix`.
+fn fixity_keyword<Input>() -> impl Parser<Input, Output = Assoc>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(
+        raw_identifier().and_then(|word: String| match word.as_str() {
+            "infixl" => Ok(Assoc::Left),
+            "infixr" => Ok(Assoc::Right),
+            "infix" => Ok(Assoc::NonAssoc),
+            _ => Err(StreamErrorFor::<Input>::unexpected_static_message(
+                "fixity keyword",
+            )),
+        }),
+    )
+}
+
+/// Parse an operator named in a fixity declaration: a user-defined symbolic
+/// operator, or an identifier between backticks (stored without them).
+fn fixity_operator<Input>() -> impl Parser<Input, Output = String>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    choice((
+        operator_symbol().and_then(|symbol: String| match classify_operator(&symbol) {
+            Some(InfixOp::User(name)) => Ok(name),
+            _ => Err(StreamErrorFor::<Input>::unexpected_static_message(
+                "a fixity declaration needs user-defined operators",
+            )),
+        }),
+        between(token('`'), token('`'), identifier()),
+    ))
+}
+
+/// Parse a top-level fixity declaration such as `infixl 6 <+>;` into
+/// `Decl::Fixity`. The precedence is a single digit; an operator may appear
+/// only once per declaration.
+fn fixity_decl<Input>() -> impl Parser<Input, Output = Decl>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    (
+        fixity_keyword().skip(spaces()),
+        combine::parser::char::digit()
+            .skip(combine::not_followed_by(combine::parser::char::digit()))
+            .skip(spaces()),
+        combine::sep_by1::<Vec<String>, _, _, _>(
+            fixity_operator().skip(spaces()),
+            token(',').skip(spaces()),
+        ),
+        token(';').skip(spaces()),
+    )
+        .and_then(|(assoc, digit, ops, _): (Assoc, char, Vec<String>, char)| {
+            let Some(prec) = digit
+                .to_digit(10)
+                .and_then(|value| u8::try_from(value).ok())
+            else {
+                return Err(StreamErrorFor::<Input>::unexpected_static_message(
+                    "fixity precedence must be a digit",
+                ));
+            };
+            if ops
+                .iter()
+                .enumerate()
+                .any(|(index, op)| ops[..index].contains(op))
+            {
+                return Err(StreamErrorFor::<Input>::unexpected_static_message(
+                    "operator repeated in a fixity declaration",
+                ));
+            }
+            Ok(Decl::Fixity { assoc, prec, ops })
+        })
 }
 
 /// Name of the parameter bound by a desugared operator section. It begins
@@ -1686,7 +1763,8 @@ parser! {
                     doc: None,
                 }),
                 class_decl(),
-                instance_decl(),
+                attempt(instance_decl()),
+                fixity_decl(),
             )))),
             optional(expr()).skip(spaces())
         )
@@ -3077,6 +3155,49 @@ mod tests {
             Box::new(op_var("x")),
         );
         assert_eq!(parse("f (+ 1) x").unwrap(), want);
+    }
+
+    #[test]
+    fn parses_fixity_declarations() {
+        let decls = parse_program("infixr 5 ++; infixl 7 `div`, <+>; infix 4 <=>; 1")
+            .unwrap()
+            .decls;
+        let expected = vec![
+            Decl::Fixity {
+                assoc: Assoc::Right,
+                prec: 5,
+                ops: vec!["++".to_string()],
+            },
+            Decl::Fixity {
+                assoc: Assoc::Left,
+                prec: 7,
+                ops: vec!["div".to_string(), "<+>".to_string()],
+            },
+            Decl::Fixity {
+                assoc: Assoc::NonAssoc,
+                prec: 4,
+                ops: vec!["<=>".to_string()],
+            },
+        ];
+        assert_eq!(decls, expected);
+    }
+
+    #[test]
+    fn malformed_fixity_declarations_are_errors() {
+        assert!(parse_program("infixl 6 +; 1").is_err());
+        assert!(parse_program("infixr 5 ->; 1").is_err());
+        assert!(parse_program("infixl 10 <+>; 1").is_err());
+        assert!(parse_program("infixl 6 <+>, <+>; 1").is_err());
+        assert!(parse_program("infixl <+>; 1").is_err());
+        assert!(parse_program("infixl 6 <+> 1").is_err());
+    }
+
+    #[test]
+    fn fixity_words_are_keywords() {
+        assert!(parse("let infix = 1 in infix").is_err());
+        assert!(parse("let infixl = 1 in infixl").is_err());
+        assert!(parse("let infixr = 1 in infixr").is_err());
+        assert!(parse("let infixer = 1 in infixer").is_ok());
     }
 
     #[test]
