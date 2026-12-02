@@ -387,25 +387,22 @@ fn primary[Input]()(Input) -> Expr
 5. `fun_expr()`
 6. `atom()`
 
-### Operator Precedence Parsers
+### Operator Parsers
 
-The parser implements operator precedence through a hierarchy of parsers:
+Infix operators are parsed by a single layer over application:
+`infix_expr` reads a flat chain `e0 op1 e1 op2 e2 ...` and
+`crate::fixity::resolve_infix` turns it into a tree using the fixity
+table (see the Operator Precedence Table below).
 
 ```mermaid
 graph BT
     APP[app_expr<br/>Function Application]
-    MUL[mul_expr<br/>* /]
-    ADD[add_expr<br/>+ -]
-    CMP[cmp_expr<br/>== != < <= > >=]
+    INFIX[infix_expr<br/>operator chain resolved by fixity]
     
-    APP -->|Higher precedence| MUL
-    MUL -->|Higher precedence| ADD
-    ADD -->|Higher precedence| CMP
+    APP -->|Higher precedence| INFIX
     
     style APP fill:#ffcccc
-    style MUL fill:#ffddcc
-    style ADD fill:#ffeecc
-    style CMP fill:#ffffcc
+    style INFIX fill:#ffffcc
 ```
 
 #### `app_expr()`
@@ -433,110 +430,70 @@ fn app_expr[Input]()(Input) -> Expr
 - Input: `f x y`
 - Parsed as: `App(App(Var("f"), Var("x")), Var("y"))`
 
-#### `mul_expr()`
+#### `infix_expr()`
 
-Parses multiplication and division.
+Parses an operator chain: every infix operator, built-in or user-defined.
 
 ```rust
-fn mul_expr[Input]()(Input) -> Expr
+fn infix_expr[Input]()(Input) -> Expr
 ```
 
-**Syntax**: `e1 * e2`, `e1 / e2`
+**Syntax**: `e1 op1 e2 op2 e3 ...`, where each operator is a symbolic
+operator or an identifier between backticks.
 
-**Associativity**: Left-associative
+**Implementation**: `(app_expr(), many((infix_operator(), app_expr())))`,
+then `resolve_infix(&current_fixities(), first, rest)`. A fixity
+conflict is a committed parse error (in the lenient first pass of
+`parse_program_with_fixities` it becomes a placeholder through
+`fixity::tolerate`).
 
-**Implementation**:
-```rust
-let op = choice((
-    token('*').map(|_| BinOp::Mul),
-    token('/').map(|_| BinOp::Div),
-));
-
-(
-    app_expr().skip(spaces()),
-    many((op.skip(spaces()), app_expr().skip(spaces()))),
-)
-    .map(|(first, rest): (Expr, Vec<(BinOp, Expr)>)| {
-        rest.into_iter()
-            .fold(first, |left, (op, right)| {
-                Expr::BinOp(op, Box::new(left), Box::new(right))
-            })
-    })
-```
+- `operator_symbol()` reads the longest run of operator characters; a `-`
+  joins only when it is not followed by a digit or another `-`.
+- `classify_operator()` maps the ten built-in spellings to `BinOp`,
+  rejects reserved spellings (`=`, `->`, `<-`, `=>`, `|`, `:`, `\`, `@`,
+  `~` and anything starting with `:`), and treats every other spelling
+  as a user operator.
+- A built-in operator becomes `Expr::BinOp`; a user operator `op`
+  becomes `App(App(Var op, l), r)`.
 
 **Example**:
-- Input: `2 * 3 / 4`
-- Parsed as: `BinOp(Div, BinOp(Mul, Int(2), Int(3)), Int(4))`
+- Input: `1 + 2 * 3 == 7`
+- Parsed as: `BinOp(Eq, BinOp(Add, Int(1), BinOp(Mul, Int(2), Int(3))), Int(7))`
 
-#### `add_expr()`
+#### Operator values and sections
 
-Parses addition and subtraction.
+`atom()` tries `operator_value()` before `tuple_or_paren()`: `(<+>)`
+is `Var("<+>")`, and a built-in such as `(+)` is eta-expanded to
+`fun $lhs -> fun $rhs -> $lhs + $rhs`. `tuple_or_paren()` also parses
+sections in the same pass: `(op e)` becomes `fun $sec -> $sec op e`
+and `(e op)` becomes `fun $sec -> e op $sec`. The section operator
+must end up at the root of the resolved chain, and `(- e)` is rejected.
 
-```rust
-fn add_expr[Input]()(Input) -> Expr
-```
+#### Binding names and fixity declarations
 
-**Syntax**: `e1 + e2`, `e1 - e2`
+`binder_name()` accepts an identifier or a parenthesised user operator;
+`let`, class method signatures and instance methods use it.
+`fixity_decl()` parses the top-level item `infixl N op, ...;` (also
+`infixr` and `infix`) into `Decl::Fixity`.
 
-**Associativity**: Left-associative
-
-**Implementation**: Similar to `mul_expr()`, but operates on `mul_expr()` results
-
-**Example**:
-- Input: `1 + 2 * 3`
-- Parsed as: `BinOp(Add, Int(1), BinOp(Mul, Int(2), Int(3)))`
-- Respects precedence: multiplication before addition
-
-#### `cmp_expr()`
-
-Parses comparison operators (lowest precedence).
-
-```rust
-fn cmp_expr[Input]()(Input) -> Expr
-```
-
-**Syntax**: `e1 == e2`, `e1 != e2`, `e1 < e2`, `e1 <= e2`, `e1 > e2`, `e1 >= e2`
-
-**Associativity**: Non-associative (only one comparison per expression)
-
-**Implementation**:
-```rust
-let op = choice((
-    attempt(string("==")).map(|_| BinOp::Eq),
-    attempt(string("!=")).map(|_| BinOp::Neq),
-    attempt(string("<=")).map(|_| BinOp::Le),
-    attempt(string(">=")).map(|_| BinOp::Ge),
-    attempt(token('<')).map(|_| BinOp::Lt),
-    attempt(token('>')).map(|_| BinOp::Gt),
-));
-
-(add_expr().skip(spaces()), optional(op.skip(spaces()).and(add_expr())))
-    .map(|(left, rest)| {
-        if let Some((op, right)) = rest {
-            Expr::BinOp(op, Box::new(left), Box::new(right))
-        } else {
-            left
-        }
-    })
-```
-
-**Features**:
-- Uses `attempt()` for multi-character operators (`==`, `!=`, `<=`, `>=`)
-- Tries longer operators first to avoid partial matches
-- Only allows single comparison (no chaining)
-
-**Example**:
-- Input: `1 + 2 == 3`
-- Parsed as: `BinOp(Eq, BinOp(Add, Int(1), Int(2)), Int(3))`
+`parse_program_with_fixities(input, base)` applies the declarations to
+the whole file. A lenient first pass (installed with
+`fixity::with_parse_state`) collects them while fixity errors become
+placeholders; a strict second pass then re-parses with `base` plus the
+declarations, unless that table is empty and nothing was suppressed.
+`parse_program(input)` is the same with an empty `base`; the REPL
+passes its accumulated table.
 
 ## Operator Precedence Table
 
 | Precedence | Operators | Associativity | Example | Parsed As |
 |------------|-----------|---------------|---------|-----------|
-| 1 (Highest) | Function application | Left | `f x y` | `(f x) y` |
-| 2 | `*` `/` | Left | `2 * 3 / 4` | `(2 * 3) / 4` |
-| 3 | `+` `-` | Left | `1 + 2 - 3` | `(1 + 2) - 3` |
-| 4 (Lowest) | `==` `!=` `<` `<=` `>` `>=` | Non-assoc | `1 + 2 == 3` | `(1 + 2) == 3` |
+| Highest | Function application | Left | `f x y` | `(f x) y` |
+| 9 | Undeclared user and backtick operators | Left | `a <+> b <+> c` | `(a <+> b) <+> c` |
+| 7 | `*` `/` | Left | `2 * 3 / 4` | `(2 * 3) / 4` |
+| 6 | `+` `-` | Left | `1 + 2 - 3` | `(1 + 2) - 3` |
+| 4 | `==` `!=` `<` `<=` `>` `>=` | Non-assoc | `1 + 2 == 3` | `(1 + 2) == 3` |
+| 0-9 | Declared user operators | As declared | `a ++ b ++ c` after `infixr 5 ++;` | `a ++ (b ++ c)` |
 
 ## Parsing Examples
 
@@ -546,14 +503,10 @@ let op = choice((
 
 **Parsing Steps**:
 1. `program()` calls `expr()`
-2. `expr()` calls `cmp_expr()`
-3. `cmp_expr()` calls `add_expr()`
-4. `add_expr()` parses:
-   - First operand: `1` (via `mul_expr()` → `app_expr()` → `primary()` → `atom()`)
-   - Operator: `+`
-   - Second operand: `2 * 3` (via `mul_expr()`)
-5. `mul_expr()` parses `2 * 3` as `BinOp(Mul, Int(2), Int(3))`
-6. Result: `BinOp(Add, Int(1), BinOp(Mul, Int(2), Int(3)))`
+2. `expr()` calls `infix_expr()`
+3. `infix_expr()` reads the flat chain `1`, `+`, `2`, `*`, `3` (each operand via `app_expr()` → `primary()` → `atom()`)
+4. `resolve_infix()` groups `2 * 3` first, because `*` (infixl 7) binds tighter than `+` (infixl 6)
+5. Result: `BinOp(Add, Int(1), BinOp(Mul, Int(2), Int(3)))`
 
 **AST**:
 ```rust
@@ -763,30 +716,23 @@ fn test_precedence_mul_before_add() {
 
 The parser can be extended to support:
 
-1. **More operators**: Add to appropriate precedence level
+1. **More operators**: user operators need no parser change (`let (op) = ...` plus an optional fixity declaration); a new built-in operator needs a `BinOp` variant, a spelling in `classify_operator()` and a fixity in `builtin_fixity()`
 2. **New keywords**: Add to `identifier()` rejection list
 3. **New expression types**: Add new parser and integrate into `primary()`
 4. **Comments**: Add comment parser, skip in whitespace
 5. **Multi-line support**: Already supported, no changes needed
 
-### Example: Adding an Operator
+### Example: Adding a Built-in Operator
 
-To add a modulo operator `%`:
+To add a built-in modulo operator `%`:
 
-```rust
-// 1. Add to BinOp enum (in ast.rs)
-pub enum BinOp {
-    // ... existing operators ...
-    Mod,  // %
-}
+1. Add a `Mod` variant to `BinOp` (in `ast.rs`) with its `Display` spelling.
+2. Map `"%"` to `BinOp::Mod` in `classify_operator()` (in `parser.rs`).
+3. Give it a fixity in `builtin_fixity()` (in `fixity.rs`), for example infixl 7 like `*` and `/`.
+4. Type, evaluate and elaborate it like the other arithmetic operators.
 
-// 2. Add to mul_expr parser (same precedence as * and /)
-let op = choice((
-    token('*').map(|_| BinOp::Mul),
-    token('/').map(|_| BinOp::Div),
-    token('%').map(|_| BinOp::Mod),  // Add this line
-));
-```
+A user-defined operator needs none of this: `infixl 7 %%;` followed by
+`let (%%) = fun a -> fun b -> a - (a / b) * b;` is enough.
 
 ## Summary
 
