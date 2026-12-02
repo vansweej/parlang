@@ -320,6 +320,12 @@ fn classes_run_on_surface_and_core() {
 }
 
 #[test]
+fn imports_run_on_surface_and_core() {
+    run_fixture("import_main.par", "42");
+    run_fixture_with_flag("import_main.par", "--core", "42");
+}
+
+#[test]
 fn dump_core_text_identity() {
     let output = run_driver(&["--dump", "--stage", "core"], "identity.par");
     assert!(output.status.success());

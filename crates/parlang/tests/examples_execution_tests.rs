@@ -1,6 +1,6 @@
 use parlang::{
-    eval_program, parse_program, run_on_evaluator_stack, typecheck_program,
-    typecheck_program_typed, BinOp, Environment, Type, TypedDecl, TypedExpr, TypedExprKind, Value,
+    eval_program, run_on_evaluator_stack, typecheck_program, typecheck_program_typed, BinOp,
+    Environment, Type, TypedDecl, TypedExpr, TypedExprKind, Value,
 };
 use parlang_core::Value as CoreValue;
 use std::collections::HashMap;
@@ -10,15 +10,18 @@ use std::path::PathBuf;
 
 fn example_source(relative_path: &str) -> Result<String, String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative_path);
-    let mut source = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    if relative_path == "examples/use_strings.par" {
-        let string_library = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("examples/string.par")
-            .to_string_lossy()
-            .into_owned();
-        source = source.replace("examples/string.par", &string_library);
+    fs::read_to_string(path).map_err(|error| error.to_string())
+}
+
+/// Parse an example the way the CLI does, linking its imports. Imports
+/// resolve against the examples directory, where every importing example
+/// lives.
+fn parse_program(source: &str) -> Result<parlang::Program, String> {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    match parlang::pipeline::link_imports(&examples, None, source)? {
+        Some(linked) => Ok(linked.program),
+        None => parlang::parse_program(source),
     }
-    Ok(source)
 }
 
 /// The program the surface evaluator runs for `program`, as the CLI selects
@@ -561,11 +564,7 @@ fn every_example_typechecks_and_runs() {
 /// Examples that Core elaboration rejects on purpose, paired with a substring
 /// the elaboration error must contain. Every other example must elaborate,
 /// run on Core, and agree with the surface evaluator.
-const EXPECTED_CORE_REJECTIONS: &[(&str, &str)] = &[
-    ("examples/use_recursion.par", "load"),
-    ("examples/use_stdlib.par", "load"),
-    ("examples/use_strings.par", "load"),
-];
+const EXPECTED_CORE_REJECTIONS: &[(&str, &str)] = &[];
 
 /// The Core data-type and constructor name of a tuple with `arity` elements:
 /// an opening parenthesis, `arity - 1` commas, and a closing parenthesis.

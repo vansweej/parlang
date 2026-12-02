@@ -1,7 +1,4 @@
-data List a = Nil | Cons a (List a) ;
-data Option a = Some a | None ;
-
-load "examples/string.par" in
+import "string.par";
 
 let s1 = "Hello" in
 let s2 = "World" in

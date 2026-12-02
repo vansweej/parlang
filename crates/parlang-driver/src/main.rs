@@ -108,10 +108,15 @@ fn print_outcome(outcome: Result<String, String>) -> ExitCode {
     }
 }
 
-/// Read and parse the `.par` file at `path`, returning the user-facing error on failure.
+/// Read and parse the `.par` file at `path`, linking its imports (a file
+/// without imports parses exactly as before), returning the user-facing
+/// error on failure.
 fn load_program(path: &std::path::Path) -> Result<parlang::Program, String> {
     let source = fs::read_to_string(path)
         .map_err(|err| format!("error: cannot read {}: {err}", path.display()))?;
+    if let Some(linked) = parlang::pipeline::link_file_imports(path, &source)? {
+        return Ok(linked.program);
+    }
     parlang::parse_program(&source).map_err(|err| format!("parse error: {err}"))
 }
 

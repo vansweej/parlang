@@ -1,12 +1,16 @@
 //! Shared Core pipeline used by the parlang and parlang-driver binaries: elaborate, lint, run, dump and trace on Core.
 
 use std::fmt::Write;
+use std::path::Path;
 
 use crate::dictionary::{erase_program, insert_dictionaries, EraseError};
+use crate::modules::{link, load_graph, FsSource, Linked};
+use crate::parser::parse_outline;
 use crate::typechecker::TypeEnv;
 use crate::typed_ast::{TypedDecl, TypedProgram};
 use crate::{
-    check_elaborated, elaborate_program, typecheck_program_typed_with_env, Elaborated, Program,
+    check_elaborated, elaborate_program, typecheck_program_typed_with_env, Decl, Elaborated,
+    Program,
 };
 use parlang_core::{
     check_function, core_to_dot, eval, reduction_terms, render_value, trace, Environment,
@@ -232,12 +236,94 @@ pub fn kernel_check(program: &Program, name: &str) -> Result<String, String> {
     }
 }
 
+/// Load and link the imports of the program in `contents`. Module paths
+/// resolve against the root's directory (`root_key`'s directory, or
+/// `base_dir` without a key), then `PARLANG_PATH`, then the standard
+/// library. Returns `None` when the program has no `import` declaration (or
+/// does not parse), so the caller parses it exactly as before.
+///
+/// # Errors
+///
+/// `module error: <e>` when loading or linking fails.
+pub fn link_imports(
+    base_dir: &Path,
+    root_key: Option<&str>,
+    contents: &str,
+) -> Result<Option<Linked>, String> {
+    if !has_imports(contents) {
+        return Ok(None);
+    }
+    link_graph(base_dir, root_key, contents).map(Some)
+}
+
+/// [`link_imports`] for the program read from the file at `path`: the
+/// file's canonical path is the root key, so its imports resolve from its
+/// directory and an import leading back to it is a cycle.
+///
+/// # Errors
+///
+/// `module error: <e>` when the path cannot be canonicalised or loading or
+/// linking fails.
+pub fn link_file_imports(path: &Path, contents: &str) -> Result<Option<Linked>, String> {
+    if !has_imports(contents) {
+        return Ok(None);
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|e| format!("module error: cannot resolve {}: {e}", path.display()))?;
+    let Some(key) = canonical.to_str() else {
+        return Err(format!(
+            "module error: {} is not a UTF-8 path",
+            path.display()
+        ));
+    };
+    let base_dir = canonical.parent().unwrap_or(&canonical);
+    link_graph(base_dir, Some(key), contents).map(Some)
+}
+
+/// Whether the program in `contents` parses with at least one `import`.
+fn has_imports(contents: &str) -> bool {
+    parse_outline(contents).is_ok_and(|outline| {
+        outline
+            .decls
+            .iter()
+            .any(|decl| matches!(decl, Decl::Import(_)))
+    })
+}
+
+/// Load the graph of `contents` from the file system and link it.
+fn link_graph(base_dir: &Path, root_key: Option<&str>, contents: &str) -> Result<Linked, String> {
+    let source = FsSource::from_env(base_dir);
+    let graph =
+        load_graph(&source, root_key, contents).map_err(|e| format!("module error: {e}"))?;
+    link(&graph).map_err(|e| format!("module error: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn prog(src: &str) -> Program {
         crate::parse_program(src).expect("parses")
+    }
+
+    #[test]
+    fn link_file_imports_links_a_file_and_its_imports() {
+        let name = format!("parlang-pipeline-{}-imports", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lib.par"), "let double = fun x -> x + x;").unwrap();
+        let main = dir.join("main.par");
+        let text = "import \"lib.par\";\ndouble 21";
+        std::fs::write(&main, text).unwrap();
+        let linked = link_file_imports(&main, text)
+            .unwrap()
+            .expect("main imports lib");
+        assert_eq!(run_core(&linked.program), Ok("42\n".to_string()));
+        assert_eq!(link_file_imports(&main, "21 + 21"), Ok(None));
+        let missing = link_imports(&dir, None, "import \"nope.par\";\n1").unwrap_err();
+        let expected = "module error: module \"nope.par\" imported by <input> was not found";
+        assert!(missing.starts_with(expected), "{missing}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn check_trace_shape(out: &str) {
