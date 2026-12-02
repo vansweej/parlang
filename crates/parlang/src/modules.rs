@@ -130,6 +130,14 @@ pub enum ModuleError {
         /// Key of the module containing the reference.
         module: String,
     },
+    /// A qualified reference `M.x` whose alias `M` names no import. Displays
+    /// as `<module> uses qualifier <alias>, but no import is aliased <alias>`.
+    UnknownQualifier {
+        /// The alias before the dot.
+        alias: String,
+        /// Key of the module containing the reference.
+        module: String,
+    },
     /// A `load` expression in a program that imports modules. Displays as
     /// `module <module> uses load; load cannot be combined with import`.
     LoadInModule {
@@ -179,6 +187,10 @@ impl fmt::Display for ModuleError {
             ModuleError::AmbiguousName { name, module } => {
                 write!(f, "{module} uses {name}, which is ambiguous between imports")
             }
+            ModuleError::UnknownQualifier { alias, module } => write!(
+                f,
+                "{module} uses qualifier {alias}, but no import is aliased {alias}"
+            ),
             ModuleError::LoadInModule { module } => write!(
                 f,
                 "module {module} uses load; load cannot be combined with import"
@@ -188,6 +200,14 @@ impl fmt::Display for ModuleError {
 }
 
 impl std::error::Error for ModuleError {}
+
+/// Splits a qualified reference `M.x` into the alias `M` and the name `x`;
+/// `None` for an unqualified name. Linked names such as `#lib.f` start with
+/// `#` and are never split.
+fn split_qualifier(name: &str) -> Option<(&str, &str)> {
+    let (alias, local) = name.split_once('.')?;
+    (alias.starts_with(char::is_uppercase) && !local.is_empty()).then_some((alias, local))
+}
 
 #[cfg(test)]
 mod tests {
@@ -233,5 +253,15 @@ mod tests {
             unknown.to_string(),
             "module m.par exports module L, but no import is aliased L"
         );
+    }
+
+    #[test]
+    fn unknown_qualifier_displays_the_alias() {
+        let err = ModuleError::UnknownQualifier {
+            alias: "X".to_string(),
+            module: "main.par".to_string(),
+        };
+        let expected = "main.par uses qualifier X, but no import is aliased X";
+        assert_eq!(err.to_string(), expected);
     }
 }

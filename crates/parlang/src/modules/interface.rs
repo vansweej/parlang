@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::{Decl, ExportItem, ImportDecl, ImportItem, ImportList, Members, Program};
 use crate::fixity::Fixity;
 
-use super::ModuleError;
+use super::{split_qualifier, ModuleError};
 
 /// Identity of a top-level entity: the module that defines it (an index into
 /// the module graph) and its source name. Constructors and class methods use
@@ -204,7 +204,8 @@ pub fn import_scope(importer: &str, imports: &[ResolvedImport<'_>]) -> Result<Sc
 /// # Errors
 ///
 /// Returns [`ModuleError::UnknownExport`] for an item (or listed member) that
-/// is not in scope, [`ModuleError::UnknownAlias`] for `module M` without an
+/// is not in scope, [`ModuleError::UnknownAlias`] for `module M` and
+/// [`ModuleError::UnknownQualifier`] for a qualified item `M.x` without an
 /// import aliased `M`, and [`ModuleError::AmbiguousExport`] when a name
 /// resolves to entities from more than one module.
 pub fn export_interface(
@@ -529,6 +530,25 @@ fn unique_entry(
     }
 }
 
+/// For a qualified export name `M.x`: the names imported under alias `M`
+/// and the unqualified name `x`; `None` for an unqualified name.
+fn qualified_names<'s, 'n>(
+    key: &str,
+    scope: &'s Scope,
+    name: &'n str,
+) -> Result<Option<(&'s Names, &'n str)>, ModuleError> {
+    let Some((alias, local)) = split_qualifier(name) else {
+        return Ok(None);
+    };
+    match scope.qualified.get(alias) {
+        Some(names) => Ok(Some((names, local))),
+        None => Err(ModuleError::UnknownQualifier {
+            alias: alias.to_string(),
+            module: key.to_string(),
+        }),
+    }
+}
+
 /// Append the items of `extra` missing from `into`.
 fn merge(into: &mut Vec<String>, extra: Vec<String>) {
     for item in extra {
@@ -635,6 +655,10 @@ impl Exporter<'_> {
 
     /// Export the value `name` (a `let` or a class method).
     fn value(&mut self, name: &str) -> Result<(), ModuleError> {
+        if let Some((names, local)) = qualified_names(self.key, self.scope, name)? {
+            let origin = unique_origin(self.key, name, names.values.get(local))?;
+            return self.put_value(local, origin, names.fixities.get(local).copied());
+        }
         let origin = match self.own.values.get(name) {
             Some(origin) => origin.clone(),
             None => unique_origin(self.key, name, self.scope.unqualified.values.get(name))?,
@@ -643,17 +667,26 @@ impl Exporter<'_> {
         self.put_value(name, origin, fixity)
     }
 
-    /// Export the type and/or class `name` with the selected `members`.
+    /// Export the type and/or class `name` with the selected `members`; a
+    /// qualified `M.T` is exported as `T`.
     fn entity(&mut self, name: &str, members: &Members) -> Result<(), ModuleError> {
         let key = self.key;
         let scope = self.scope;
-        let ty = match self.own.types.get(name) {
-            Some(entry) => Some((entry.origin.clone(), entry.constructors.clone())),
-            None => unique_entry(key, name, scope.unqualified.types.get(name))?,
-        };
-        let class = match self.own.classes.get(name) {
-            Some(entry) => Some((entry.origin.clone(), entry.methods.clone())),
-            None => unique_entry(key, name, scope.unqualified.classes.get(name))?,
+        let (local, ty, class, imported) = if let Some((names, local)) = qualified_names(key, scope, name)? { (
+            local,
+            unique_entry(key, name, names.types.get(local))?,
+            unique_entry(key, name, names.classes.get(local))?,
+            Some(names),
+        ) } else {
+            let ty = match self.own.types.get(name) {
+                Some(entry) => Some((entry.origin.clone(), entry.constructors.clone())),
+                None => unique_entry(key, name, scope.unqualified.types.get(name))?,
+            };
+            let class = match self.own.classes.get(name) {
+                Some(entry) => Some((entry.origin.clone(), entry.methods.clone())),
+                None => unique_entry(key, name, scope.unqualified.classes.get(name))?,
+            };
+            (name, ty, class, None)
         };
         if ty.is_none() && class.is_none() {
             return Err(unknown_export(key, name));
@@ -661,17 +694,20 @@ impl Exporter<'_> {
         if let Some((origin, available)) = ty {
             let chosen = choose_members(&available, members, true)
                 .map_err(|missing| unknown_export(key, &missing))?;
-            self.put_type(name, origin, chosen)?;
+            self.put_type(local, origin, chosen)?;
         }
         if let Some((origin, available)) = class {
             let chosen = choose_members(&available, members, false)
                 .map_err(|missing| unknown_export(key, &missing))?;
             for method in &chosen {
                 let method_origin = Origin::new(origin.module, method);
-                let fixity = self.fixity(method, &method_origin);
+                let fixity = match imported {
+                    Some(names) => names.fixities.get(method).copied(),
+                    None => self.fixity(method, &method_origin),
+                };
                 self.put_value(method, method_origin, fixity)?;
             }
-            self.put_class(name, origin, chosen)?;
+            self.put_class(local, origin, chosen)?;
         }
         Ok(())
     }
@@ -1018,5 +1054,21 @@ mod tests {
         let iface = export_importing(src, &target).unwrap();
         assert_eq!(iface.values["++"], Origin::new(1, "++"));
         assert!(!iface.fixities.contains_key("++"));
+    }
+
+    #[test]
+    fn qualified_export_items_are_resolved_through_their_alias() {
+        let target = lib();
+        let src = "module (L.f, L.T(..), (L.++));\nimport qualified \"lib.par\" as L;\n1";
+        let iface = export_importing(src, &target).unwrap();
+        assert_eq!(keys(&iface.values), ["++", "f"]);
+        assert_eq!(iface.types["T"].constructors, ["A", "B"]);
+        assert_eq!(iface.fixities["++"], right5());
+        let unknown = ModuleError::UnknownQualifier {
+            alias: "X".to_string(),
+            module: "m.par".to_string(),
+        };
+        let src = "module (X.f);\nimport qualified \"lib.par\" as L;\n1";
+        assert_eq!(export_importing(src, &target), Err(unknown));
     }
 }
