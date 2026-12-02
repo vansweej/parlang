@@ -194,6 +194,11 @@ impl Loader<'_> {
                 base.insert(op.clone(), *fixity);
             }
         }
+        for (alias, names) in &scope.qualified {
+            for (op, fixity) in &names.fixities {
+                base.insert(format!("{alias}.{op}"), *fixity);
+            }
+        }
         let (program, _) =
             parse_program_with_fixities(text, &base).map_err(|message| ModuleError::Parse {
                 module: label.to_string(),
@@ -389,6 +394,21 @@ mod tests {
             root_body(&source, "import qualified \"lib.par\" as L;\n1 ++ 2 ++ 3"),
             left
         );
+    }
+
+    #[test]
+    fn qualified_operators_get_the_imported_fixity() {
+        let source = MemorySource::new().with_file("lib.par", OPS);
+        let qop = |left: Expr, right: Expr| {
+            let var = Expr::Var("L.++".to_string());
+            Expr::App(
+                Box::new(Expr::App(Box::new(var), Box::new(left))),
+                Box::new(right),
+            )
+        };
+        let right = Some(qop(Expr::Int(1), qop(Expr::Int(2), Expr::Int(3))));
+        let root = "import qualified \"lib.par\" as L;\n1 L.++ 2 L.++ 3";
+        assert_eq!(root_body(&source, root), right);
     }
 
     #[test]

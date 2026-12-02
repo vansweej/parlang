@@ -13,6 +13,7 @@ let newline = '\n';
 let greeting = "hi\tthere";
 let point = {x: 1, y: 2};
 let px = point.x;
+let q = S.area;
 let pair = (answer, true);
 let first = pair.0;
 let local = let t = 1 in t + 1;

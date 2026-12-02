@@ -470,10 +470,10 @@ pub fn fixity_decl_text(assoc: Assoc, prec: u8, ops: &[String]) -> String {
     format!("{keyword} {prec} {}", names.join(", "))
 }
 
-/// Render a value name in an import or export item: identifiers print bare,
-/// operators in parentheses (`f`, `(<+>)`).
+/// Render a value name in an import or export item: identifiers (also `M.f`)
+/// print bare, operators (also `M.++`) in parentheses (`f`, `(<+>)`).
 fn value_name_text(name: &str) -> String {
-    if name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+    if name.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
         name.to_string()
     } else {
         format!("({name})")

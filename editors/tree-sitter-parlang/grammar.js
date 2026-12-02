@@ -23,6 +23,7 @@ module.exports = grammar({
       $.integer,
       $.char,
       $.string,
+      $.qualified_name,
       $.constructor,
       $.identifier,
       $.wildcard,
@@ -98,6 +99,8 @@ module.exports = grammar({
 
     constructor: $ => /[A-Z][a-zA-Z0-9_]*/,
 
+    qualified_name: $ => token(prec(2, /[A-Z][a-zA-Z0-9_]*\.([A-Za-z][a-zA-Z0-9_]*|[!#$%&*+\-\/<=>?@\\^|~:]+)/)),
+
     wildcard: $ => '_',
 
     boolean: $ => choice('true', 'false'),
@@ -106,7 +109,7 @@ module.exports = grammar({
     // '-' before a digit or another '-' inside a run; highlighting only.
     operator: $ => /[!#$%&*+\-\/<=>?@\\^|~:]+/,
 
-    backtick_operator: $ => seq('`', field('name', $.identifier), '`'),
+    backtick_operator: $ => seq('`', field('name', choice($.identifier, $.qualified_name)), '`'),
 
     escape_sequence: $ => token.immediate(/\\[ntr\\"'0]/),
 

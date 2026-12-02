@@ -254,6 +254,14 @@ fn executes_stdlib_example() {
 }
 
 #[test]
+fn executes_qualified_example() {
+    assert_eq!(
+        run_example("examples/qualified.par"),
+        Ok("Int(42)".to_string())
+    );
+}
+
+#[test]
 fn executes_use_stdlib_example() {
     assert_eq!(
         run_example("examples/use_stdlib.par"),

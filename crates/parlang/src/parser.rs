@@ -394,12 +394,13 @@ where
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
 {
     attempt(choice((
+        qualified_operator().map(InfixOp::User),
         operator_symbol().and_then(|symbol: String| {
             classify_operator(&symbol).ok_or_else(|| {
                 StreamErrorFor::<Input>::unexpected_static_message("reserved operator")
             })
         }),
-        between(token('`'), token('`'), identifier()).map(InfixOp::User),
+        between(token('`'), token('`'), qualified_value().or(identifier())).map(InfixOp::User),
     )))
 }
 
@@ -434,15 +435,18 @@ where
     between(
         token('(').skip(spaces()),
         token(')'),
-        operator_symbol().skip(spaces()),
+        choice((
+            qualified_operator().map(Expr::Var),
+            operator_symbol().and_then(|symbol: String| match classify_operator(&symbol) {
+                Some(InfixOp::User(name)) => Ok(Expr::Var(name)),
+                Some(InfixOp::Builtin(op)) => Ok(eta_expand_builtin(op)),
+                None => Err(StreamErrorFor::<Input>::unexpected_static_message(
+                    "reserved operator",
+                )),
+            }),
+        ))
+        .skip(spaces()),
     )
-    .and_then(|symbol: String| match classify_operator(&symbol) {
-        Some(InfixOp::User(name)) => Ok(Expr::Var(name)),
-        Some(InfixOp::Builtin(op)) => Ok(eta_expand_builtin(op)),
-        None => Err(StreamErrorFor::<Input>::unexpected_static_message(
-            "reserved operator",
-        )),
-    })
 }
 
 /// Parse a binding name: an identifier, or a parenthesised user operator
@@ -492,6 +496,105 @@ where
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
 {
     constructor_name().map(|name| Expr::Constructor(name, vec![]))
+}
+
+/// Parse the qualifier of a qualified name: an uppercase alias directly
+/// followed by `.` (no spaces), returning the alias. Only used inside an
+/// `attempt` together with the name after the dot.
+fn qualifier<Input>() -> impl Parser<Input, Output = String>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    constructor_name().skip(token('.'))
+}
+
+/// Parse a qualified value name such as `M.f` into the string `"M.f"`.
+/// Consumes nothing when it does not match.
+fn qualified_value<Input>() -> impl Parser<Input, Output = String>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(
+        (qualifier(), identifier()).and_then(|(alias, name): (String, String)| {
+            if starts_with_uppercase(&name) {
+                Err(StreamErrorFor::<Input>::unexpected_static_message(
+                    "qualified value",
+                ))
+            } else {
+                Ok(format!("{alias}.{name}"))
+            }
+        }),
+    )
+}
+
+/// Parse a qualified constructor, type or class name such as `M.Cons` into
+/// the string `"M.Cons"`. Consumes nothing when it does not match.
+fn qualified_upper<Input>() -> impl Parser<Input, Output = String>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt((qualifier(), constructor_name()).map(|(alias, name)| format!("{alias}.{name}")))
+}
+
+/// Parse a qualified user operator such as `M.++` into the string `"M.++"`.
+/// A qualified built-in or reserved spelling (`M.+`, `M.->`) does not match.
+/// Consumes nothing when it does not match.
+fn qualified_operator<Input>() -> impl Parser<Input, Output = String>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(
+        (qualifier(), operator_symbol()).and_then(|(alias, symbol): (String, String)| {
+            match classify_operator(&symbol) {
+                Some(InfixOp::User(op)) => Ok(format!("{alias}.{op}")),
+                _ => Err(StreamErrorFor::<Input>::unexpected_static_message(
+                    "qualified operators must be user-defined",
+                )),
+            }
+        }),
+    )
+}
+
+/// Succeed without consuming input unless the next characters are `.` and
+/// an operator character, as in the tail of `M.++`, so the `M` there is never
+/// taken as an operand.
+fn not_operator_tail<Input>() -> impl Parser<Input, Output = ()>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    combine::not_followed_by(attempt(token('.').with(combine::satisfy(|c: char| {
+        c == '-' || OPERATOR_CHARS.contains(c)
+    }))))
+}
+
+/// Parse a qualified export item: `M.f`, `(M.++)`, `M.T` or `M.T(..)`.
+fn qualified_export_item<Input>() -> impl Parser<Input, Output = ImportItem>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    choice((
+        qualified_upper()
+            .skip(spaces())
+            .and(optional(member_list()))
+            .map(|(name, members)| ImportItem::Entity {
+                name,
+                members: members.unwrap_or(Members::NameOnly),
+            }),
+        qualified_value().skip(spaces()).map(ImportItem::Value),
+        attempt(between(
+            token('(').skip(spaces()),
+            token(')'),
+            qualified_operator().skip(spaces()),
+        ))
+        .skip(spaces())
+        .map(ImportItem::Value),
+    ))
 }
 
 /// Parse a fixity keyword as a whole word: `infixl`, `infixr` or `infix`.
@@ -645,6 +748,7 @@ where
         word("module")
             .with(constructor_name().skip(spaces()))
             .map(ExportItem::Module),
+        qualified_export_item().map(ExportItem::Item),
         import_item().map(ExportItem::Item),
     ))
 }
@@ -957,8 +1061,13 @@ parser! {
             attempt(float()),
             attempt(int()),
             attempt(record()),
-            attempt(constructor()),  // Try constructor before variable
-            attempt(variable()),
+            qualified_value().map(Expr::Var),
+            qualified_upper().map(|name| Expr::Constructor(name, vec![])),
+            // `not_operator_tail`: in `a M.++ b`, `M` qualifies the operator
+            // (`identifier` also accepts an uppercase word, so the variable
+            // branch needs the guard as well).
+            attempt(constructor().skip(not_operator_tail())), // Try constructor before variable
+            attempt(variable().skip(not_operator_tail())),
             // `attempt`: `(-1)`, `()` and tuples must fall through to `tuple_or_paren`.
             attempt(operator_value()),
             attempt(tuple_or_paren()),
@@ -1141,7 +1250,7 @@ parser! {
             // argument is wrapped in `attempt` because `type_field_atom`
             // consumes a keyword before rejecting it.
             attempt((
-                raw_identifier().then(|name| {
+                qualified_upper().or(raw_identifier().then(|name| {
                     if matches!(name.as_str(), "in" | "data" | "type" | "class" | "instance" | "where") {
                         combine::unexpected("type constructor")
                             .map(|()| String::new())
@@ -1149,7 +1258,7 @@ parser! {
                     } else {
                         combine::value(name).left()
                     }
-                }).skip(spaces()),
+                })).skip(spaces()),
                 many1(attempt(type_field_atom().skip(spaces())))
             ).map(|(name, args)| {
                 if starts_with_uppercase(&name) {
@@ -1176,6 +1285,8 @@ parser! {
                 token(')').skip(spaces()),
                 type_annotation()
             )),
+            // Qualified type name: M.T
+            qualified_upper().map(TypeAnnotation::Concrete),
             // Simple identifier: Int, Bool, a, b
             raw_identifier().then(|name| {
                 // Reject declaration keywords that delimit a containing parser.
@@ -1408,9 +1519,9 @@ parser! {
                         Pattern::Literal(Literal::Int(value))
                     })
             }),
-            // Constructor pattern: Some x, Cons head tail, None
+            // Constructor pattern: Some x, Cons head tail, None, M.Cons x xs
             attempt((
-                constructor_name().skip(spaces()),
+                qualified_upper().or(constructor_name()).skip(spaces()),
                 many(attempt(pattern_atom().skip(spaces())))
             ).map(|(name, patterns)| Pattern::Constructor(name, patterns))),
             // Variable pattern: x, n, acc (any identifier)
@@ -1488,7 +1599,11 @@ parser! {
                     }),
             )),
             // Nested constructor pattern (without arguments for simplicity in atoms)
-            attempt(constructor_name().map(|name| Pattern::Constructor(name, vec![]))),
+            attempt(
+                qualified_upper()
+                    .or(constructor_name())
+                    .map(|name| Pattern::Constructor(name, vec![])),
+            ),
             // Variable
             identifier().map(Pattern::Var),
         ))
@@ -1814,7 +1929,7 @@ parser! {
     where [Input: Stream<Token = char>]
     {
         (
-            constructor_name().skip(spaces()),
+            qualified_upper().or(constructor_name()).skip(spaces()),
             type_var_name().skip(spaces()),
         )
     }
@@ -1856,7 +1971,7 @@ parser! {
                 .skip(combine::not_followed_by(alpha_num().or(token('_'))))
                 .skip(spaces()),
             optional(instance_context()),
-            constructor_name().skip(spaces()),
+            qualified_upper().or(constructor_name()).skip(spaces()),
             type_field_atom().skip(spaces()),
             string("where").skip(spaces()),
             between(
@@ -3712,6 +3827,68 @@ mod tests {
             let reparsed = parse_program(&format!("{text};\n1")).unwrap();
             assert_eq!(reparsed, program, "{source}");
         }
+    }
+
+    #[test]
+    fn qualified_names_parse_to_dotted_strings() {
+        let var = |name: &str| Expr::Var(name.to_string());
+        let ctor = |name: &str, args: Vec<Expr>| Expr::Constructor(name.to_string(), args);
+        let applied = |name: &str| {
+            let left = Expr::App(Box::new(var(name)), Box::new(Expr::Int(1)));
+            Expr::App(Box::new(left), Box::new(Expr::Int(2)))
+        };
+        assert_eq!(parse("M.f"), Ok(var("M.f")));
+        assert_eq!(parse("(M.++)"), Ok(var("M.++")));
+        assert_eq!(parse("M.Nil"), Ok(ctor("M.Nil", vec![])));
+        let cons = ctor("M.Cons", vec![Expr::Int(1), ctor("M.Nil", vec![])]);
+        assert_eq!(parse("M.Cons 1 M.Nil"), Ok(cons));
+        assert_eq!(parse("1 M.++ 2"), Ok(applied("M.++")));
+        assert_eq!(parse("1 `M.f` 2"), Ok(applied("M.f")));
+        let field = Expr::FieldAccess(Box::new(var("M.r")), "x".to_string());
+        assert_eq!(parse("M.r.x"), Ok(field));
+        let spaced = Expr::FieldAccess(Box::new(ctor("M", vec![])), "f".to_string());
+        assert_eq!(parse("M .f"), Ok(spaced));
+        assert_eq!(parse("x.0"), Ok(Expr::TupleProj(Box::new(var("x")), 0)));
+    }
+
+    #[test]
+    fn qualified_builtin_operators_are_rejected() {
+        assert!(parse("1 M.+ 2").is_err());
+        assert!(parse("(M.+)").is_err());
+        assert!(parse("(M.==)").is_err());
+    }
+
+    #[test]
+    fn qualified_types_classes_and_patterns_parse() {
+        let src = "instance (M.Eq a) => M.Show (M.T a) where \
+                   { show = fun t -> match t with | M.Cons x M.Nil -> x | _ -> 0 };\n\
+                   let f : M.T Int -> M.U = fun x -> x;\n1";
+        let program = parse_program(src).unwrap();
+        let text = format!("{program:?}");
+        for needle in [
+            "class: \"M.Show\"",
+            "(\"M.Eq\", \"a\")",
+            "App(\"M.T\"",
+            "Concrete(\"M.U\")",
+            "Constructor(\"M.Cons\"",
+            "Constructor(\"M.Nil\", [])",
+        ] {
+            assert!(text.contains(needle), "{needle} missing in {text}");
+        }
+    }
+
+    #[test]
+    fn qualified_export_items_parse_and_round_trip() {
+        let program = parse_program("module (M.f, M.T(..), M.C, (M.++));\n1").unwrap();
+        let items = vec![
+            value("M.f"),
+            entity("M.T", Members::All),
+            entity("M.C", Members::NameOnly),
+            value("M.++"),
+        ];
+        let exports: Vec<ExportItem> = items.into_iter().map(ExportItem::Item).collect();
+        assert!(crate::ast::module_decl_text(&exports).contains("(M.++)"));
+        assert_eq!(program.decls[0], Decl::Module { exports });
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::{Decl, Expr, Pattern, TypeAnnotation, TypeExpr};
 
 use super::link::{LinkTable, Ns};
-use super::{ModuleError, ModuleGraph, Origin};
+use super::{split_qualifier, ModuleError, ModuleGraph, Names, Origin};
 
 /// Result of a renaming step.
 type Res<T> = Result<T, ModuleError>;
@@ -26,7 +26,8 @@ type Ctors = Vec<(String, Vec<TypeAnnotation>)>;
 ///
 /// # Errors
 ///
-/// Returns [`ModuleError::NotInScope`], [`ModuleError::AmbiguousName`] or
+/// Returns [`ModuleError::UnknownQualifier`] for a qualifier that names no
+/// import alias, [`ModuleError::NotInScope`], [`ModuleError::AmbiguousName`] or
 /// [`ModuleError::LoadInModule`].
 pub(super) fn rename_module(
     graph: &ModuleGraph,
@@ -74,6 +75,9 @@ impl Renamer<'_> {
 
     /// The origin `name` refers to in namespace `ns`; `None` for a built-in.
     fn origin(&self, ns: Ns, name: &str) -> Res<Option<Origin>> {
+        if let Some((alias, local)) = split_qualifier(name) {
+            return self.qualified_origin(ns, alias, local, name).map(Some);
+        }
         let owned = if ns == Ns::Value {
             self.defined.contains(name)
         } else {
@@ -83,26 +87,27 @@ impl Renamer<'_> {
             return Ok(Some(Origin::new(self.module, name)));
         }
         let names = &self.graph.modules[self.module].scope.unqualified;
-        let origins: Vec<&Origin> = match ns {
-            Ns::Value => names.values.get(name).into_iter().flatten().collect(),
-            Ns::Ctor => names.constructors.get(name).into_iter().flatten().collect(),
-            Ns::Type => names
-                .types
-                .get(name)
-                .into_iter()
-                .flat_map(BTreeMap::keys)
-                .collect(),
-            Ns::Class => names
-                .classes
-                .get(name)
-                .into_iter()
-                .flat_map(BTreeMap::keys)
-                .collect(),
-        };
+        let origins = origins_in(names, ns, name);
         let (name, module) = (name.to_string(), self.key());
         match origins.as_slice() {
             [origin] => Ok(Some((*origin).clone())),
             [] if ns.is_builtin(&name) => Ok(None),
+            [] => Err(ModuleError::NotInScope { name, module }),
+            _ => Err(ModuleError::AmbiguousName { name, module }),
+        }
+    }
+
+    /// The origin of the qualified reference `name` (`alias.local`) in
+    /// namespace `ns`, looked up only among the names imported under `alias`.
+    fn qualified_origin(&self, ns: Ns, alias: &str, local: &str, name: &str) -> Res<Origin> {
+        let module = self.key();
+        let Some(names) = self.graph.modules[self.module].scope.qualified.get(alias) else {
+            let alias = alias.to_string();
+            return Err(ModuleError::UnknownQualifier { alias, module });
+        };
+        let name = name.to_string();
+        match origins_in(names, ns, local).as_slice() {
+            [origin] => Ok((*origin).clone()),
             [] => Err(ModuleError::NotInScope { name, module }),
             _ => Err(ModuleError::AmbiguousName { name, module }),
         }
@@ -387,6 +392,26 @@ impl Renamer<'_> {
     }
 }
 
+/// The origins `names` gives `name` in namespace `ns`.
+fn origins_in<'n>(names: &'n Names, ns: Ns, name: &str) -> Vec<&'n Origin> {
+    match ns {
+        Ns::Value => names.values.get(name).into_iter().flatten().collect(),
+        Ns::Ctor => names.constructors.get(name).into_iter().flatten().collect(),
+        Ns::Type => names
+            .types
+            .get(name)
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .collect(),
+        Ns::Class => names
+            .classes
+            .get(name)
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,5 +513,50 @@ mod tests {
         let root = "import \"lib.par\";\ndata T = MkU;\nv";
         let text = ok("let v = data T = MkT Int in MkT 1;", root);
         assert!(text.contains("name: \"#lib.T\"") && text.contains("Constructor(\"MkT\""));
+    }
+
+    #[test]
+    fn qualified_references_resolve_through_the_alias() {
+        let lib = "data T = A | B;\nclass C a where { m : a -> Int };\n\
+                   let double = fun x -> x + x;\ninfixr 5 ++;\nlet (++) = fun a -> fun b -> a;";
+        let root = "import qualified \"lib.par\" as L;\n\
+                    instance L.C L.T where { m = fun t -> match t with | L.A -> 1 | L.B -> 2 };\n\
+                    let f : L.T -> Int = fun t -> L.m t;\n\
+                    L.double (f L.B) L.++ (L.++) 1 2";
+        let text = ok(lib, root);
+        assert!(!text.contains("L."), "{text}");
+        assert!(text.contains("class: \"C\"") && text.contains("Concrete(\"T\")"));
+        assert!(text.contains("Var(\"++\")") && text.contains("Constructor(\"B\""));
+    }
+
+    #[test]
+    fn qualified_reference_errors() {
+        let lib = "let double = fun x -> x + x;";
+        let module = "<input>".to_string();
+        let not_in_scope = |name: &str| -> Res<String> {
+            Err(ModuleError::NotInScope {
+                name: name.to_string(),
+                module: module.clone(),
+            })
+        };
+        let only = "import qualified \"lib.par\" as L;\ndouble 2";
+        assert_eq!(renamed(lib, only), not_in_scope("double"));
+        let hidden = "import qualified \"lib.par\" as L hiding (double);\nL.double 2";
+        assert_eq!(renamed(lib, hidden), not_in_scope("L.double"));
+        let both = "import qualified \"lib.par\" as L;\n\
+                    import qualified \"other.par\" as L;\nL.helper";
+        let ambiguous = ModuleError::AmbiguousName {
+            name: "L.helper".to_string(),
+            module: module.clone(),
+        };
+        assert_eq!(renamed("let helper = 1;", both), Err(ambiguous));
+        let unknown = ModuleError::UnknownQualifier {
+            alias: "X".to_string(),
+            module,
+        };
+        assert_eq!(
+            renamed(lib, "import \"lib.par\" as L;\nX.double 2"),
+            Err(unknown)
+        );
     }
 }

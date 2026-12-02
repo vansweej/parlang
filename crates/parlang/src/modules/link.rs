@@ -149,7 +149,8 @@ impl Linked {
 ///
 /// # Errors
 ///
-/// Returns [`ModuleError::NotInScope`] or [`ModuleError::AmbiguousName`] for
+/// Returns [`ModuleError::UnknownQualifier`] for a qualifier that names no
+/// import alias, [`ModuleError::NotInScope`] or [`ModuleError::AmbiguousName`] for
 /// an unresolved or ambiguous reference, and [`ModuleError::LoadInModule`]
 /// when a module of a multi-module graph uses `load`.
 pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
@@ -264,7 +265,17 @@ mod tests {
 
     /// Loads `root` with `lib.par` = `lib`, then links, type checks and evaluates it.
     fn run(lib: &str, root: &str) -> Result<String, String> {
-        let source = MemorySource::new().with_file("lib.par", lib);
+        run_files(&[("lib.par", lib)], root)
+    }
+
+    /// Loads `root` with the given `(path, text)` files, then links, type
+    /// checks and evaluates it.
+    fn run_files(files: &[(&str, &str)], root: &str) -> Result<String, String> {
+        let source = files
+            .iter()
+            .fold(MemorySource::new(), |source, (path, text)| {
+                source.with_file(path, text)
+            });
         let graph = load_graph(&source, None, root).map_err(|e| e.to_string())?;
         let program = link(&graph).map_err(|e| e.to_string())?.program;
         let mut env = TypeEnv::new();
@@ -368,5 +379,73 @@ mod tests {
         let linked = link(&graph).unwrap();
         let text = "expected T, found #lib.T (#lib.A)";
         assert_eq!(linked.demangle(text), "expected T, found lib.T (lib.A)");
+    }
+
+    /// A data type imported qualified by the tests below.
+    const BOX: &str = "data Box = Empty | Full Int;";
+
+    #[test]
+    fn qualified_value_runs() {
+        let lib = "let double = fun x -> x + x;";
+        let root = "import qualified \"lib.par\" as L;\nL.double 21";
+        assert_eq!(run(lib, root), Ok("42".to_string()));
+    }
+
+    #[test]
+    fn qualified_constructors_and_patterns_run() {
+        let root = "import qualified \"lib.par\" as L;\n\
+                    let get = fun b -> match b with | L.Full n -> n | L.Empty -> 0;\n\
+                    get (L.Full 41) + get L.Empty + 1";
+        assert_eq!(run(BOX, root), Ok("42".to_string()));
+    }
+
+    #[test]
+    fn qualified_type_annotation_runs() {
+        let root = "import qualified \"lib.par\" as L;\n\
+                    let unbox = fun (b : L.Box) -> match b with | L.Full n -> n | L.Empty -> 0;\n\
+                    unbox (L.Full 42)";
+        assert_eq!(run(BOX, root), Ok("42".to_string()));
+    }
+
+    #[test]
+    fn qualified_class_instance_runs() {
+        let lib = "class Size a where { size : a -> Int };";
+        let root = "import qualified \"lib.par\" as L;\n\
+                    instance L.Size Int where { size = fun n -> n };\nL.size 42";
+        assert_eq!(run(lib, root), Ok("42".to_string()));
+    }
+
+    #[test]
+    fn qualified_operators_run_with_their_fixity() {
+        let lib = "infixr 5 ++;\nlet (++) = fun a -> fun b -> a * 10 + b;\n\
+                   let add10 = fun a -> fun b -> a * 10 + b;";
+        let import = "import qualified \"lib.par\" as L;\n";
+        assert_eq!(
+            run(lib, &format!("{import}1 L.++ 2 L.++ 3")),
+            Ok("33".to_string())
+        );
+        assert_eq!(
+            run(lib, &format!("{import}(L.++) 1 2")),
+            Ok("12".to_string())
+        );
+        assert_eq!(
+            run(lib, &format!("{import}1 `L.add10` 2")),
+            Ok("12".to_string())
+        );
+    }
+
+    #[test]
+    fn qualified_export_reexports_unqualified() {
+        let files = [
+            ("lib.par", "let f = fun x -> x + 1;"),
+            (
+                "mid.par",
+                "module (L.f);\nimport qualified \"lib.par\" as L;",
+            ),
+        ];
+        assert_eq!(
+            run_files(&files, "import \"mid.par\";\nf 41"),
+            Ok("42".to_string())
+        );
     }
 }
