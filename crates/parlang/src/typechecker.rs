@@ -43,6 +43,9 @@ pub struct TypeEnv {
     /// Wanted class constraints not yet discharged or generalized, shared by
     /// every clone of this environment (see `WantedConstraints`).
     wanted: WantedConstraints,
+    /// Constructors string literals desugar to in the last program checked
+    /// successfully, copied from `Program::strings`.
+    strings: crate::ast::StringNames,
 }
 
 /// Shared accumulator of wanted class constraints.
@@ -104,6 +107,7 @@ impl TypeEnv {
             methods,
             method_uses: Rc::default(),
             wanted: Rc::default(),
+            strings: crate::ast::StringNames::default(),
         }
     }
 
@@ -158,6 +162,12 @@ impl TypeEnv {
     /// The class method named `name`, if any class declares it.
     pub fn method_info(&self, name: &str) -> Option<&MethodInfo> {
         self.methods.get(name)
+    }
+
+    /// The constructors string literals desugar to in the last program this
+    /// environment checked successfully (`Cons` and `Nil` by default).
+    pub fn strings(&self) -> &crate::ast::StringNames {
+        &self.strings
     }
 
     /// The scheme bound to `name`, if any: a top-level or REPL-persisted
@@ -3177,6 +3187,7 @@ pub fn typecheck_program_typed_with_env(
     let mut program_env = env.clone();
     program_env.wanted = Rc::default();
     program_env.method_uses = Rc::default();
+    program_env.strings = program.strings.clone();
 
     let mut type_names = HashSet::new();
     let mut constructor_names = HashSet::new();
@@ -3279,6 +3290,24 @@ mod tests {
         let same = crate::parser::parse_program("let same = fun x -> fun y -> x == y;").unwrap();
         typecheck_program_typed_with_env(&same, &mut env).unwrap();
         assert!(env.has_constrained_bindings());
+    }
+
+    #[test]
+    fn program_string_names_are_committed_only_on_success() {
+        let names = crate::ast::StringNames {
+            cons: "X".to_string(),
+            nil: "Y".to_string(),
+        };
+        let mut env = TypeEnv::new();
+        assert_eq!(env.strings(), &crate::ast::StringNames::default());
+        let mut failing = crate::parser::parse_program("1 + true").unwrap();
+        failing.strings = names.clone();
+        assert!(typecheck_program_typed_with_env(&failing, &mut env).is_err());
+        assert_eq!(env.strings(), &crate::ast::StringNames::default());
+        let mut program = crate::parser::parse_program("1").unwrap();
+        program.strings = names.clone();
+        typecheck_program_typed_with_env(&program, &mut env).unwrap();
+        assert_eq!(env.strings(), &names);
     }
 
     #[test]
