@@ -162,10 +162,6 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(reason) = parlang::typed_ast::class_load_conflict(&typed) {
-        eprintln!("{reason}");
-        return ExitCode::FAILURE;
-    }
     let program = match parlang::pipeline::surface_program(&program, &typed, &type_env) {
         Ok(program) => program,
         Err(message) => {

@@ -37,9 +37,6 @@ const UNIT_PARAM: &str = "$unit";
 pub enum EraseError {
     /// An `instance` declaration of this class survived dictionary insertion.
     UnexpectedInstance(String),
-    /// The program contains `load` of this path; the untyped loaded body
-    /// never received dictionaries.
-    Load(String),
 }
 
 impl fmt::Display for EraseError {
@@ -47,9 +44,6 @@ impl fmt::Display for EraseError {
         match self {
             EraseError::UnexpectedInstance(class) => {
                 write!(f, "instance {class} survived dictionary insertion")
-            }
-            EraseError::Load(path) => {
-                write!(f, "dictionary passing cannot cross load \"{path}\"")
             }
         }
     }
@@ -62,8 +56,7 @@ impl std::error::Error for EraseError {}
 ///
 /// # Errors
 ///
-/// `UnexpectedInstance` when an `instance` declaration is left, and `Load`
-/// when the program contains a `load` expression.
+/// `UnexpectedInstance` when an `instance` declaration is left.
 pub fn erase_program(program: &TypedProgram) -> Result<Program, EraseError> {
     let mut eraser = Eraser::default();
     let mut decls = Vec::with_capacity(program.decls.len());
@@ -240,7 +233,6 @@ impl Eraser {
                 Expr::Fun(param.clone(), ann.clone(), self.boxed(body)?)
             }
             TypedExprKind::App(function, arg) => Expr::App(self.boxed(function)?, self.boxed(arg)?),
-            TypedExprKind::Load(path, _) => return Err(EraseError::Load(path.clone())),
             TypedExprKind::Rec(name, body) => Expr::Rec(name.clone(), self.boxed(body)?),
             TypedExprKind::Match(scrutinee, arms) => {
                 Expr::Match(self.boxed(scrutinee)?, self.arms(arms)?)
@@ -366,16 +358,6 @@ mod tests {
         assert_eq!(
             erase_program(&typed),
             Err(EraseError::UnexpectedInstance("Eq".to_string()))
-        );
-    }
-
-    #[test]
-    fn load_is_an_error() {
-        let translated =
-            translate("let same = fun x -> fun y -> x == y;\nload \"nofile.par\" in same 1 1");
-        assert_eq!(
-            erase_program(&translated),
-            Err(EraseError::Load("nofile.par".to_string()))
         );
     }
 }

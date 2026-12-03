@@ -21,14 +21,12 @@ type Ctors = Vec<(String, Vec<TypeAnnotation>)>;
 /// Renames module `module` of `graph` to linked names. Returns its
 /// declarations without `module`, `import` and fixity declarations, and its
 /// renamed body when it is the root (`None` otherwise). Expression-level
-/// `data` / `type ... in` names count as module-wide entities. A `load` in an
-/// imported module's body is caught by `link`, which never renames that body.
+/// `data` / `type ... in` names count as module-wide entities.
 ///
 /// # Errors
 ///
 /// Returns [`ModuleError::UnknownQualifier`] for a qualifier that names no
-/// import alias, [`ModuleError::NotInScope`], [`ModuleError::AmbiguousName`] or
-/// [`ModuleError::LoadInModule`].
+/// import alias, [`ModuleError::NotInScope`] or [`ModuleError::AmbiguousName`].
 pub(super) fn rename_module(
     graph: &ModuleGraph,
     table: &LinkTable,
@@ -364,7 +362,6 @@ impl Renamer<'_> {
                 Expr::Fun(param, ann, Box::new(body))
             }
             Expr::App(f, a) => Expr::App(self.boxed(*f)?, self.boxed(*a)?),
-            Expr::Load(..) => return Err(ModuleError::LoadInModule { module: self.key() }),
             Expr::Rec(name, body) => {
                 let body = self.scoped(vec![name.clone()], *body)?;
                 Expr::Rec(name, Box::new(body))

@@ -80,32 +80,6 @@ fn test_extract_bindings_non_let() {
 }
 
 #[test]
-fn test_load_file_not_found() {
-    // Test load with non-existent file
-    let expr = parse("load \"nonexistent_file_12345.par\" in 42").unwrap();
-    let env = Environment::new();
-    let result = eval(&expr, &env);
-    assert!(matches!(result, Err(EvalError::LoadError(_))));
-}
-
-#[test]
-fn test_load_invalid_syntax() {
-    // Create a temp file with invalid syntax
-    let temp_file = std::env::temp_dir().join("test_invalid_syntax.par");
-    fs::write(&temp_file, "let x = in y").unwrap();
-
-    let code = format!("load \"{}\" in 42", temp_file.display());
-    let expr = parse(&code).unwrap();
-    let env = Environment::new();
-    let result = eval(&expr, &env);
-
-    // Cleanup first
-    fs::remove_file(&temp_file).ok();
-
-    assert!(matches!(result, Err(EvalError::LoadError(_))));
-}
-
-#[test]
 fn test_rec_non_tail_call() {
     // Test recursive function where not all calls are tail calls
     // This tests the non-tail call path in eval_rec_closure

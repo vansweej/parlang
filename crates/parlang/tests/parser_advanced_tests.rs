@@ -498,14 +498,6 @@ fn test_sequential_let_with_semicolons() {
     assert!(result.is_ok());
 }
 
-#[test]
-fn test_load_expression() {
-    // Test load expression parsing
-    let code = r#"load "examples/stdlib.par" in double 21"#;
-    let result = parse(code);
-    assert!(result.is_ok());
-}
-
 // Removed-Syntax Regression Tests
 
 #[test]

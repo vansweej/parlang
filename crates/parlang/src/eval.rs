@@ -5,8 +5,6 @@ use crate::ast::{BinOp, Decl, Expr, Literal, Pattern, Program};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs;
-use std::path::Path;
 use std::rc::Rc;
 
 /// Stack reserved for evaluation workers.
@@ -389,7 +387,9 @@ pub enum EvalError {
     UnboundVariable(String),
     TypeError(String),
     DivisionByZero,
-    LoadError(String),
+    /// An `import` declaration reached the evaluator; imports are linked by
+    /// the module loader before evaluation. The payload is the full message.
+    UnresolvedImport(String),
     IndexOutOfBounds(String),
     /// Field not found in record: field name, available fields
     FieldNotFound(String, Vec<String>),
@@ -404,10 +404,9 @@ pub enum EvalError {
     /// Evaluation exceeded the non-tail recursion policy limit.
     RecursionLimit,
     /// A `class`/`instance` declaration reached the evaluator untranslated,
-    /// e.g. in a `load`ed library, which skips type checking and dictionary
+    /// i.e. a program evaluated without type checking and dictionary
     /// insertion. The payload names it, e.g. `class Eq`. Front ends run the
-    /// erased dictionary translation instead; this stays for the untyped
-    /// `load` path (ADR 0013).
+    /// erased dictionary translation instead (ADR 0013).
     ClassesNotExecutable(String),
 }
 
@@ -417,7 +416,7 @@ impl fmt::Display for EvalError {
             EvalError::UnboundVariable(name) => write!(f, "Unbound variable: {name}"),
             EvalError::TypeError(msg) => write!(f, "Type error: {msg}"),
             EvalError::DivisionByZero => write!(f, "Division by zero"),
-            EvalError::LoadError(msg) => write!(f, "Load error: {msg}"),
+            EvalError::UnresolvedImport(msg) => write!(f, "{msg}"),
             EvalError::IndexOutOfBounds(msg) => write!(f, "Index out of bounds: {msg}"),
             EvalError::FieldNotFound(field, available) => {
                 write!(
@@ -670,13 +669,12 @@ fn pattern_binds(pattern: &Pattern, name: &str) -> bool {
 
 /// Extract bindings from nested let expressions
 /// This walks through the AST and extracts all top-level let bindings.
-/// Used by the REPL to persist function definitions and library loads across evaluations.
+/// Used by the REPL to persist function definitions across evaluations.
 ///
 /// # Errors
 ///
 /// Returns an error if:
 /// - Evaluation of a let binding value fails
-/// - Loading a library file fails (file not found or parse error)
 /// - A binding value causes a type error or other evaluation error
 pub fn extract_bindings(expr: &Expr, env: &Environment) -> Result<Environment, EvalError> {
     match expr {
@@ -688,30 +686,11 @@ pub fn extract_bindings(expr: &Expr, env: &Environment) -> Result<Environment, E
             // Continue extracting from the body
             extract_bindings(body, &new_env)
         }
-        Expr::Load(filepath, body) => {
-            // Handle nested load expressions
-            // Read and parse the file
-            let content = fs::read_to_string(Path::new(filepath)).map_err(|e| {
-                EvalError::LoadError(format!("Failed to read file '{filepath}': {e}"))
-            })?;
-            let lib_program = crate::parser::parse_program(&content).map_err(|e| {
-                EvalError::LoadError(format!("Failed to parse file '{filepath}': {e}"))
-            })?;
-
-            // Extract bindings from the loaded library
-            // Pass current environment so type constructors are available
-            let lib_env = extend_env_with_program(&lib_program, env)?;
-            // Preserve the existing last-writer-wins behavior: loaded bindings
-            // are nearest and shadow the current environment.
-            let new_env = env.merge(&lib_env);
-            // Continue extracting from the body
-            extract_bindings(body, &new_env)
-        }
         Expr::TypeAlias(_name, _ty_expr, body) => {
             // Type aliases don't create runtime bindings, just pass through to the body
             extract_bindings(body, env)
         }
-        // If we reach anything other than a Let, Load, or TypeAlias, we're done extracting
+        // If we reach anything other than a Let or TypeAlias, we're done extracting
         // Return the accumulated environment
         _ => Ok(env.clone()),
     }
@@ -951,34 +930,6 @@ fn apply_rec_closure(
     apply_value_spine(result, args[consumed..].to_vec(), depth)
 }
 
-/// Evaluate `load "path" in body` (extracted from `eval` to keep its line
-/// count down).
-fn eval_load(
-    filepath: &str,
-    body: &Expr,
-    env: &Environment,
-    depth: usize,
-) -> Result<Value, EvalError> {
-    // Read the file contents
-    let content = fs::read_to_string(Path::new(filepath))
-        .map_err(|e| EvalError::LoadError(format!("Failed to read file '{filepath}': {e}")))?;
-
-    // Parse the file contents
-    let lib_program = crate::parser::parse_program(&content)
-        .map_err(|e| EvalError::LoadError(format!("Failed to parse file '{filepath}': {e}")))?;
-
-    // Extract bindings from the library file
-    // Pass current environment so type constructors are available
-    let lib_env = extend_env_with_program(&lib_program, env)?;
-
-    // Preserve the existing last-writer-wins behavior: loaded bindings are
-    // nearest and shadow the current environment.
-    let extended_env = env.merge(&lib_env);
-
-    // Evaluate the body in the extended environment
-    eval_inner(body, &extended_env, depth + 1)
-}
-
 /// Evaluate a `match scrutinee with arms` expression (extracted from `eval`
 /// to keep its line count down).
 fn eval_match(
@@ -1183,8 +1134,8 @@ pub fn eval(expr: &Expr, env: &Environment) -> Result<Value, EvalError> {
     eval_inner(expr, env, 0)
 }
 
-// `extract_bindings`, `extend_env_with_program`, and load evaluation re-enter through
-// public `eval` at depth zero; deeply nested top-level lets or loads remain out of scope.
+// `extract_bindings` and `extend_env_with_program` re-enter through public `eval`
+// at depth zero; deeply nested top-level lets remain out of scope.
 fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, EvalError> {
     #[cfg(test)]
     let max_depth = EVAL_DEPTH_LIMIT_OVERRIDE
@@ -1255,8 +1206,6 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
         }
 
         Expr::App(_, _) => eval_app(expr, env, depth),
-
-        Expr::Load(filepath, body) => eval_load(filepath, body, env, depth),
 
         Expr::Rec(name, body) => eval_rec(name, body, env),
 
@@ -1366,7 +1315,7 @@ pub fn extend_env_with_program(
             | Decl::Fixity { .. }
             | Decl::Module { .. } => {}
             Decl::Import(import) => {
-                return Err(EvalError::LoadError(format!(
+                return Err(EvalError::UnresolvedImport(format!(
                     "unresolved import \"{}\": imports are linked by the module loader",
                     import.path
                 )));
@@ -2242,20 +2191,28 @@ mod tests {
         );
     }
 
+    /// The value of `body` evaluated after the definitions of
+    /// `examples/string.par`, in place of its trailing `0` body.
+    fn string_corpus(body: &str) -> Value {
+        let library = include_str!("../examples/string.par");
+        let definitions = library
+            .trim_end()
+            .strip_suffix('0')
+            .expect("examples/string.par ends with its 0 body");
+        let program = crate::parser::parse_program(&format!("{definitions}{body}"))
+            .expect("the string corpus must parse");
+        eval_program(&program, &Environment::new()).expect("the string corpus must evaluate")
+    }
+
     #[test]
     fn corpus_match_tail_workload_stays_flat_across_ramp() {
-        // The corpus load exercises `strrev`'s match-tail recursion. The measured flat depth is
+        // The string corpus exercises `strrev`'s match-tail recursion. The measured flat depth is
         // 1 at the largest input; the guard limit is 2, leaving one increment of margin.
         const RAMP: [usize; 3] = [100, 200, 400];
         let thread = std::thread::Builder::new()
             .stack_size(EVALUATOR_STACK_SIZE)
             .spawn(|| {
-                let definitions = crate::parser::parse_expr(
-                    "data List a = Nil | Cons a (List a) in load \"examples/string.par\" in strrev",
-                )
-                .expect("the string corpus wrapper must parse");
-                let strrev = eval(&definitions, &Environment::new())
-                    .expect("the string corpus strrev closure must evaluate");
+                let strrev = string_corpus("strrev");
 
                 let make_input = |length| {
                     let mut input = Value::Variant("Nil".to_string(), Vec::new());
@@ -2362,12 +2319,7 @@ mod tests {
         let thread = std::thread::Builder::new()
             .stack_size(EVALUATOR_STACK_SIZE)
             .spawn(|| {
-                let definitions = crate::parser::parse_expr(
-                    "data List a = Nil | Cons a (List a) in load \"examples/string.par\" in strcat",
-                )
-                .expect("the string corpus strcat wrapper must parse");
-                let strcat = eval(&definitions, &Environment::new())
-                    .expect("the string corpus strcat closure must evaluate");
+                let strcat = string_corpus("strcat");
                 let make_input = |length| {
                     let mut input = Value::Variant("Nil".to_string(), Vec::new());
                     for _ in 0..length {
@@ -2505,200 +2457,6 @@ mod tests {
         assert_eq!(eval(&expr, &env), Ok(Value::Int(2)));
     }
 
-    // Test load expression
-    #[test]
-    fn test_load_simple_library() {
-        use std::fs;
-
-        // Create a temporary library file
-        let lib_content = "let double = fun x -> x * 2 in 0";
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join("test_load_simple.par");
-        fs::write(&temp_file, lib_content).unwrap();
-
-        let env = Environment::new();
-        let expr = Expr::Load(
-            temp_file.to_str().unwrap().to_string(),
-            Box::new(Expr::App(
-                Box::new(Expr::Var("double".to_string())),
-                Box::new(Expr::Int(21)),
-            )),
-        );
-
-        let result = eval(&expr, &env);
-        assert_eq!(result, Ok(Value::Int(42)));
-
-        // Cleanup
-        fs::remove_file(&temp_file).ok();
-    }
-
-    #[test]
-    fn test_load_multiple_functions() {
-        use std::fs;
-
-        // Create a library with multiple functions
-        let lib_content = "let double = fun x -> x * 2 in let triple = fun x -> x * 3 in 0";
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join("test_load_multiple.par");
-        fs::write(&temp_file, lib_content).unwrap();
-
-        let env = Environment::new();
-        // Use both double and triple
-        let expr = Expr::Load(
-            temp_file.to_str().unwrap().to_string(),
-            Box::new(Expr::BinOp(
-                BinOp::Add,
-                Box::new(Expr::App(
-                    Box::new(Expr::Var("double".to_string())),
-                    Box::new(Expr::Int(10)),
-                )),
-                Box::new(Expr::App(
-                    Box::new(Expr::Var("triple".to_string())),
-                    Box::new(Expr::Int(7)),
-                )),
-            )),
-        );
-
-        let result = eval(&expr, &env);
-        assert_eq!(result, Ok(Value::Int(41))); // 10*2 + 7*3 = 20 + 21 = 41
-
-        // Cleanup
-        fs::remove_file(&temp_file).ok();
-    }
-
-    #[test]
-    fn test_load_with_nested_lets() {
-        use std::fs;
-
-        // Library with nested lets creating multiple bindings
-        let lib_content = "let square = fun x -> x * x in let cube = fun x -> x * x * x in 0";
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join("test_load_nested_lets.par");
-        fs::write(&temp_file, lib_content).unwrap();
-
-        let env = Environment::new();
-        let expr = Expr::Load(
-            temp_file.to_str().unwrap().to_string(),
-            Box::new(Expr::App(
-                Box::new(Expr::Var("cube".to_string())),
-                Box::new(Expr::Int(3)),
-            )),
-        );
-
-        let result = eval(&expr, &env);
-        assert_eq!(result, Ok(Value::Int(27))); // 3^3 = 27
-
-        // Cleanup
-        fs::remove_file(&temp_file).ok();
-    }
-
-    #[test]
-    fn test_load_file_not_found() {
-        let env = Environment::new();
-        let expr = Expr::Load("/nonexistent/file.par".to_string(), Box::new(Expr::Int(42)));
-
-        let result = eval(&expr, &env);
-        assert!(matches!(result, Err(EvalError::LoadError(_))));
-        if let Err(EvalError::LoadError(msg)) = result {
-            assert!(msg.contains("Failed to read file"));
-        }
-    }
-
-    #[test]
-    fn test_load_parse_error() {
-        use std::fs;
-
-        // Create a file with invalid syntax
-        let lib_content = "let x = ";
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join("test_load_parse_error.par");
-        fs::write(&temp_file, lib_content).unwrap();
-
-        let env = Environment::new();
-        let expr = Expr::Load(
-            temp_file.to_str().unwrap().to_string(),
-            Box::new(Expr::Int(42)),
-        );
-
-        let result = eval(&expr, &env);
-        assert!(matches!(result, Err(EvalError::LoadError(_))));
-        if let Err(EvalError::LoadError(msg)) = result {
-            assert!(msg.contains("Failed to parse file"));
-        }
-
-        // Cleanup
-        fs::remove_file(&temp_file).ok();
-    }
-
-    #[test]
-    fn test_load_nested_load() {
-        use std::fs;
-
-        // Create first library
-        let lib1_content = "let helper = fun x -> x + 1 in 0";
-        let temp_dir = std::env::temp_dir();
-        let temp_file1 = temp_dir.join("test_load_lib1.par");
-        fs::write(&temp_file1, lib1_content).unwrap();
-
-        // Create second library that loads the first
-        let lib2_content = format!(
-            "load \"{}\" in let double_helper = fun x -> helper (helper x) in 0",
-            temp_file1.to_str().unwrap()
-        );
-        let temp_file2 = temp_dir.join("test_load_lib2.par");
-        fs::write(&temp_file2, &lib2_content).unwrap();
-
-        let env = Environment::new();
-        let expr = Expr::Load(
-            temp_file2.to_str().unwrap().to_string(),
-            Box::new(Expr::App(
-                Box::new(Expr::Var("double_helper".to_string())),
-                Box::new(Expr::Int(10)),
-            )),
-        );
-
-        let result = eval(&expr, &env);
-        assert_eq!(result, Ok(Value::Int(12))); // 10 + 1 + 1 = 12
-
-        // Cleanup
-        fs::remove_file(&temp_file1).ok();
-        fs::remove_file(&temp_file2).ok();
-    }
-
-    #[test]
-    fn test_load_preserves_outer_bindings() {
-        use std::fs;
-
-        // Create a library
-        let lib_content = "let double = fun x -> x * 2 in 0";
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join("test_load_preserve.par");
-        fs::write(&temp_file, lib_content).unwrap();
-
-        // Create an environment with existing bindings
-        let mut env = Environment::new();
-        env.bind("y".to_string(), Value::Int(10));
-
-        // Load library and use both outer and library bindings
-        let expr = Expr::Load(
-            temp_file.to_str().unwrap().to_string(),
-            Box::new(Expr::BinOp(
-                BinOp::Add,
-                Box::new(Expr::Var("y".to_string())),
-                Box::new(Expr::App(
-                    Box::new(Expr::Var("double".to_string())),
-                    Box::new(Expr::Int(5)),
-                )),
-            )),
-        );
-
-        let result = eval(&expr, &env);
-        assert_eq!(result, Ok(Value::Int(20))); // 10 + (5*2) = 20
-
-        // Cleanup
-        fs::remove_file(&temp_file).ok();
-    }
-
     // Test environment merge
     #[test]
     fn test_environment_merge() {
@@ -2783,13 +2541,6 @@ mod tests {
         ));
     }
 
-    // Test EvalError Display for LoadError
-    #[test]
-    fn test_eval_error_display_load_error() {
-        let err = EvalError::LoadError("test load error".to_string());
-        assert_eq!(format!("{err}"), "Load error: test load error");
-    }
-
     #[test]
     fn test_eval_program_rejects_unresolved_import() {
         let env = Environment::new();
@@ -2804,7 +2555,7 @@ mod tests {
         };
         assert_eq!(
             eval_program(&program, &env),
-            Err(EvalError::LoadError(
+            Err(EvalError::UnresolvedImport(
                 "unresolved import \"lib.par\": imports are linked by the module loader"
                     .to_string()
             ))
@@ -2931,33 +2682,6 @@ mod tests {
         let result_env = extend_env_with_program(&program, &env).unwrap();
         assert_eq!(result_env.lookup("x"), Some(&Value::Int(1)));
         assert_eq!(result_env.lookup("y"), Some(&Value::Int(2)));
-    }
-
-    #[test]
-    fn test_load_many_function_bindings() {
-        use std::fs;
-
-        let bindings = (0..8)
-            .map(|index| format!("let f{index} = fun x -> x in"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let lib_content = format!("{bindings} 0");
-        let temp_file = std::env::temp_dir().join(format!(
-            "test_load_many_function_bindings_{}.par",
-            std::process::id()
-        ));
-        fs::write(&temp_file, lib_content).unwrap();
-
-        let expr = Expr::Load(
-            temp_file.to_string_lossy().into_owned(),
-            Box::new(Expr::App(
-                Box::new(Expr::Var("f7".to_string())),
-                Box::new(Expr::Int(42)),
-            )),
-        );
-
-        assert_eq!(eval(&expr, &Environment::new()), Ok(Value::Int(42)));
-        fs::remove_file(&temp_file).ok();
     }
 
     // Test Tuple evaluation

@@ -35,7 +35,6 @@
 /// - Type aliases: `TypeAlias(name, type_expr, body)`
 /// - Sum types: `SumType(name, params, constructors, body)`
 /// - Constructors: `Constructor(name, args)`
-/// - Library loading: `Load(filepath, body)`
 ///
 /// # Pattern Matching
 ///
@@ -320,9 +319,6 @@ pub enum Expr {
 
     /// Function application: f e
     App(Box<Expr>, Box<Expr>),
-
-    /// Load expression: load "filepath" in e
-    Load(String, Box<Expr>),
 
     /// Recursive function definition: rec name -> body
     /// The function can reference itself by name within its body
@@ -631,7 +627,6 @@ impl fmt::Display for Expr {
                 }
             }
             Expr::App(func, arg) => write!(f, "({func} {arg})"),
-            Expr::Load(filepath, body) => write!(f, "(load \"{filepath}\" in {body})"),
             Expr::Rec(name, body) => write!(f, "(rec {name} -> {body})"),
             Expr::Match(scrutinee, arms) => {
                 write!(f, "(match {scrutinee} with")?;
@@ -1067,15 +1062,6 @@ mod tests {
     }
 
     #[test]
-    fn test_expr_load() {
-        let expr = Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())));
-        assert_eq!(
-            expr,
-            Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())),)
-        );
-    }
-
-    #[test]
     fn test_program() {
         let program = Program {
             decls: vec![Decl::Let {
@@ -1177,12 +1163,6 @@ mod tests {
             Box::new(Expr::Int(42)),
         );
         assert_eq!(format!("{expr}"), "(f 42)");
-    }
-
-    #[test]
-    fn test_display_load() {
-        let expr = Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())));
-        assert_eq!(format!("{expr}"), "(load \"lib.par\" in x)");
     }
 
     #[test]

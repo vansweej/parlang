@@ -728,7 +728,6 @@ fn instance_programs_render_and_run_through_dictionaries() {
     let dot = parlang::typed_program_to_dot(&typed);
     assert!(dot.contains("Instance\\nSame Int"), "{dot}");
     assert!(parlang::typed_ast::is_class_program(&typed));
-    assert_eq!(parlang::typed_ast::class_load_conflict(&typed), None);
     // Raw evaluation of an untranslated program still rejects the instance;
     // the front ends run its dictionary translation instead (ADR 0013).
     let eq_only = "data Opt a = N | S a;\n\

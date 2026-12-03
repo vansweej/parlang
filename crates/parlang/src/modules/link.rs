@@ -174,9 +174,8 @@ impl Linked {
 /// # Errors
 ///
 /// Returns [`ModuleError::UnknownQualifier`] for a qualifier that names no
-/// import alias, [`ModuleError::NotInScope`] or [`ModuleError::AmbiguousName`] for
-/// an unresolved or ambiguous reference, and [`ModuleError::LoadInModule`]
-/// when a module of a multi-module graph uses `load`.
+/// import alias, and [`ModuleError::NotInScope`] or [`ModuleError::AmbiguousName`]
+/// for an unresolved or ambiguous reference.
 pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
     if let [only] = graph.modules.as_slice() {
         return Ok(Linked {
@@ -187,12 +186,7 @@ pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
     let table = LinkTable::new(graph);
     let mut decls = Vec::new();
     let mut body = None;
-    for (index, module) in graph.modules.iter().enumerate() {
-        if index != table.root && module.program.body.as_ref().is_some_and(has_load) {
-            return Err(ModuleError::LoadInModule {
-                module: module.key.clone(),
-            });
-        }
+    for index in 0..graph.modules.len() {
         let (mut renamed, renamed_body) = rename_module(graph, &table, index)?;
         decls.append(&mut renamed);
         body = body.or(renamed_body);
@@ -252,7 +246,6 @@ fn subexprs(expr: &Expr) -> Vec<&Expr> {
         Expr::BinOp(_, a, b) | Expr::App(a, b) | Expr::Let(_, _, a, b) => vec![&**a, &**b],
         Expr::If(a, b, c) => vec![&**a, &**b, &**c],
         Expr::Fun(_, _, e)
-        | Expr::Load(_, e)
         | Expr::Rec(_, e)
         | Expr::TupleProj(e, _)
         | Expr::TypeAlias(_, _, e)
@@ -264,18 +257,6 @@ fn subexprs(expr: &Expr) -> Vec<&Expr> {
         Expr::Tuple(es) | Expr::Constructor(_, es) => es.iter().collect(),
         Expr::Record(fields) => fields.iter().map(|(_, e)| e).collect(),
     }
-}
-
-/// Whether `expr` contains a `load` expression.
-pub(super) fn has_load(expr: &Expr) -> bool {
-    let mut stack = vec![expr];
-    while let Some(next) = stack.pop() {
-        if matches!(next, Expr::Load(..)) {
-            return true;
-        }
-        stack.extend(subexprs(next));
-    }
-    false
 }
 
 #[cfg(test)]
@@ -370,16 +351,6 @@ mod tests {
         let linked = link(&graph).unwrap();
         assert_eq!(linked.program, graph.modules[0].program);
         assert!(linked.renamed.is_empty());
-    }
-
-    #[test]
-    fn load_in_a_module_graph_is_rejected() {
-        let source = MemorySource::new().with_file("lib.par", "let f = load \"x.par\" in 1;");
-        let graph = load_graph(&source, None, "import \"lib.par\";\n1").unwrap();
-        assert!(matches!(
-            link(&graph),
-            Err(ModuleError::LoadInModule { .. })
-        ));
     }
 
     #[test]

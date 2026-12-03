@@ -9,7 +9,6 @@ use clap::{Parser, Subcommand};
 use parlang::fixity::FixityTable;
 use parlang::modules::{FsSource, ModuleError, Session, ROOT_KEY};
 use parlang::pipeline::CoreSession;
-use parlang::typed_ast::{class_load_conflict, contains_load};
 use parlang::Program;
 use parlang::{
     eval_program, eval_program_with_env, parse_program, parse_program_with_fixities,
@@ -274,14 +273,11 @@ fn run_program(cli: &Cli, program: &Program) -> Result<String, String> {
         return parlang::pipeline::run_core(program);
     }
 
-    // Type check, reject a class program that contains `load`, then run
-    // the erased dictionary translation when there is one.
+    // Type check, then run the erased dictionary translation when there is
+    // one.
     let mut type_env = TypeEnv::new();
     let typed = typecheck_program_typed_with_env(program, &mut type_env)
         .map_err(|e| format!("type error: {e}"))?;
-    if let Some(reason) = class_load_conflict(&typed) {
-        return Err(reason);
-    }
     let program = parlang::pipeline::surface_program(program, &typed, &type_env)?;
 
     let value = run_on_evaluator_stack(move || {
@@ -541,23 +537,6 @@ fn evaluate_repl_input(
             };
         }
     };
-    if let Some(reason) = class_load_conflict(&typed) {
-        return ReplResponse {
-            type_line: None,
-            outcome: Err(reason),
-        };
-    }
-    // An untyped `load` body never receives dictionaries, so it cannot
-    // safely call a dictionary-taking binding of this or an earlier line.
-    if next_type_env.has_constrained_bindings() && contains_load(&typed) {
-        return ReplResponse {
-            type_line: None,
-            outcome: Err(
-                "load cannot be combined with dictionary-passing bindings in the REPL yet"
-                    .to_string(),
-            ),
-        };
-    }
     // Each translated line re-prepends the builtin `$dict_Eq_*` lets it
     // uses; re-binding them shadows identical values, which is harmless.
     let runnable = match parlang::pipeline::surface_program(program, &typed, &next_type_env) {
@@ -811,37 +790,6 @@ mod tests {
     }
 
     #[test]
-    fn class_programs_with_load_are_rejected_identically_everywhere() {
-        let src = "class Show a where { show : a -> Int };\nload \"nofile.par\" in 0";
-        let message = "type classes cannot be combined with load yet: class Show";
-        let expected = Err(message.to_string());
-        assert_eq!(run_src("class_load", src, &[]), expected);
-        assert_eq!(run_src("class_load_core", src, &["--core"]), expected);
-        for mut state in [ReplState::new(), ReplState::new_core()] {
-            let rejected = state.eval_input(src);
-            assert_eq!(rejected.outcome, expected);
-            let later = state.eval_input("show");
-            let unbound = &later.outcome;
-            assert!(
-                matches!(unbound, Err(e) if e.to_lowercase().starts_with("type error")),
-                "{unbound:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn surface_repl_load_after_class_line_runs_untyped() {
-        let lib = temp_program("repl_class_lib", "let k = 1;\n0");
-        let lib_text = lib.to_string_lossy().into_owned();
-        let mut state = ReplState::new();
-        let declared = state.eval_input("class Show a where { show : a -> Int };");
-        assert_eq!(declared.outcome, Ok("Declarations added.".to_string()));
-        let loaded = state.eval_input(&format!("load \"{lib_text}\" in k + 1"));
-        let _ = std::fs::remove_file(&lib);
-        assert_eq!(loaded.outcome, Ok("2".to_string()));
-    }
-
-    #[test]
     fn type_error_is_reported() {
         let out = run_src("type_err", "1 + true", &[]);
         assert!(
@@ -1034,7 +982,7 @@ mod tests {
     #[test]
     fn core_repl_elaboration_error_does_not_commit() {
         let mut state = ReplState::new_core();
-        let failed = state.eval_input("let t = load \"nowhere.par\" in 1;");
+        let failed = state.eval_input("let t = rec x -> 1;");
         let bad = &failed.outcome;
         assert!(
             matches!(bad, Err(e) if e.starts_with("elaboration error")),
@@ -1052,27 +1000,6 @@ mod tests {
     fn file_mode_runs_polymorphic_equality_through_dictionaries() {
         let src = "let same = fun x -> fun y -> x == y;\nsame 3 3";
         assert_eq!(run_src("dict_eq", src, &[]), Ok("true\n".to_string()));
-    }
-
-    #[test]
-    fn file_mode_keeps_direct_path_across_load() {
-        let lib = temp_program("dict_lib", "let k = 1;\n0");
-        let lib_text = lib.to_string_lossy().into_owned();
-        let src = format!("let same = fun x -> fun y -> x == y;\nload \"{lib_text}\" in same k 1");
-        let out = run_src("dict_load", &src, &[]);
-        let _ = std::fs::remove_file(&lib);
-        assert_eq!(out, Ok("true\n".to_string()));
-    }
-
-    #[test]
-    fn class_declared_in_a_loaded_file_stays_rejected() {
-        let lib = temp_program("class_lib", "class Show a where { show : a -> Int };\n0");
-        let lib_text = lib.to_string_lossy().into_owned();
-        let src = format!("load \"{lib_text}\" in 1");
-        let out = run_src("class_lib_user", &src, &[]);
-        let _ = std::fs::remove_file(&lib);
-        let expected = "Error: type classes are not executable yet: class Show";
-        assert_eq!(out, Err(expected.to_string()));
     }
 
     #[test]
@@ -1097,27 +1024,6 @@ mod tests {
             matches!(shown, Ok(text) if text.starts_with("<function $d")),
             "{shown:?}"
         );
-    }
-
-    #[test]
-    fn surface_repl_rejects_load_with_constrained_bindings() {
-        let lib = temp_program("repl_dict_lib", "let k = 1;\n0");
-        let lib_text = lib.to_string_lossy().into_owned();
-        let mut state = ReplState::new();
-        let declared = state.eval_input("let same = fun x -> fun y -> x == y;");
-        assert_eq!(declared.outcome, Ok("Declarations added.".to_string()));
-        let loaded = state.eval_input(&format!("load \"{lib_text}\" in same 1 1"));
-        let rejected = &loaded.outcome;
-        assert!(
-            matches!(rejected, Err(e) if e.contains("load cannot be combined with dictionary-passing bindings")),
-            "{rejected:?}"
-        );
-        let after = state.eval_input("same 1 2");
-        assert_eq!(after.outcome, Ok("false".to_string()));
-        let mut fresh = ReplState::new();
-        let plain = fresh.eval_input(&format!("load \"{lib_text}\" in k + 1"));
-        let _ = std::fs::remove_file(&lib);
-        assert_eq!(plain.outcome, Ok("2".to_string()));
     }
 
     #[test]

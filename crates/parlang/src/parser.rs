@@ -208,12 +208,12 @@ where
     ))
 }
 
-/// Parse a raw string for use in `load` expressions (file paths)
+/// Parse a raw string for use in `import` declarations (module paths)
 ///
 /// Unlike `string_literal()`, this parser returns a `String` directly without
 /// desugaring and does not process escape sequences. This is specifically for
-/// parsing file paths in `load "filepath" in expr` expressions, where we need
-/// the literal string value to open the file.
+/// parsing the module paths of `import "path"` declarations, where we need
+/// the literal string value to resolve the file.
 ///
 /// Use `string_literal()` for string literals in expressions that should desugar
 /// to `List Char`.
@@ -286,9 +286,8 @@ where
 
 /// Reserved keywords that cannot be used as identifiers; also consumed by the editor-grammar tests.
 pub const KEYWORDS: &[&str] = &[
-    "let", "in", "if", "then", "else", "fun", "true", "false", "load", "rec", "match", "with",
-    "type", "data", "class", "instance", "where", "do", "infix", "infixl", "infixr", "import",
-    "module",
+    "let", "in", "if", "then", "else", "fun", "true", "false", "rec", "match", "with", "type",
+    "data", "class", "instance", "where", "do", "infix", "infixl", "infixr", "import", "module",
 ];
 
 /// Parse an identifier (variable name) - ensures it's not a keyword
@@ -1422,23 +1421,6 @@ parser! {
 }
 
 parser! {
-    fn load_expr[Input]()(Input) -> Expr
-    where [Input: Stream<Token = char>]
-    {
-        (
-            string("load").skip(spaces()),
-            raw_string().skip(spaces()),
-            optional((string("in").skip(spaces()), expr())),
-        )
-            .map(|(_, filepath, body_opt)| {
-                let body = body_opt
-                    .map_or(Expr::Int(0), |(_, b)| b);
-                Expr::Load(filepath, Box::new(body))
-            })
-    }
-}
-
-parser! {
     fn pattern[Input]()(Input) -> Pattern
     where [Input: Stream<Token = char>]
     {
@@ -1739,7 +1721,6 @@ parser! {
             attempt(type_def_expr()),  // Try type def before type alias
             attempt(type_alias_expr()),
             attempt(let_expr()),
-            attempt(load_expr()),
             attempt(if_expr()),
             attempt(match_expr()),
             attempt(rec_expr()),
@@ -2599,44 +2580,6 @@ mod tests {
     fn test_keyword_fun_rejected() {
         let result = parse("fun");
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_keyword_load_rejected() {
-        let result = parse("load");
-        assert!(result.is_err());
-    }
-
-    // Test load expressions
-    #[test]
-    fn test_parse_load_simple() {
-        let expected = Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())));
-        assert_eq!(parse("load \"lib.par\" in x"), Ok(expected));
-    }
-
-    #[test]
-    fn test_parse_load_with_expression() {
-        let result = parse("load \"stdlib.par\" in double 21");
-        assert!(result.is_ok());
-        if let Ok(Expr::Load(filepath, body)) = result {
-            assert_eq!(filepath, "stdlib.par");
-            assert!(matches!(*body, Expr::App(_, _)));
-        }
-    }
-
-    #[test]
-    fn test_parse_load_nested() {
-        let result = parse("load \"a.par\" in load \"b.par\" in x");
-        assert!(result.is_ok());
-        if let Ok(Expr::Load(_, body)) = result {
-            assert!(matches!(*body, Expr::Load(_, _)));
-        }
-    }
-
-    #[test]
-    fn test_parse_load_with_let() {
-        let result = parse("load \"lib.par\" in let x = double 5 in x");
-        assert!(result.is_ok());
     }
 
     // Test sequential let bindings

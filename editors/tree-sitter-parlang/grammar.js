@@ -35,7 +35,6 @@ module.exports = grammar({
       'else',
       'match',
       'with',
-      'load',
       'import',
       'module',
       'qualified',

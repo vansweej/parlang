@@ -2262,7 +2262,7 @@ fn infer_type_alias(
     ))
 }
 
-/// Build a leaf typed node (literal / `Var` / resolved `Load`) with no
+/// Build a leaf typed node (literal / `Var`) with no
 /// substitution to compose.
 fn leaf(kind: TypedExprKind, ty: Type) -> (TypedExpr, Substitution) {
     (TypedExpr { kind, ty }, HashMap::new())
@@ -2300,10 +2300,6 @@ fn infer_typed(expr: &Expr, env: &mut TypeEnv) -> Result<(TypedExpr, Substitutio
         Expr::Tuple(elements) => infer_tuple(elements, env),
         Expr::TupleProj(tuple_expr, index) => infer_tuple_proj(tuple_expr, *index, env),
         Expr::Match(scrutinee, arms) => infer_match(scrutinee, arms, env),
-        Expr::Load(path, body) => Ok(leaf(
-            TypedExprKind::Load(path.clone(), body.clone()),
-            env.fresh_var(),
-        )),
         Expr::TypeAlias(name, ty_expr, body) => infer_type_alias(name, ty_expr, body, env),
         Expr::Record(fields) => infer_record(fields, env),
         Expr::FieldAccess(record_expr, field_name) => {
@@ -2333,12 +2329,11 @@ pub fn infer(expr: &Expr, env: &mut TypeEnv) -> Result<(Type, Substitution), Typ
 }
 
 /// Apply `subst` to every `ty` in a typed tree (and every match-arm binding),
-/// producing a fully resolved typed AST. `Load` payloads are copied
-/// unchanged; only their node `ty` is resolved.
+/// producing a fully resolved typed AST.
 fn resolve_typed(subst: &Substitution, typed: &TypedExpr) -> TypedExpr {
     use TypedExprKind as K;
     let kind = match &typed.kind {
-        K::Int(_) | K::Bool(_) | K::Char(_) | K::Float(_) | K::Load(_, _) => typed.kind.clone(),
+        K::Int(_) | K::Bool(_) | K::Char(_) | K::Float(_) => typed.kind.clone(),
         K::Var(name, args) => K::Var(
             name.clone(),
             args.iter().map(|arg| apply_subst(subst, arg)).collect(),

@@ -141,12 +141,6 @@ pub enum ModuleError {
         /// Key of the module containing the reference.
         module: String,
     },
-    /// A `load` expression in a program that imports modules. Displays as
-    /// `module <module> uses load; load cannot be combined with import`.
-    LoadInModule {
-        /// Key of the module containing the `load`.
-        module: String,
-    },
     /// A REPL input defines a type, constructor or class that an import
     /// provides. Displays as `<module> redefines <name>, which an import provides`.
     ImportedRedefinition {
@@ -201,10 +195,6 @@ impl fmt::Display for ModuleError {
             ModuleError::UnknownQualifier { alias, module } => write!(
                 f,
                 "{module} uses qualifier {alias}, but no import is aliased {alias}"
-            ),
-            ModuleError::LoadInModule { module } => write!(
-                f,
-                "module {module} uses load; load cannot be combined with import"
             ),
             ModuleError::ImportedRedefinition { name, module } => {
                 write!(f, "{module} redefines {name}, which an import provides")

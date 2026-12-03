@@ -438,14 +438,6 @@ fn test_match_unknown_constructors_are_rejected() {
 }
 
 #[test]
-fn test_load_type_inference() {
-    // Load expressions currently return type variables
-    let expr = parse("load \"test.par\" in 42").unwrap();
-    let result = typecheck(&expr);
-    assert!(result.is_ok());
-}
-
-#[test]
 fn test_toplevel_declaration_type_inference() {
     // Top-level declarations are inferred left-to-right before the body.
     let program = parse_program("let x = 1; 2").unwrap();

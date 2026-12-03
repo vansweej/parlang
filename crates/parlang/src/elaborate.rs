@@ -491,10 +491,6 @@ impl Elab {
             K::FieldAccess(inner, field) => self.elab_projection(&expr.ty, inner, field),
             K::Constructor(name, args) => self.elab_constructor(&expr.ty, name, args),
             K::Match(scrut, arms) => self.compile_match(scrut, arms),
-            K::Load(..) => Err(unsupported(
-                "load",
-                "load is not type-checked; typed modules come later",
-            )),
         }
     }
 
@@ -995,15 +991,6 @@ mod tests {
                 Box::new(CoreType::Base(BaseType::Unit))
             ))
         );
-    }
-
-    /// `load` is rejected with `ElabError::Unsupported` naming the construct.
-    #[test]
-    fn load_is_unsupported() {
-        assert!(matches!(
-            elab_src("load \"x.par\" in 1"),
-            Err(ElabError::Unsupported { ref construct, .. }) if construct == "load"
-        ));
     }
 
     /// A polymorphic `id` used at two types builds a `(,)` tuple via `TyApp`.
