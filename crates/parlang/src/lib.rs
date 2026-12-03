@@ -48,6 +48,7 @@ pub mod types;
 // Re-export commonly used types and functions
 pub use ast::{
     BinOp, Decl, ExportItem, Expr, ImportDecl, ImportItem, ImportList, Members, Program,
+    StringNames,
 };
 pub use dot::{program_to_dot, typed_program_to_dot};
 pub use elaborate::{check_elaborated, elaborate_program, ElabError, Elaborated};
