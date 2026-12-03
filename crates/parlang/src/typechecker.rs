@@ -3509,27 +3509,30 @@ mod tests {
 
     #[test]
     fn user_class_method_is_constrained_and_needs_an_instance() {
-        let source = "class Show a where { show : a -> Int };\nlet g = fun x -> show x;\n0";
+        let source = "class Describe a where { describe : a -> Int };\n\
+                      let g = fun x -> describe x;\n0";
         let program = check_program(source);
         let TypedDecl::Let { scheme, .. } = &program.decls[1] else {
             panic!("expected Let decl")
         };
         assert_eq!(scheme.constraints.len(), 1);
-        assert_eq!(scheme.constraints[0].class, "Show");
-        assert_eq!(program.method_uses, vec!["show".to_string()]);
-        let applied = program_result("class Show a where { show : a -> Int };\nshow 1");
+        assert_eq!(scheme.constraints[0].class, "Describe");
+        assert_eq!(program.method_uses, vec!["describe".to_string()]);
+        let class = "class Describe a where { describe : a -> Int };\n";
+        let applied = program_result(&format!("{class}describe 1"));
         assert_eq!(
             applied.map(|typed| typed.ty),
-            Err(TypeError::NoInstance("Show Int".to_string()))
+            Err(TypeError::NoInstance("Describe Int".to_string()))
         );
     }
 
     #[test]
     fn methods_are_visible_only_after_their_class() {
-        let source = "let g = fun x -> show x;\nclass Show a where { show : a -> Int };\n0";
+        let source = "let g = fun x -> describe x;\n\
+                      class Describe a where { describe : a -> Int };\n0";
         assert_eq!(
             program_result(source).map(|typed| typed.ty),
-            Err(TypeError::UnboundVariable("show".to_string()))
+            Err(TypeError::UnboundVariable("describe".to_string()))
         );
     }
 
