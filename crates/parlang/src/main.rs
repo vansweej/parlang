@@ -777,6 +777,33 @@ mod tests {
     }
 
     #[test]
+    fn repls_run_a_constructor_class_chain_across_inputs() {
+        let inputs = [
+            "data Box a = MkBox a;",
+            "class Functor f where { map : (a -> b) -> f a -> f b };",
+            "class Functor f => Applicative f where { pure : a -> f a; ap : f (a -> b) -> f a -> f b };",
+            "class Applicative m => Monad m where { bind : m a -> (a -> m b) -> m b };",
+            "instance Functor Box where { map = fun g -> fun b -> (match b with | MkBox x -> MkBox (g x)) };",
+            "instance Applicative Box where { pure = fun x -> MkBox x; ap = fun bg -> fun bx -> (match bg with | MkBox g -> map g bx) };",
+            "instance Monad Box where { bind = fun b -> fun k -> (match b with | MkBox x -> k x) };",
+            "let unBox = fun b -> (match b with | MkBox x -> x);",
+            "let twice = fun m -> bind m (fun x -> pure (x * 2));",
+        ];
+        let added = Ok("Declarations added.".to_string());
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            for input in inputs {
+                assert_eq!(state.eval_input(input).outcome, added, "{input}");
+            }
+            let done = state
+                .eval_input("unBox (do { x <- MkBox 20; y <- twice (MkBox 1); pure (x + y) })");
+            assert_eq!(done.outcome, Ok("22".to_string()));
+            let mapped = state
+                .eval_input("unBox (ap (pure (fun x -> x + 1)) (map (fun x -> x * 3) (MkBox 4)))");
+            assert_eq!(mapped.outcome, Ok("13".to_string()));
+        }
+    }
+
+    #[test]
     fn type_error_is_reported() {
         let out = run_src("type_err", "1 + true", &[]);
         assert!(
