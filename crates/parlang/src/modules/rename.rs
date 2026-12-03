@@ -555,6 +555,36 @@ impl Renamer<'_> {
     }
 }
 
+/// The linked names plain `Cons` and `Nil` have in the root module of
+/// `graph`: the constructors its string literals desugar to. `outer` holds
+/// the names earlier REPL inputs linked, if any. A name that does not
+/// resolve keeps its source name, as the type checker then reports it.
+pub(super) fn root_string_names<'g>(
+    graph: &'g ModuleGraph,
+    table: &'g LinkTable,
+    outer: Option<&'g Outer<'g>>,
+) -> crate::ast::StringNames {
+    let renamer = Renamer {
+        graph,
+        table,
+        module: table.root,
+        defined: BTreeSet::new(),
+        locals: Vec::new(),
+        outer,
+        used: None,
+    };
+    let linked = |name: &str| {
+        renamer.lookup(Ns::Ctor, name).map_or_else(
+            |_| name.to_string(),
+            |target| renamer.target_name(Ns::Ctor, target, name.to_string()),
+        )
+    };
+    crate::ast::StringNames {
+        cons: linked("Cons"),
+        nil: linked("Nil"),
+    }
+}
+
 /// The origins `names` gives `name` in namespace `ns`.
 pub(super) fn origins_in<'n>(names: &'n Names, ns: Ns, name: &str) -> Vec<&'n Origin> {
     match ns {

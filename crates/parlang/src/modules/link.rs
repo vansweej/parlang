@@ -201,6 +201,7 @@ pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
             .any(|decl| matches!(decl, Decl::Import(_)))
     });
     if let (1, false, Some(root)) = (live, imports, graph.root()) {
+        // The root is never renamed, so its parsed (default) string names hold.
         return Ok(Linked {
             program: root.program.clone(),
             renamed: BTreeMap::new(),
@@ -218,7 +219,7 @@ pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
         program: Program {
             decls,
             body,
-            ..Program::default()
+            strings: super::rename::root_string_names(graph, &table, None),
         },
         renamed: table.renamed(graph),
     })
