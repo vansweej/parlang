@@ -1,13 +1,14 @@
 //! Expression rewriting for dictionary insertion. Constrained variable
 //! occurrences receive their dictionaries, class methods select a field of
-//! one, and `==` or `!=` away from a base type call the `Eq` dictionary.
+//! one, `==` or `!=` away from a base type call the `Eq` dictionary, and
+//! `< <= > >=` away from a base type call `compare` of the `Ord` one.
 
 use std::collections::{HashMap, HashSet};
 
 use super::evidence::{apply_all, dictionary_type, evidence_expr, solve, DictError};
 use crate::ast::BinOp;
 use crate::typechecker::{apply_subst_constraint, TypeEnv};
-use crate::typed_ast::{TypedExpr, TypedExprKind, TypedMatchArm};
+use crate::typed_ast::{TypedExpr, TypedExprKind, TypedMatchArm, TypedPattern, TypedPatternKind};
 use crate::types::{Constraint, Type, TypeScheme, TypeVar};
 
 /// What a variable name refers to at one occurrence.
@@ -283,8 +284,9 @@ impl<'a> Inserter<'a> {
         Ok(apply_all(head, dicts))
     }
 
-    /// `==` and `!=` at a base type stay primitive; otherwise they call the
-    /// `eq` field of the `Eq` dictionary, and `!=` negates the result.
+    /// Comparisons at a base type stay primitive. Otherwise `==` and `!=`
+    /// call the `eq` field of the `Eq` dictionary (`!=` negates the result)
+    /// and `< <= > >=` call `compare` of the `Ord` dictionary (`ordering`).
     fn binop(
         &mut self,
         op: BinOp,
@@ -295,11 +297,15 @@ impl<'a> Inserter<'a> {
         let left_out = self.expr(left)?;
         let right_out = self.expr(right)?;
         let base = matches!(left.ty, Type::Int | Type::Bool | Type::Char | Type::Float);
-        if base || !matches!(op, BinOp::Eq | BinOp::Neq) {
+        let arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
+        if base || arithmetic {
             return Ok(TypedExpr {
                 kind: TypedExprKind::BinOp(op, Box::new(left_out), Box::new(right_out)),
                 ty: ty.clone(),
             });
+        }
+        if !matches!(op, BinOp::Eq | BinOp::Neq) {
+            return self.ordering(op, &left.ty, left_out, right_out);
         }
         let wanted = Constraint {
             class: "Eq".to_string(),
@@ -320,6 +326,64 @@ impl<'a> Inserter<'a> {
             return Ok(negate(call));
         }
         Ok(call)
+    }
+
+    /// `left op right` for `< <= > >=` at the non-base `operand_ty`: a
+    /// `match` on `compare left right` from the `Ord` dictionary. The
+    /// `Ordering` constructor `hit` yields `on_hit` and every other one its
+    /// negation: `<` is `LT`, `>` is `GT`, `<=` is not `GT` and `>=` is not
+    /// `LT`.
+    fn ordering(
+        &mut self,
+        op: BinOp,
+        operand_ty: &Type,
+        left_out: TypedExpr,
+        right_out: TypedExpr,
+    ) -> Result<TypedExpr, DictError> {
+        let (hit, on_hit) = match op {
+            BinOp::Lt => ("LT", true),
+            BinOp::Gt => ("GT", true),
+            BinOp::Le => ("GT", false),
+            _ => ("LT", false),
+        };
+        let wanted = Constraint {
+            class: "Ord".to_string(),
+            args: vec![operand_ty.clone()],
+        };
+        let dict = evidence_expr(self.env, &solve(self.env, &self.givens, &wanted)?)?;
+        let ordering = Type::SumType("Ordering".to_string(), Vec::new());
+        let operand = Box::new(operand_ty.clone());
+        let compare_ty = Type::Fun(
+            operand.clone(),
+            Box::new(Type::Fun(operand, Box::new(ordering.clone()))),
+        );
+        let method = TypedExpr {
+            kind: TypedExprKind::FieldAccess(Box::new(dict), "compare".to_string()),
+            ty: compare_ty,
+        };
+        let call = apply_all(method, vec![left_out, right_out]);
+        let arm = |kind: TypedPatternKind, value: bool| TypedMatchArm {
+            pattern: TypedPattern {
+                kind,
+                ty: ordering.clone(),
+            },
+            bindings: Vec::new(),
+            body: TypedExpr {
+                kind: TypedExprKind::Bool(value),
+                ty: Type::Bool,
+            },
+        };
+        let arms = vec![
+            arm(
+                TypedPatternKind::Constructor(hit.to_string(), Vec::new()),
+                on_hit,
+            ),
+            arm(TypedPatternKind::Wildcard, !on_hit),
+        ];
+        Ok(TypedExpr {
+            kind: TypedExprKind::Match(Box::new(call), arms),
+            ty: Type::Bool,
+        })
     }
 }
 
