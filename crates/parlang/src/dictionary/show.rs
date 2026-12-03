@@ -21,7 +21,7 @@ use crate::typechecker::TypeEnv;
 use crate::typed_ast::{
     TypedDecl, TypedExpr, TypedExprKind, TypedMatchArm, TypedPattern, TypedPatternKind,
 };
-use crate::types::{Constraint, Type, TypeScheme};
+use crate::types::{Constraint, Type, TypeScheme, TypeVar};
 
 /// Name of the built-in `Show` class.
 pub(super) const SHOW_CLASS: &str = "Show";
@@ -34,6 +34,9 @@ const SHOW_LIST_FIELD: &str = "$showList";
 
 /// Name prefix of every `Show` instance dictionary.
 const SHOW_DICT_PREFIX: &str = "$dict_Show_";
+
+/// The element dictionary parameter of the built-in list dictionary.
+const DICT_PARAM: &str = "$d0";
 
 /// Name of the built-in `Ordering` type.
 const ORDERING: &str = "Ordering";
@@ -461,6 +464,57 @@ impl Strings {
                 if constructors.iter().any(|(ctor, _)| *ctor == self.cons_name)
         )
     }
+
+    /// The name of the built-in list dictionary, `$dict_Show_<owner>`.
+    fn list_dictionary_name(&self) -> String {
+        format!("{SHOW_DICT_PREFIX}{}", self.owner)
+    }
+
+    /// The `let` of the built-in dictionary of `Show a => Show (Owner a)`,
+    /// shaped like the dictionary of a user context instance:
+    /// `fun $d0 -> { show = $d0.$showList; $showList = brackets }`. A list
+    /// shows through the `$showList` of its element dictionary, and its own
+    /// `$showList` renders `[x1, x2]` with the list `show`, taken from the
+    /// dictionary itself at the same variable `t0`.
+    fn list_dictionary(&self) -> TypedDecl {
+        let param = TypeVar(0);
+        let elem = Type::Var(param.clone());
+        let list_ty = self.list(elem.clone());
+        let name = self.list_dictionary_name();
+        let elem_dict_ty = Type::SumType(dictionary_type_name(SHOW_CLASS), vec![elem.clone()]);
+        let dict_ty = Type::SumType(dictionary_type_name(SHOW_CLASS), vec![list_ty.clone()]);
+        let elem_dict = || var(DICT_PARAM, elem_dict_ty.clone());
+        let show = node(
+            TypedExprKind::FieldAccess(Box::new(elem_dict()), SHOW_LIST_FIELD.to_string()),
+            fun_ty(list_ty.clone(), self.string()),
+        );
+        let itself = node(
+            TypedExprKind::Var(name.clone(), vec![elem]),
+            fun_ty(elem_dict_ty.clone(), dict_ty.clone()),
+        );
+        let own_show = node(
+            TypedExprKind::FieldAccess(Box::new(app(itself, elem_dict())), SHOW_METHOD.to_string()),
+            fun_ty(list_ty.clone(), self.string()),
+        );
+        let show_list = self.bracket_list(&list_ty, own_show);
+        let fields = vec![
+            (SHOW_METHOD.to_string(), show),
+            (SHOW_LIST_FIELD.to_string(), show_list),
+        ];
+        let record = node(TypedExprKind::Record(fields), dict_ty);
+        let value = fun(DICT_PARAM, elem_dict_ty, record);
+        TypedDecl::Let {
+            name,
+            ty_ann: None,
+            scheme: TypeScheme {
+                vars: vec![param],
+                ty: value.ty.clone(),
+                constraints: Vec::new(),
+            },
+            value: Box::new(value),
+            doc: None,
+        }
+    }
 }
 
 /// Every variable name `expr` mentions, added to `out`.
@@ -534,11 +588,16 @@ pub(super) fn with_builtin_show(
     if let Some(body) = body {
         collect_vars(body, &mut used);
     }
-    let builtins: Vec<TypedDecl> = BUILTIN_SHOW
+    let mut builtins: Vec<TypedDecl> = BUILTIN_SHOW
         .into_iter()
         .filter(|name| used.contains(*name))
         .filter_map(|name| strings.builtin_dictionary(name))
         .collect();
+    let list_name = strings.list_dictionary_name();
+    let list_seeded = env.show_list_owner() == Some(strings.owner.as_str());
+    if list_seeded && used.contains(&list_name) {
+        builtins.push(strings.list_dictionary());
+    }
     let instance = decls.iter().any(
         |decl| matches!(decl, TypedDecl::Let { name, .. } if name.starts_with(SHOW_DICT_PREFIX)),
     );
@@ -733,5 +792,56 @@ mod tests {
             })
             .collect();
         assert_eq!(names, vec!["List", "Show", "$dict_Show_Int"]);
+    }
+
+    #[test]
+    fn lists_show_through_their_element_dictionaries() {
+        let cases = [
+            ("show \"hi\"", "\"hi\""),
+            ("show (Cons 1 (Cons 2 Nil))", "[1, 2]"),
+            ("show (if true then Nil else Cons 1 Nil)", "[]"),
+            (
+                "show (Cons (Cons 1 Nil) (Cons (Cons 2 (Cons 3 Nil)) Nil))",
+                "[[1], [2, 3]]",
+            ),
+            ("show (Cons \"a\" (Cons \"b\" Nil))", "[\"a\", \"b\"]"),
+            ("show (Cons true Nil)", "[true]"),
+            ("let f = fun x -> show (Cons x Nil);\nf 'c'", "\"c\""),
+            ("let g = fun xs -> show xs;\ng (Cons 7 Nil)", "[7]"),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(shown(source), expected, "{source}");
+        }
+        let boxed = "data Box a = MkBox a;\ninstance Show a => Show (Box a) where { show = fun b -> (match b with | MkBox x -> show (Cons x Nil)) };\nshow (MkBox 5)";
+        assert_eq!(shown(boxed), "[5]");
+    }
+
+    #[test]
+    fn list_dictionary_follows_the_builtins_it_needs() {
+        let used = translate("show \"hi\"");
+        let names: Vec<&str> = used
+            .decls
+            .iter()
+            .map(|decl| match decl {
+                TypedDecl::Data { name, .. }
+                | TypedDecl::Class { name, .. }
+                | TypedDecl::Let { name, .. } => name.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec!["List", "Show", "$dict_Show_Char", "$dict_Show_List"]
+        );
+        let shaped = used.decls.iter().any(|decl| {
+            matches!(
+                decl,
+                TypedDecl::Let { name, scheme, value, .. }
+                    if name == "$dict_Show_List"
+                        && scheme.vars.len() == 1
+                        && matches!(value.kind, TypedExprKind::Fun(..))
+            )
+        });
+        assert!(shaped);
     }
 }

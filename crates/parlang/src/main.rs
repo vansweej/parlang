@@ -1190,6 +1190,34 @@ mod tests {
     }
 
     #[test]
+    fn show_renders_lists_in_file_mode_and_both_repls() {
+        let src = "show (Cons 1 (Cons 2 Nil))";
+        let surface = run_src("show_list_file", src, &[]);
+        let chain = "Cons('[', Cons('1', Cons(',', Cons(' ', Cons('2', Cons(']', Nil))))))";
+        assert_eq!(surface, Ok(format!("{chain}\n")));
+        let core = run_src("show_list_file_core", src, &["--core"]);
+        assert_eq!(core, Ok("\"[1, 2]\"\n".to_string()));
+        let mut core_repl = ReplState::new_core();
+        assert_eq!(
+            core_repl.eval_input(src).outcome,
+            Ok("\"[1, 2]\"".to_string())
+        );
+        assert_eq!(
+            core_repl.eval_input("show \"hi\"").outcome,
+            Ok("\"\\\"hi\\\"\"".to_string())
+        );
+        let mut surface_repl = ReplState::new();
+        let shown = surface_repl
+            .eval_input("show \"hi\"")
+            .outcome
+            .unwrap_or_default();
+        assert!(
+            shown.starts_with("Cons('\"'") && !shown.contains('#'),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn repls_use_the_prelude_and_may_redefine_it() {
         let mut surface = ReplState::new();
         let shown = surface.eval_input("\"hi\"").outcome.unwrap_or_default();

@@ -46,6 +46,10 @@ pub struct TypeEnv {
     /// Constructors string literals desugar to in the last program checked
     /// successfully, copied from `Program::strings`.
     strings: crate::ast::StringNames,
+    /// Owner of the string type that the built-in instance
+    /// `Show a => Show (Owner a)` is currently seeded for, if any (see
+    /// `refresh_show_list_instance`).
+    show_list: Option<String>,
 }
 
 /// Shared accumulator of wanted class constraints.
@@ -108,6 +112,7 @@ impl TypeEnv {
             method_uses: Rc::default(),
             wanted: Rc::default(),
             strings: crate::ast::StringNames::default(),
+            show_list: None,
         }
     }
 
@@ -168,6 +173,14 @@ impl TypeEnv {
     /// environment checked successfully (`Cons` and `Nil` by default).
     pub fn strings(&self) -> &crate::ast::StringNames {
         &self.strings
+    }
+
+    /// The owner of the string type (e.g. `List`) that the built-in
+    /// instance `Show a => Show (Owner a)` is seeded for, or `None` when
+    /// none is: no string type, a user `show` method, or a user `Show`
+    /// instance already covering that owner.
+    pub fn show_list_owner(&self) -> Option<&str> {
+        self.show_list.as_deref()
     }
 
     /// The type string literals have under `strings`: the owner of the
@@ -676,12 +689,16 @@ fn show_method_scheme(string: Type) -> TypeScheme {
 /// `Show` class; without one, `show` is no method and using it reports
 /// `NoStringType`. A `show` method declared by a user class is left
 /// alone. Idempotent, so a REPL session may run it before every input.
+/// It also keeps the built-in list instance of `Show` in step with the
+/// string type (see `refresh_show_list_instance`).
 fn refresh_show_method(env: &mut TypeEnv) {
-    if env
+    let user_show = env
         .methods
         .get(SHOW_METHOD)
-        .is_some_and(|info| info.class != SHOW_CLASS)
-    {
+        .is_some_and(|info| info.class != SHOW_CLASS);
+    let owner = if user_show { None } else { string_owner(env) };
+    refresh_show_list_instance(env, owner);
+    if user_show {
         return;
     }
     let methods = if let Some(scheme) = env.string_type().map(show_method_scheme) {
@@ -698,6 +715,56 @@ fn refresh_show_method(env: &mut TypeEnv) {
     if let Some(class) = env.classes.get_mut(SHOW_CLASS) {
         class.methods = methods;
     }
+}
+
+/// The owner of the string type of `env` (e.g. `List`), if it has one.
+fn string_owner(env: &TypeEnv) -> Option<String> {
+    let Type::SumType(owner, _) = env.string_type()? else {
+        return None;
+    };
+    Some(owner)
+}
+
+/// The head `Owner a` of the built-in list instance of `Show` for the
+/// string type owner `owner`, over the fixed variable `t0`. Instance
+/// matching binds it afresh at every use.
+fn show_list_head(owner: &str) -> Type {
+    Type::SumType(owner.to_string(), vec![Type::Var(TypeVar(0))])
+}
+
+/// Keep the built-in instance `Show a => Show (Owner a)` in step with the
+/// string type owner `owner`. Nothing changes while the owner is the same.
+/// Otherwise the instance seeded for the previous owner is removed, and
+/// one is seeded for `owner` unless `owner` is `None` or a `Show`
+/// instance overlapping `Owner a` already exists.
+fn refresh_show_list_instance(env: &mut TypeEnv, owner: Option<String>) {
+    if env.show_list == owner {
+        return;
+    }
+    let previous = env.show_list.take().map(|name| show_list_head(&name));
+    if let (Some(head), Some(instances)) = (previous, env.instances.get_mut(SHOW_CLASS)) {
+        instances.retain(|instance| instance.head != head);
+    }
+    let Some(owner) = owner else {
+        return;
+    };
+    let head = show_list_head(&owner);
+    let instances = env.instances.entry(SHOW_CLASS.to_string()).or_default();
+    let overlaps = instances.iter().any(|other| {
+        match_instance_head(&other.head, &head).is_some()
+            || match_instance_head(&head, &other.head).is_some()
+    });
+    if overlaps {
+        return;
+    }
+    instances.push(InstanceInfo {
+        head,
+        context: vec![Constraint {
+            class: SHOW_CLASS.to_string(),
+            args: vec![Type::Var(TypeVar(0))],
+        }],
+    });
+    env.show_list = Some(owner);
 }
 
 /// Whether `ty` is headed by a type variable (`t` or an applied `t a`).
@@ -4701,6 +4768,89 @@ mod tests {
         let later = crate::parser::parse_program("show 1").unwrap();
         let typed = typecheck_program_typed_with_env(&later, &mut env).unwrap();
         assert_eq!(typed.ty, list_char());
+    }
+
+    #[test]
+    fn builtin_show_covers_lists_of_showable_elements() {
+        let sources = [
+            "show \"hi\"",
+            "show (Cons 1 (Cons 2 Nil))",
+            "show (Cons (Cons 1 Nil) Nil)",
+            "show (Cons \"a\" (Cons \"b\" Nil))",
+            "let f = fun x -> show (Cons x Nil);\nf 1",
+            "let g = fun xs -> show xs;\ng (Cons true Nil)",
+        ];
+        for source in sources {
+            let program = check_program(&format!("{STRING_LIST}{source}"));
+            assert_eq!(program.ty, list_char(), "{source}");
+        }
+        let function = program_result(&format!("{STRING_LIST}show (Cons (fun x -> x) Nil)"));
+        assert!(
+            matches!(&function, Err(TypeError::NoInstance(text)) if text.starts_with("Show ")),
+            "{function:?}"
+        );
+        let empty = program_result(&format!("{STRING_LIST}show Nil"));
+        assert!(
+            matches!(empty, Err(TypeError::AmbiguousConstraint(_))),
+            "{empty:?}"
+        );
+    }
+
+    #[test]
+    fn builtin_show_list_instance_is_reserved_for_the_string_owner() {
+        let duplicate = [
+            STRING_LIST,
+            "instance Show (List a) where { show = fun xs -> \"list\" };\n0",
+        ]
+        .concat();
+        let result = program_result(&duplicate);
+        assert!(
+            matches!(result, Err(TypeError::DuplicateInstance(_))),
+            "{result:?}"
+        );
+        let own = [
+            STRING_LIST,
+            "data Seq a = Empty | More a (Seq a);\ninstance Show (Seq a) where { show = fun xs -> \"seq\" };\nshow (More 1 Empty)",
+        ]
+        .concat();
+        assert_eq!(check_program(&own).ty, list_char());
+    }
+
+    #[test]
+    fn show_list_instance_follows_the_string_owner() {
+        let mut env = TypeEnv::new();
+        let first_src = format!("{STRING_LIST}let xs = Cons 1 Nil;\nshow xs");
+        let first = crate::parser::parse_program(&first_src).unwrap();
+        typecheck_program_typed_with_env(&first, &mut env).unwrap();
+        assert_eq!(env.show_list_owner(), Some("List"));
+        let moved = crate::parser::parse_program("data Seq a = Nil | Cons a (Seq a);\n0").unwrap();
+        typecheck_program_typed_with_env(&moved, &mut env).unwrap();
+        assert_eq!(env.show_list_owner(), Some("Seq"));
+        let stale = crate::parser::parse_program("show xs").unwrap();
+        let result = typecheck_program_typed_with_env(&stale, &mut env);
+        assert!(
+            matches!(&result, Err(TypeError::NoInstance(text)) if text.starts_with("Show ")),
+            "{result:?}"
+        );
+        let fresh = crate::parser::parse_program("show \"ab\"").unwrap();
+        let typed = typecheck_program_typed_with_env(&fresh, &mut env).unwrap();
+        assert_eq!(typed.ty, Type::SumType("Seq".to_string(), vec![Type::Char]));
+    }
+
+    #[test]
+    fn user_show_instance_blocks_seeding_for_a_later_owner() {
+        let mut env = TypeEnv::new();
+        let first_src = [
+            STRING_LIST,
+            "data Seq a = Empty | More a (Seq a);\ninstance Show (Seq a) where { show = fun xs -> \"seq\" };\n0",
+        ]
+        .concat();
+        let first = crate::parser::parse_program(&first_src).unwrap();
+        typecheck_program_typed_with_env(&first, &mut env).unwrap();
+        assert_eq!(env.show_list_owner(), Some("List"));
+        let moved = crate::parser::parse_program("data Seq a = Nil | Cons a (Seq a);\n0").unwrap();
+        typecheck_program_typed_with_env(&moved, &mut env).unwrap();
+        assert_eq!(env.show_list_owner(), None);
     }
 
     #[test]

@@ -697,6 +697,43 @@ mod tests {
         assert_eq!(outputs[4].as_deref(), Some("\"7\""));
     }
 
+    #[test]
+    fn lists_show_on_both_evaluators() {
+        let boxed = "data Box a = MkBox a;\ninstance Show a => Show (Box a) where { show = fun b -> (match b with | MkBox x -> show (Cons x Nil)) };\nshow (MkBox 5)";
+        let cases = [
+            ("show \"hi\"", "\"hi\""),
+            ("show (Cons 1 (Cons 2 Nil))", "[1, 2]"),
+            (
+                "show (Cons (Cons 1 Nil) (Cons (Cons 2 (Cons 3 Nil)) Nil))",
+                "[[1], [2, 3]]",
+            ),
+            ("show (Cons \"a\" (Cons \"b\" Nil))", "[\"a\", \"b\"]"),
+            ("let g = fun xs -> show xs;\ng (Cons 1 Nil)", "[1]"),
+            ("let f = fun x -> show (Cons x Nil);\nf 'c'", "\"c\""),
+            (boxed, "[5]"),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(string_result(&translated_show(src)), expected, "{src}");
+        }
+        let quoted = run_core(&prog(&format!("{STRING_LIST}show \"hi\"")));
+        assert_eq!(quoted, Ok("\"\\\"hi\\\"\"\n".to_string()));
+    }
+
+    #[test]
+    fn core_session_shows_lists_across_inputs() {
+        let outputs = session_outputs(&[
+            "data List a = Nil | Cons a (List a);",
+            "show (Cons 1 (Cons 2 Nil))",
+            "let f = fun x -> show (Cons x Nil);",
+            "f \"ab\"",
+            "show \"hi\"",
+        ]);
+        assert_eq!(outputs[1].as_deref(), Some("\"[1, 2]\""));
+        assert_eq!(outputs[2], None);
+        assert_eq!(outputs[3].as_deref(), Some("\"[\\\"ab\\\"]\""));
+        assert_eq!(outputs[4].as_deref(), Some("\"\\\"hi\\\"\""));
+    }
+
     /// Runs `inputs` one after another on one Core session, committing
     /// each, and returns their outputs (`None` for declaration-only inputs).
     fn session_outputs(inputs: &[&str]) -> Vec<Option<String>> {
