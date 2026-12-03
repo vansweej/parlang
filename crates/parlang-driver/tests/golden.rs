@@ -309,6 +309,11 @@ fn core_string() {
 }
 
 #[test]
+fn core_prelude_string() {
+    run_fixture_with_flags("prelude_string.par", &["--core"], "\"ab\"");
+}
+
+#[test]
 fn core_polymorphic_tuple() {
     run_fixture_with_flags("core_poly.par", &["--core"], "(1, true)");
 }

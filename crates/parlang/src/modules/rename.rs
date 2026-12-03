@@ -1,10 +1,13 @@
 //! Scope-aware renaming of one module's AST to linked names.
 //!
 //! Value references resolve to local binders first, then to the module's own
-//! values defined earlier, then to imports, then to built-ins. Constructor,
-//! type and class references resolve to the whole module's own entities,
-//! then to imports, then to built-ins. Type variables are never renamed.
+//! values defined earlier, then to imports, then to the implicitly imported
+//! prelude (`Scope::fallback`), then to built-ins. Constructor, type and
+//! class references resolve to the whole module's own entities, then to
+//! imports, then to the prelude, then to built-ins. Type variables are never
+//! renamed.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Decl, Expr, Pattern, TypeAnnotation, TypeExpr};
@@ -39,6 +42,7 @@ pub(super) fn rename_module(
         defined: BTreeSet::new(),
         locals: Vec::new(),
         outer: None,
+        used: None,
     }
     .run()
 }
@@ -64,8 +68,45 @@ pub(super) fn rename_line(
         defined: BTreeSet::new(),
         locals: Vec::new(),
         outer: Some(outer),
+        used: None,
     }
     .run()
+}
+
+/// The graph entities each declaration of module `module` refers to, in
+/// declaration order, followed by the ones its body refers to (empty unless
+/// it is the root). An unresolved or ambiguous name refers to nothing here;
+/// the real renaming reports it.
+///
+/// # Errors
+///
+/// None in practice; the `Result` mirrors [`rename_module`].
+pub(super) fn references(
+    graph: &ModuleGraph,
+    table: &LinkTable,
+    module: usize,
+) -> Res<Vec<BTreeSet<Origin>>> {
+    let used = RefCell::new(BTreeSet::new());
+    let mut renamer = Renamer {
+        graph,
+        table,
+        module,
+        defined: BTreeSet::new(),
+        locals: Vec::new(),
+        outer: None,
+        used: Some(&used),
+    };
+    let program = &graph.modules[module].program;
+    let mut out = Vec::new();
+    for decl in &program.decls {
+        renamer.decl(decl.clone())?;
+        out.push(used.take());
+    }
+    if let (Some(body), true) = (&program.body, module == table.root) {
+        renamer.expr(body.clone())?;
+    }
+    out.push(used.take());
+    Ok(out)
 }
 
 /// Renaming state for one module.
@@ -82,6 +123,9 @@ struct Renamer<'g> {
     locals: Vec<String>,
     /// Names linked by earlier REPL inputs; `None` outside a REPL session.
     outer: Option<&'g Outer<'g>>,
+    /// Collects every graph entity a reference resolves to (see
+    /// [`references`]); `None` when renaming for real.
+    used: Option<&'g RefCell<BTreeSet<Origin>>>,
 }
 
 /// Per-namespace linked name of each source name, indexed by `Ns`; an empty
@@ -129,8 +173,23 @@ impl Renamer<'_> {
         Ok((decls, body))
     }
 
-    /// What `name` refers to in namespace `ns`.
+    /// What `name` refers to in namespace `ns`. While collecting references
+    /// (`used` is set) the entity is recorded and a name that does not
+    /// resolve refers to nothing instead of failing.
     fn origin(&self, ns: Ns, name: &str) -> Res<Target> {
+        let Some(used) = self.used else {
+            return self.lookup(ns, name);
+        };
+        let target = self.lookup(ns, name).unwrap_or(Target::Plain);
+        if let Target::Graph(origin) = &target {
+            used.borrow_mut().insert(origin.clone());
+        }
+        Ok(target)
+    }
+
+    /// What `name` refers to in namespace `ns`: own entities, explicit
+    /// imports, earlier REPL inputs, the prelude fallback, then built-ins.
+    fn lookup(&self, ns: Ns, name: &str) -> Res<Target> {
         if let Some((alias, local)) = split_qualifier(name) {
             return match self.qualified_origin(ns, alias, local, name) {
                 Ok(origin) => Ok(Target::Graph(origin)),
@@ -158,12 +217,24 @@ impl Renamer<'_> {
                     Err(ModuleError::AmbiguousName { name, module })
                 }
                 Some(linked) => Ok(Target::Linked(linked.clone())),
-                None => Ok(Target::Plain),
+                None => Ok(self.fallback(ns, &name).unwrap_or(Target::Plain)),
             },
-            ([], None) if ns.is_builtin(&name) => Ok(Target::Plain),
-            ([], None) => Err(ModuleError::NotInScope { name, module }),
+            ([], None) => match self.fallback(ns, &name) {
+                Some(target) => Ok(target),
+                None if ns.is_builtin(&name) => Ok(Target::Plain),
+                None => Err(ModuleError::NotInScope { name, module }),
+            },
             _ => Err(ModuleError::AmbiguousName { name, module }),
         }
+    }
+
+    /// The entity the implicitly imported prelude gives `name` in namespace
+    /// `ns`; the last tier before the built-ins.
+    fn fallback(&self, ns: Ns, name: &str) -> Option<Target> {
+        let names = &self.graph.modules[self.module].scope.fallback;
+        origins_in(names, ns, name)
+            .first()
+            .map(|origin| Target::Graph((*origin).clone()))
     }
 
     /// The linked name an earlier REPL input gave `alias.local` (written

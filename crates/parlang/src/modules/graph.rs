@@ -11,6 +11,12 @@
 //! stem with every character outside `[A-Za-z0-9_]` replaced by `_`, prefixed
 //! with `m_` when empty or starting with a digit, and suffixed `_2`, `_3`, ...
 //! when already taken (in load order). The root without a key is `main`.
+//!
+//! Every module outside the standard library also imports the prelude
+//! ([`PRELUDE_KEY`]) implicitly, by key and never by path, when the source
+//! provides it and none of the module's own imports resolves to that key.
+//! The implicit import fills [`Scope::fallback`], not the unqualified scope,
+//! so the module's own and explicitly imported names always win.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -19,9 +25,9 @@ use crate::fixity::FixityTable;
 use crate::parser::{parse_outline, parse_program_with_fixities};
 
 use super::interface::{
-    export_interface, import_scope, own_interface, Interface, ResolvedImport, Scope,
+    export_interface, fallback_names, import_scope, own_interface, Interface, ResolvedImport, Scope,
 };
-use super::source::{ModuleSource, STD_PREFIX};
+use super::source::{ModuleSource, PRELUDE_KEY, STD_PREFIX};
 use super::ModuleError;
 
 /// Key reported for a root program that has no key of its own.
@@ -107,6 +113,7 @@ pub fn load_graph_with(
         stack: Vec::new(),
         used_names: BTreeSet::new(),
         fixities: root_fixities.clone(),
+        prelude: source.read(PRELUDE_KEY).is_ok(),
     };
     loader.load(root_key, root_source)?;
     Ok(ModuleGraph {
@@ -130,6 +137,9 @@ struct Loader<'s> {
     /// The root's base fixities until the root is parsed, then the table its
     /// parse ended with.
     fixities: FixityTable,
+    /// Whether the source provides the prelude, which every module outside
+    /// the standard library then imports implicitly.
+    prelude: bool,
 }
 
 impl Loader<'_> {
@@ -147,8 +157,13 @@ impl Loader<'_> {
             .iter()
             .map(|import| self.load_import(key, &label, import))
             .collect();
+        let loaded = targets.and_then(|targets| {
+            let implicit = self.implicit_prelude(key, &targets)?;
+            Ok((targets, implicit))
+        });
         self.stack.pop();
-        self.finish(key, &label, text, &outline, targets?)
+        let (targets, implicit) = loaded?;
+        self.finish(key, &label, text, &outline, targets, implicit)
     }
 
     /// Resolve and load the target of `import`; returns its index.
@@ -165,6 +180,12 @@ impl Loader<'_> {
                     path: import.path.clone(),
                     importer: label.to_string(),
                 })?;
+        self.load_key(target)
+    }
+
+    /// Load the module with the resolved key `target` unless it is loaded
+    /// already; returns its index.
+    fn load_key(&mut self, target: String) -> Result<usize, ModuleError> {
         if let Some(start) = self.stack.iter().position(|open| *open == target) {
             let mut cycle = self.stack[start..].to_vec();
             cycle.push(target);
@@ -183,9 +204,30 @@ impl Loader<'_> {
         self.load(Some(&target), &text)
     }
 
+    /// Load the prelude for the module with `key`, whose explicit imports
+    /// loaded `targets`; returns its index. `None` when the source has no
+    /// prelude, for a standard-library module, and when an explicit import
+    /// already resolves to the prelude.
+    fn implicit_prelude(
+        &mut self,
+        key: Option<&str>,
+        targets: &[usize],
+    ) -> Result<Option<usize>, ModuleError> {
+        let is_std = key.is_some_and(|key| key.starts_with(STD_PREFIX));
+        let explicit = targets
+            .iter()
+            .any(|&target| self.modules[target].key == PRELUDE_KEY);
+        if !self.prelude || is_std || explicit {
+            return Ok(None);
+        }
+        self.load_key(PRELUDE_KEY.to_string()).map(Some)
+    }
+
     /// Parse the module with its imported fixities, compute its scope and
     /// interfaces, and append it. Imported fixities of names the module
     /// defines itself (found in its `outline`) are left out of the parse.
+    /// `implicit` is the index of the implicitly imported prelude, whose
+    /// names become the scope's fallback tier.
     fn finish(
         &mut self,
         key: Option<&str>,
@@ -193,6 +235,7 @@ impl Loader<'_> {
         text: &str,
         outline: &Program,
         targets: Vec<usize>,
+        implicit: Option<usize>,
     ) -> Result<usize, ModuleError> {
         let imports = imports_of(outline);
         let resolved: Vec<ResolvedImport<'_>> = imports
@@ -207,7 +250,10 @@ impl Loader<'_> {
                 }
             })
             .collect();
-        let scope = import_scope(label, &resolved)?;
+        let mut scope = import_scope(label, &resolved)?;
+        if let Some(prelude) = implicit {
+            scope.fallback = fallback_names(&self.modules[prelude].interface);
+        }
         // The outline parse is kept on purpose: it is the only way to know the
         // module's own names before the imported fixities are installed.
         let shadowed = own_interface(0, outline).values;
@@ -218,6 +264,11 @@ impl Loader<'_> {
         };
         for (op, fixity) in &scope.unqualified.fixities {
             if !shadowed.contains_key(op) {
+                base.insert(op.clone(), *fixity);
+            }
+        }
+        for (op, fixity) in &scope.fallback.fixities {
+            if !shadowed.contains_key(op) && !scope.unqualified.values.contains_key(op) {
                 base.insert(op.clone(), *fixity);
             }
         }
@@ -307,7 +358,7 @@ fn mangle_base(key: Option<&str>) -> String {
 mod tests {
     use super::*;
     use crate::ast::Expr;
-    use crate::modules::MemorySource;
+    use crate::modules::{MemorySource, Names, PRELUDE_KEY, PRELUDE_SOURCE};
 
     const OPS: &str = "infixr 5 ++;\nlet (++) = fun a -> fun b -> a;\n";
     const OTHER_OPS: &str = "infixl 6 ++;\nlet (++) = fun a -> fun b -> b;\n";
@@ -465,6 +516,42 @@ mod tests {
                 module: ROOT_KEY.to_string(),
             })
         );
+    }
+
+    #[test]
+    fn the_prelude_is_imported_implicitly_by_key() {
+        let source = MemorySource::new()
+            .with_file(PRELUDE_KEY, PRELUDE_SOURCE)
+            .with_file("prelude.par", "let local = 1;");
+        let graph = load_graph(&source, None, "1").unwrap();
+        assert_eq!(keys(&graph), [PRELUDE_KEY, ROOT_KEY]);
+        let root = graph.root().unwrap();
+        assert!(root.imports.is_empty());
+        assert!(root.scope.fallback.types.contains_key("List"));
+        assert!(root.scope.unqualified.types.is_empty());
+        assert_eq!(graph.modules[0].scope, Scope::default());
+    }
+
+    #[test]
+    fn an_explicit_prelude_import_replaces_the_implicit_one() {
+        let source = MemorySource::new().with_file(PRELUDE_KEY, PRELUDE_SOURCE);
+        let root = "import \"std:prelude.par\" (List(..));\n1";
+        let graph = load_graph(&source, None, root).unwrap();
+        assert_eq!(keys(&graph), [PRELUDE_KEY, ROOT_KEY]);
+        let scope = &graph.root().unwrap().scope;
+        assert_eq!(scope.fallback, Names::default());
+        assert!(scope.unqualified.types.contains_key("List"));
+        assert!(!scope.unqualified.types.contains_key("Option"));
+    }
+
+    #[test]
+    fn imported_modules_get_the_prelude_too() {
+        let source = MemorySource::new()
+            .with_file(PRELUDE_KEY, PRELUDE_SOURCE)
+            .with_file("a.par", "let a = 1;");
+        let graph = load_graph(&source, None, "import \"a.par\";\n1").unwrap();
+        assert_eq!(keys(&graph), [PRELUDE_KEY, "a.par", ROOT_KEY]);
+        assert!(graph.modules[1].scope.fallback.types.contains_key("Option"));
     }
 
     #[test]

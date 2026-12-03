@@ -41,7 +41,10 @@ pub use interface::{
     ResolvedImport, Scope, TypeEntry,
 };
 
-pub use source::{search_path_from, FsSource, MemorySource, ModuleSource, STD_MODULES};
+pub use source::{
+    search_path_from, FsSource, MemorySource, ModuleSource, PRELUDE_KEY, PRELUDE_SOURCE,
+    STD_MODULES,
+};
 
 /// Error produced while loading modules or computing their interfaces.
 #[derive(Debug, Clone, PartialEq, Eq)]

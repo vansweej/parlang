@@ -329,8 +329,12 @@ pub fn kernel_check(program: &Program, name: &str) -> Result<String, String> {
 /// Load and link the imports of the program in `contents`. Module paths
 /// resolve against the root's directory (`root_key`'s directory, or
 /// `base_dir` without a key), then `PARLANG_PATH`, then the standard
-/// library. Returns `None` when the program has no `import` declaration (or
-/// does not parse), so the caller parses it exactly as before.
+/// library. Every module outside the standard library also imports the
+/// prelude implicitly, and the linked program keeps only the prelude
+/// declarations it reaches: a program that uses no prelude name links to
+/// exactly its parsed program. Returns `None` when the program has no
+/// `import` declaration and does not parse, so the caller reports the parse
+/// error exactly as before.
 ///
 /// # Errors
 ///
@@ -340,7 +344,7 @@ pub fn link_imports(
     root_key: Option<&str>,
     contents: &str,
 ) -> Result<Option<Linked>, String> {
-    if !has_imports(contents) {
+    if !has_imports(contents) && crate::parse_program(contents).is_err() {
         return Ok(None);
     }
     link_graph(base_dir, root_key, contents).map(Some)
@@ -355,7 +359,7 @@ pub fn link_imports(
 /// `module error: <e>` when the path cannot be canonicalised or loading or
 /// linking fails.
 pub fn link_file_imports(path: &Path, contents: &str) -> Result<Option<Linked>, String> {
-    if !has_imports(contents) {
+    if !has_imports(contents) && crate::parse_program(contents).is_err() {
         return Ok(None);
     }
     let canonical = std::fs::canonicalize(path)
@@ -409,10 +413,34 @@ mod tests {
             .unwrap()
             .expect("main imports lib");
         assert_eq!(run_core(&linked.program), Ok("42\n".to_string()));
-        assert_eq!(link_file_imports(&main, "21 + 21"), Ok(None));
+        let plain = link_file_imports(&main, "21 + 21")
+            .unwrap()
+            .expect("links with the prelude");
+        assert_eq!(plain.program, prog("21 + 21"));
+        assert!(plain.renamed.is_empty());
+        assert_eq!(link_file_imports(&main, "21 +"), Ok(None));
         let missing = link_imports(&dir, None, "import \"nope.par\";\n1").unwrap_err();
         let expected = "module error: module \"nope.par\" imported by <input> was not found";
         assert!(missing.starts_with(expected), "{missing}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn link_imports_supplies_the_prelude() {
+        let name = format!("parlang-pipeline-{}-prelude", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "match \"hi\" with | Cons c t -> 1 | Nil -> 0";
+        let linked = link_imports(&dir, None, text)
+            .unwrap()
+            .expect("links with the prelude");
+        assert_eq!(run_core(&linked.program), Ok("1\n".to_string()));
+        let selective = "import \"prelude.par\" (List(..));\nSome 1";
+        let err = link_imports(&dir, None, selective).unwrap_err();
+        assert_eq!(
+            err,
+            "module error: <input> uses Some, which is not in scope"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

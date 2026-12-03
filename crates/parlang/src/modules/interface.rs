@@ -89,6 +89,9 @@ pub struct Scope {
     pub unqualified: Names,
     /// Names usable as `M.name`, per alias.
     pub qualified: BTreeMap<String, Names>,
+    /// Names usable without a qualifier only when neither the module itself
+    /// nor any explicit import provides them: the implicitly imported prelude.
+    pub fallback: Names,
 }
 
 /// One import paired with its resolved target.
@@ -194,6 +197,25 @@ pub fn import_scope(importer: &str, imports: &[ResolvedImport<'_>]) -> Result<Sc
         }
     }
     Ok(scope)
+}
+
+/// The names an implicit import of `interface` brings in: everything it
+/// exports, unqualified. They form [`Scope::fallback`], which only fills
+/// names nothing else provides, so they never conflict with anything.
+pub fn fallback_names(interface: &Interface) -> Names {
+    let mut names = Names {
+        fixities: interface.fixities.clone(),
+        ..Names::default()
+    };
+    for (name, origin) in &interface.values {
+        names
+            .values
+            .entry(name.clone())
+            .or_default()
+            .insert(origin.clone());
+    }
+    add_entities(&mut names, interface);
+    names
 }
 
 /// The export interface of the module with key `key`: `own` when there is no

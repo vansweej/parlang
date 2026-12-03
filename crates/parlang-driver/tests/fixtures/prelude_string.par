@@ -1,0 +1,2 @@
+-- A string literal with no List declaration: the implicit prelude supplies it.
+"ab"
