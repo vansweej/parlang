@@ -9,8 +9,9 @@
 //! dictionary record becomes `(rec $dict_X -> fun $unit -> record) ()`
 //! with every self-reference inside `record` rewritten to `$dict_X ()`.
 //! The builtin `Eq` dictionaries (`$dict_Eq_Int`, `$dict_Eq_Bool`,
-//! `$dict_Eq_Char`, `$dict_Eq_Float`) are defined before all other
-//! declarations when the program references them.
+//! `$dict_Eq_Char`, `$dict_Eq_Float`) and `Ord` dictionaries
+//! (`$dict_Ord_Int`, `$dict_Ord_Char`, `$dict_Ord_Float`) are defined
+//! before all other declarations when the program references them.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -18,13 +19,20 @@ use std::fmt;
 use crate::ast::{BinOp, Decl, Expr, Pattern, Program};
 use crate::typed_ast::{TypedDecl, TypedExpr, TypedExprKind, TypedMatchArm, TypedProgram};
 
-/// Names of the builtin `Eq` dictionaries; no program declaration defines them.
-const BUILTIN_EQ_DICTIONARIES: [&str; 4] = [
+/// Names of the builtin `Eq` and `Ord` dictionaries; no program
+/// declaration defines them.
+const BUILTIN_DICTIONARIES: [&str; 7] = [
     "$dict_Eq_Int",
     "$dict_Eq_Bool",
     "$dict_Eq_Char",
     "$dict_Eq_Float",
+    "$dict_Ord_Int",
+    "$dict_Ord_Char",
+    "$dict_Ord_Float",
 ];
+
+/// Name prefix of the builtin `Ord` dictionaries.
+const BUILTIN_ORD_PREFIX: &str = "$dict_Ord_";
 
 /// Name prefix of instance dictionary `let`s.
 const DICTIONARY_PREFIX: &str = "$dict_";
@@ -70,36 +78,74 @@ pub fn erase_program(program: &TypedProgram) -> Result<Program, EraseError> {
         .as_ref()
         .map(|body| eraser.expr(body))
         .transpose()?;
-    let mut all: Vec<Decl> = BUILTIN_EQ_DICTIONARIES
+    let mut all: Vec<Decl> = BUILTIN_DICTIONARIES
         .into_iter()
         .filter(|name| eraser.used.contains(*name))
-        .map(builtin_eq_dictionary)
+        .map(builtin_dictionary)
         .collect();
     all.extend(decls);
     Ok(Program { decls: all, body })
 }
 
-/// The builtin `Eq` dictionary `name`: a record whose `eq` is primitive `==`.
-fn builtin_eq_dictionary(name: &str) -> Decl {
-    let eq = Expr::Fun(
-        "a".to_string(),
-        None,
-        Box::new(Expr::Fun(
-            "b".to_string(),
-            None,
-            Box::new(Expr::BinOp(
-                BinOp::Eq,
-                Box::new(Expr::Var("a".to_string())),
-                Box::new(Expr::Var("b".to_string())),
-            )),
-        )),
-    );
+/// The builtin dictionary `name`: an `Eq` record whose `eq` is primitive
+/// `==`, or an `Ord` record holding that `Eq` record as `$super_Eq` and a
+/// `compare` built from primitive `<` and `==`.
+fn builtin_dictionary(name: &str) -> Decl {
+    let value = if name.starts_with(BUILTIN_ORD_PREFIX) {
+        Expr::Record(vec![
+            ("$super_Eq".to_string(), eq_record()),
+            ("compare".to_string(), compare_function()),
+        ])
+    } else {
+        eq_record()
+    };
     Decl::Let {
         name: name.to_string(),
         ty_ann: None,
-        value: Expr::Record(vec![("eq".to_string(), eq)]),
+        value,
         doc: None,
     }
+}
+
+/// The record `{ eq = fun a -> fun b -> a == b }`.
+fn eq_record() -> Expr {
+    Expr::Record(vec![(
+        "eq".to_string(),
+        binary_function(operands(BinOp::Eq)),
+    )])
+}
+
+/// `fun a -> fun b -> if a < b then LT else if a == b then EQ else GT`.
+fn compare_function() -> Expr {
+    let ordering = |ctor: &str| Expr::Constructor(ctor.to_string(), Vec::new());
+    let tail = Expr::If(
+        Box::new(operands(BinOp::Eq)),
+        Box::new(ordering("EQ")),
+        Box::new(ordering("GT")),
+    );
+    binary_function(Expr::If(
+        Box::new(operands(BinOp::Lt)),
+        Box::new(ordering("LT")),
+        Box::new(tail),
+    ))
+}
+
+/// `fun a -> fun b -> body`.
+fn binary_function(body: Expr) -> Expr {
+    Expr::Fun(
+        "a".to_string(),
+        None,
+        Box::new(Expr::Fun("b".to_string(), None, Box::new(body))),
+    )
+}
+
+/// The primitive comparison `a op b`.
+fn operands(op: BinOp) -> Expr {
+    Expr::BinOp(
+        op,
+        Box::new(Expr::Var("a".to_string())),
+        Box::new(Expr::Var("b".to_string())),
+    )
 }
 
 /// Erasure state.
@@ -174,7 +220,7 @@ impl Eraser {
     }
 
     fn var(&mut self, name: &str) -> Expr {
-        if BUILTIN_EQ_DICTIONARIES.contains(&name) {
+        if BUILTIN_DICTIONARIES.contains(&name) {
             self.used.insert(name.to_string());
         }
         let var = Expr::Var(name.to_string());

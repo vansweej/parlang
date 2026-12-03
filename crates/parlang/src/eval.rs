@@ -1008,6 +1008,16 @@ fn eval_type_def(
     eval_inner(body, &new_env, depth + 1)
 }
 
+/// The built-in `Ordering` constructors `LT`, `EQ` and `GT`, which no
+/// program declares (the type checker rejects redefinitions); `None` for
+/// any other name.
+fn builtin_constructor(name: &str) -> Option<ConstructorInfo> {
+    matches!(name, "LT" | "EQ" | "GT").then(|| ConstructorInfo {
+        type_name: "Ordering".to_string(),
+        arity: 0,
+    })
+}
+
 /// Evaluate a sum-type constructor application (extracted from `eval` to
 /// keep its line count down).
 fn eval_constructor(
@@ -1016,9 +1026,11 @@ fn eval_constructor(
     env: &Environment,
     depth: usize,
 ) -> Result<Value, EvalError> {
-    // Look up constructor info
+    // Look up constructor info, then the built-in `Ordering` constructors
     let ctor_info = env
         .lookup_constructor(ctor_name)
+        .cloned()
+        .or_else(|| builtin_constructor(ctor_name))
         .ok_or_else(|| EvalError::UnknownConstructor(ctor_name.to_string()))?;
 
     // Check arity

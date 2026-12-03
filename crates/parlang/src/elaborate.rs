@@ -220,6 +220,22 @@ impl Elab {
         }
     }
 
+    /// Whether the annotation `ann` names the built-in `Ordering` type, so
+    /// a data field of that type registers it before Core sees the field.
+    fn mentions_ordering(ann: &TypeAnnotation) -> bool {
+        match ann {
+            TypeAnnotation::Concrete(name) => name == dictionary::ORDERING,
+            TypeAnnotation::Var(_) => false,
+            TypeAnnotation::Fun(arg, ret) => {
+                Self::mentions_ordering(arg) || Self::mentions_ordering(ret)
+            }
+            TypeAnnotation::App(name, args) => {
+                name == dictionary::ORDERING || args.iter().any(Self::mentions_ordering)
+            }
+            TypeAnnotation::VarApp(_, args) => args.iter().any(Self::mentions_ordering),
+        }
+    }
+
     /// Generates a fresh `$`-prefixed binder name using `prefix`.
     ///
     /// The `$` prefix cannot clash with surface identifiers, and builders
@@ -425,9 +441,11 @@ impl Elab {
         name: &str,
         args: &[TypedExpr],
     ) -> Result<Term, ElabError> {
-        let Type::SumType(_, sum_args) = ty else {
+        let Type::SumType(type_name, sum_args) = ty else {
             return Err(unsupported("constructor", "constructor without data type"));
         };
+        // Registers a built-in data type such as `Ordering` on first use.
+        self.ensure_dict_type(type_name)?;
         let mut type_args = Vec::with_capacity(sum_args.len());
         for arg in sum_args {
             type_args.push(self.conv_type(arg)?);
@@ -448,6 +466,13 @@ impl Elab {
         param_kinds: &[parlang_core::Kind],
         ctors: &[(String, Vec<TypeAnnotation>)],
     ) -> Result<(), ElabError> {
+        if ctors
+            .iter()
+            .flat_map(|(_, anns)| anns)
+            .any(Self::mentions_ordering)
+        {
+            self.ensure_dict_type(dictionary::ORDERING)?;
+        }
         let dt = DataType {
             name: name.to_string(),
             params: params.to_vec(),

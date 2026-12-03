@@ -37,7 +37,12 @@ impl Ns {
 }
 
 /// Built-in names per namespace; always in scope and never renamed.
-const BUILTINS: [&[&str]; 4] = [&["eq"], &[], &["Int", "Bool", "Char", "Float"], &["Eq"]];
+const BUILTINS: [&[&str]; 4] = [
+    &["eq", "compare"],
+    &["LT", "EQ", "GT"],
+    &["Int", "Bool", "Char", "Float", "Ordering"],
+    &["Eq", "Ord"],
+];
 
 /// Source names per namespace, indexed by `Ns`.
 type Entities = [BTreeSet<String>; 4];
@@ -748,6 +753,17 @@ mod tests {
         assert_eq!(
             run_files(&files, "import \"mid.par\";\nf 41"),
             Ok("42".to_string())
+        );
+    }
+
+    #[test]
+    fn builtin_ord_names_link_and_an_imported_compare_shadows() {
+        let root = "match compare 1 2 with | LT -> 1 | EQ -> 2 | GT -> 3";
+        assert_eq!(run("let one = 1;", root), Ok("1".to_string()));
+        let lib = "let compare = fun a -> fun b -> a - b;";
+        assert_eq!(
+            run(lib, "import \"lib.par\";\ncompare 5 2"),
+            Ok("3".to_string())
         );
     }
 }

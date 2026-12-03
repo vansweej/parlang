@@ -140,6 +140,10 @@ impl Elab {
             TypedPatternKind::Wildcard => Ok(Pat::Any(None)),
             TypedPatternKind::Literal(l) => Ok(Pat::Lit(l.clone())),
             TypedPatternKind::Constructor(c, ps) => {
+                // The built-in `Ordering` is registered on first use.
+                if matches!(c.as_str(), "LT" | "EQ" | "GT") {
+                    self.ensure_dict_type(super::dictionary::ORDERING)?;
+                }
                 let mut lowered = Vec::with_capacity(ps.len());
                 for sub in ps {
                     lowered.push(self.lower_pat(sub, None, seq)?);

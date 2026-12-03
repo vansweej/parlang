@@ -232,10 +232,32 @@ fn test_nested_functions() {
 #[test]
 fn test_type_env_default() {
     use parlang::TypeEnv;
-    let env1 = TypeEnv::new();
-    let env2 = TypeEnv::default();
-    // Both should have the same initial counter value
-    assert_eq!(format!("{env1:?}"), format!("{:?}", env2));
+    let mut env1 = TypeEnv::new();
+    let mut env2 = TypeEnv::default();
+    // Both should have the same initial counter value and the same built-in
+    // tables; those are `HashMap`s whose `Debug` order differs between
+    // instances, so compare them by lookup.
+    assert_eq!(env1.fresh_var(), env2.fresh_var());
+    for class in ["Eq", "Ord"] {
+        assert_eq!(env1.class_info(class), env2.class_info(class), "{class}");
+    }
+    for method in ["eq", "compare"] {
+        assert_eq!(
+            env1.method_info(method),
+            env2.method_info(method),
+            "{method}"
+        );
+    }
+    for ctor in ["LT", "EQ", "GT"] {
+        let owner1 = env1
+            .lookup_constructor(ctor)
+            .map(|info| info.sum_type_name.clone());
+        let owner2 = env2
+            .lookup_constructor(ctor)
+            .map(|info| info.sum_type_name.clone());
+        assert_eq!(owner1, owner2, "{ctor}");
+        assert_eq!(owner1.as_deref(), Some("Ordering"), "{ctor}");
+    }
 }
 
 #[test]

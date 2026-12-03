@@ -96,9 +96,9 @@ impl TypeEnv {
         TypeEnv {
             bindings: HashMap::new(),
             next_var: 0,
-            type_aliases: HashMap::new(),
-            constructors: HashMap::new(),
-            data_kinds: HashMap::new(),
+            type_aliases: HashMap::from([(ORDERING.to_string(), ordering_type())]),
+            constructors: builtin_constructors(),
+            data_kinds: HashMap::from([(ORDERING.to_string(), Vec::new())]),
             instances: builtin_instances(),
             classes,
             methods,
@@ -458,18 +458,77 @@ impl Default for TypeEnv {
 /// Substitution map from type variables to types
 pub(crate) type Substitution = HashMap<TypeVar, Type>;
 
-/// Built-in class instances: `Eq` for `Int`, `Bool`, `Char` and `Float`,
-/// exactly the types the surface evaluator compares with `==` at run time.
-/// Each one has a nullary head and an empty context.
-fn builtin_instances() -> HashMap<String, Vec<InstanceInfo>> {
-    let eq = [Type::Int, Type::Bool, Type::Char, Type::Float]
+/// Name of the built-in `Ordering` type, the result type of `compare`.
+const ORDERING: &str = "Ordering";
+
+/// Constructors of the built-in `Ordering` type, in declaration order.
+const ORDERING_CONSTRUCTORS: [&str; 3] = ["LT", "EQ", "GT"];
+
+/// The built-in type `Ordering`.
+fn ordering_type() -> Type {
+    Type::SumType(ORDERING.to_string(), Vec::new())
+}
+
+/// The constructors `LT`, `EQ` and `GT` of the built-in `Ordering` type,
+/// seeded into every new `TypeEnv` like those of a `data` declaration.
+fn builtin_constructors() -> HashMap<String, ConstructorInfo> {
+    ORDERING_CONSTRUCTORS
+        .into_iter()
+        .map(|name| {
+            let info = ConstructorInfo {
+                type_params: Vec::new(),
+                payload_types: Vec::new(),
+                sum_type_name: ORDERING.to_string(),
+            };
+            (name.to_string(), info)
+        })
+        .collect()
+}
+
+/// Reject a user declaration of the type `name` with `constructors` that
+/// redefines the built-in `Ordering` type or one of its constructors.
+fn check_not_builtin_type(
+    name: &str,
+    constructors: &[(String, Vec<crate::ast::TypeAnnotation>)],
+) -> Result<(), TypeError> {
+    if name == ORDERING {
+        return Err(TypeError::DuplicateTypeName(name.to_string()));
+    }
+    if let Some((ctor, _)) = constructors
+        .iter()
+        .find(|(ctor, _)| ORDERING_CONSTRUCTORS.contains(&ctor.as_str()))
+    {
+        return Err(TypeError::DuplicateConstructor(ctor.clone()));
+    }
+    Ok(())
+}
+
+/// One instance per head in `heads`, each with an empty context.
+fn nullary_instances(heads: Vec<Type>) -> Vec<InstanceInfo> {
+    heads
         .into_iter()
         .map(|head| InstanceInfo {
             head,
             context: Vec::new(),
         })
-        .collect();
-    HashMap::from([("Eq".to_string(), eq)])
+        .collect()
+}
+
+/// Built-in class instances, each with a nullary head and an empty
+/// context: `Eq` for `Int`, `Bool`, `Char` and `Float`, exactly the types
+/// the surface evaluator compares with `==` at run time, and `Ord` for
+/// `Int`, `Char` and `Float`, exactly the types it orders with `<`.
+fn builtin_instances() -> HashMap<String, Vec<InstanceInfo>> {
+    HashMap::from([
+        (
+            "Eq".to_string(),
+            nullary_instances(vec![Type::Int, Type::Bool, Type::Char, Type::Float]),
+        ),
+        (
+            "Ord".to_string(),
+            nullary_instances(vec![Type::Int, Type::Char, Type::Float]),
+        ),
+    ])
 }
 
 /// The scheme of a method of `class` whose signature resolved to `ty`:
@@ -491,30 +550,50 @@ fn class_method_scheme(class: &str, param: &TypeVar, ty: Type) -> TypeScheme {
     scheme
 }
 
-/// The built-in class `Eq a` with its single method
-/// `eq : forall a. Eq a => a -> a -> Bool`, as the class and method tables
-/// seeded into every new `TypeEnv`.
-fn builtin_classes() -> (HashMap<String, ClassInfo>, HashMap<String, MethodInfo>) {
+/// One built-in class `class` over the parameter `a` of kind `*`, with the
+/// direct `superclasses` and the single method `method : a -> a -> result`.
+fn builtin_class(
+    class: &str,
+    superclasses: &[&str],
+    method: &str,
+    result: Type,
+) -> (ClassInfo, MethodInfo) {
     let param = TypeVar(0);
     let var = Type::Var(param.clone());
-    let eq_ty = Type::Fun(
+    let ty = Type::Fun(
         Box::new(var.clone()),
-        Box::new(Type::Fun(Box::new(var), Box::new(Type::Bool))),
+        Box::new(Type::Fun(Box::new(var), Box::new(result))),
     );
-    let scheme = class_method_scheme("Eq", &param, eq_ty);
-    let class = ClassInfo {
+    let scheme = class_method_scheme(class, &param, ty);
+    let info = ClassInfo {
         param: "a".to_string(),
         param_kind: parlang_core::Kind::Star,
-        methods: vec![("eq".to_string(), scheme.clone())],
-        superclasses: vec![],
+        methods: vec![(method.to_string(), scheme.clone())],
+        superclasses: superclasses
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
     };
-    let method = MethodInfo {
-        class: "Eq".to_string(),
+    let method_info = MethodInfo {
+        class: class.to_string(),
         scheme,
     };
+    (info, method_info)
+}
+
+/// The built-in classes `Eq a` with `eq : forall a. Eq a => a -> a -> Bool`
+/// and `Eq a => Ord a` with
+/// `compare : forall a. Ord a => a -> a -> Ordering`, as the class and
+/// method tables seeded into every new `TypeEnv`.
+fn builtin_classes() -> (HashMap<String, ClassInfo>, HashMap<String, MethodInfo>) {
+    let (eq_class, eq_method) = builtin_class("Eq", &[], "eq", Type::Bool);
+    let (ord_class, compare_method) = builtin_class("Ord", &["Eq"], "compare", ordering_type());
     (
-        HashMap::from([("Eq".to_string(), class)]),
-        HashMap::from([("eq".to_string(), method)]),
+        HashMap::from([("Eq".to_string(), eq_class), ("Ord".to_string(), ord_class)]),
+        HashMap::from([
+            ("eq".to_string(), eq_method),
+            ("compare".to_string(), compare_method),
+        ]),
     )
 }
 
@@ -1397,62 +1476,6 @@ fn infer_arith_binop(
     }
 }
 
-/// Type inference for `< <= > >=`, given the already-inferred operand types
-/// and substitutions (extracted from `infer_binop` to keep its line count down).
-fn infer_ordering_binop(
-    left_ty: Type,
-    right_ty: &Type,
-    s1: &Substitution,
-    s2: &Substitution,
-) -> Result<(Type, Substitution), TypeError> {
-    // Ordering comparisons work for Int, Char, and Float
-    // Check if left type is Int, Char, or Float
-    match &left_ty {
-        Type::Int => {
-            let s3 = unify(right_ty, &Type::Int)?;
-            let subst = compose_subst(&s3, &compose_subst(s2, s1));
-            Ok((Type::Bool, subst))
-        }
-        Type::Char => {
-            let s3 = unify(right_ty, &Type::Char)?;
-            let subst = compose_subst(&s3, &compose_subst(s2, s1));
-            Ok((Type::Bool, subst))
-        }
-        Type::Float => {
-            let s3 = unify(right_ty, &Type::Float)?;
-            let subst = compose_subst(&s3, &compose_subst(s2, s1));
-            Ok((Type::Bool, subst))
-        }
-        Type::Var(_) => {
-            // Try to unify with right type first
-            let s3 = unify(&left_ty, right_ty)?;
-            let unified_ty = apply_subst(&s3, &left_ty);
-
-            // Now check if unified type is Int, Char, or Float
-            match &unified_ty {
-                Type::Int | Type::Char | Type::Float => {
-                    let subst = compose_subst(&s3, &compose_subst(s2, s1));
-                    Ok((Type::Bool, subst))
-                }
-                Type::Var(_) => {
-                    // Still a type variable, default to Int for ordering operations
-                    let s4 = unify(&unified_ty, &Type::Int)?;
-                    let subst = compose_subst(&s4, &compose_subst(&s3, &compose_subst(s2, s1)));
-                    Ok((Type::Bool, subst))
-                }
-                _ => Err(TypeError::UnificationError(
-                    Box::new(unified_ty),
-                    Box::new(Type::Int),
-                )),
-            }
-        }
-        _ => Err(TypeError::UnificationError(
-            Box::new(left_ty),
-            Box::new(Type::Int),
-        )),
-    }
-}
-
 fn infer_binop(
     op: BinOp,
     left: &Expr,
@@ -1473,15 +1496,18 @@ fn infer_binop(
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
             infer_arith_binop(left_ty, &right_typed.ty, &s1, &s2)?
         }
-        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            infer_ordering_binop(left_ty, &right_typed.ty, &s1, &s2)?
-        }
-        BinOp::Eq | BinOp::Neq => {
-            // Equality needs an Eq instance for the shared operand type
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Neq => {
+            // `==` and `!=` need an `Eq` instance and `< <= > >=` an `Ord`
+            // instance for the shared operand type (no defaulting)
+            let class = if matches!(op, BinOp::Eq | BinOp::Neq) {
+                "Eq"
+            } else {
+                "Ord"
+            };
             let s3 = unify(&left_ty, &right_typed.ty)?;
             let subst = compose_subst(&s3, &compose_subst(&s2, &s1));
             env.want(Constraint {
-                class: "Eq".to_string(),
+                class: class.to_string(),
                 args: vec![apply_subst(&subst, &left_ty)],
             });
             (Type::Bool, subst)
@@ -2196,6 +2222,7 @@ fn infer_type_def(
     body: &Expr,
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
+    check_not_builtin_type(name, constructors)?;
     let sig = crate::kind_check::DataSig {
         name,
         params: type_params,
@@ -2244,6 +2271,7 @@ fn infer_type_alias(
     body: &Expr,
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
+    check_not_builtin_type(name, &[])?;
     let ty = resolve_type_expr(ty_expr, env)?;
     let mut new_env = env.clone();
     new_env.define_type_alias(name.to_string(), ty);
@@ -3159,6 +3187,7 @@ pub fn typecheck_program_typed_with_env(
             Decl::Data {
                 name, constructors, ..
             } => {
+                check_not_builtin_type(name, constructors)?;
                 if !type_names.insert(name.clone()) {
                     return Err(TypeError::DuplicateTypeName(name.clone()));
                 }
@@ -3170,6 +3199,7 @@ pub fn typecheck_program_typed_with_env(
                 }
             }
             Decl::TypeAlias { name, ty_expr, .. } => {
+                check_not_builtin_type(name, &[])?;
                 if !type_names.insert(name.clone()) {
                     return Err(TypeError::DuplicateTypeName(name.clone()));
                 }
@@ -3402,7 +3432,7 @@ mod tests {
         assert_eq!(methods[1].0, "size");
     }
 
-    const ORD_CLASS: &str = "class Eq a => Ord a where { lte : a -> a -> Bool };\n";
+    const ORD_CLASS: &str = "class Eq a => Leq a where { lte : a -> a -> Bool };\n";
 
     fn check_error(source: &str) -> Option<TypeError> {
         let program = crate::parser::parse_program(source).unwrap();
@@ -3420,14 +3450,14 @@ mod tests {
 
     #[test]
     fn superclass_context_errors() {
-        let unknown = check_error("class Nope a => Ord a where { lte : a -> a -> Bool };\n0");
+        let unknown = check_error("class Nope a => Leq a where { lte : a -> a -> Bool };\n0");
         assert_eq!(unknown, Some(TypeError::UnknownClass("Nope".to_string())));
-        let selfref = check_error("class Ord a => Ord a where { lte : a -> a -> Bool };\n0");
-        assert_eq!(selfref, Some(TypeError::UnknownClass("Ord".to_string())));
-        let other_var = check_error("class Eq b => Ord a where { lte : a -> a -> Bool };\n0");
+        let selfref = check_error("class Leq a => Leq a where { lte : a -> a -> Bool };\n0");
+        assert_eq!(selfref, Some(TypeError::UnknownClass("Leq".to_string())));
+        let other_var = check_error("class Eq b => Leq a where { lte : a -> a -> Bool };\n0");
         let expected = TypeError::InvalidSuperclassContext("Eq b".to_string());
         assert_eq!(other_var, Some(expected));
-        let twice = check_error("class (Eq a, Eq a) => Ord a where { lte : a -> a -> Bool };\n0");
+        let twice = check_error("class (Eq a, Eq a) => Leq a where { lte : a -> a -> Bool };\n0");
         let expected = TypeError::InvalidSuperclassContext("Eq a".to_string());
         assert_eq!(twice, Some(expected));
         let kind = check_error("class Eq f => Wrap f where { unwrap : f Int -> Int };\n0");
@@ -3440,7 +3470,7 @@ mod tests {
     fn instance_requires_superclass_instance() {
         let source = format!(
             "{ORD_CLASS}data Box a = Box a;\n\
-             instance Ord (Box a) where {{ lte = fun x -> fun y -> true }};\n0"
+             instance Leq (Box a) where {{ lte = fun x -> fun y -> true }};\n0"
         );
         let err = check_error(&source);
         assert!(
@@ -3453,7 +3483,7 @@ mod tests {
     fn superclass_instance_must_come_first_in_source_order() {
         let source = format!(
             "{ORD_CLASS}data Box a = Box a;\n\
-             instance Ord a => Ord (Box a) where {{ lte = fun x -> fun y -> true }};\n\
+             instance Leq a => Leq (Box a) where {{ lte = fun x -> fun y -> true }};\n\
              instance Eq a => Eq (Box a) where {{ eq = fun x -> fun y -> true }};\n0"
         );
         let err = check_error(&source);
@@ -3467,10 +3497,10 @@ mod tests {
     fn superclass_is_entailed_inside_instance_methods() {
         let source = format!(
             "{ORD_CLASS}data Box a = Box a;\n\
-             instance Ord Int where {{ lte = fun x -> fun y -> x <= y }};\n\
+             instance Leq Int where {{ lte = fun x -> fun y -> x <= y }};\n\
              instance Eq a => Eq (Box a) where {{ eq = fun x -> fun y -> \
              (match x with | Box p -> (match y with | Box q -> eq p q)) }};\n\
-             instance Ord a => Ord (Box a) where {{ lte = fun x -> fun y -> \
+             instance Leq a => Leq (Box a) where {{ lte = fun x -> fun y -> \
              (match x with | Box p -> (match y with | Box q -> \
              if eq p q then true else lte p q)) }};\n0"
         );
@@ -4327,6 +4357,110 @@ mod tests {
             method.scheme.to_string(),
             "forall t0. Eq t0 => t0 -> t0 -> Bool"
         );
+    }
+
+    #[test]
+    fn builtin_ord_class_is_seeded() {
+        let env = TypeEnv::new();
+        let class = env.class_info("Ord").unwrap();
+        assert_eq!(class.superclasses, vec!["Eq".to_string()]);
+        assert_eq!(class.methods.len(), 1);
+        let method = env.method_info("compare").unwrap();
+        assert_eq!(method.class, "Ord");
+        let param = Type::Var(method.scheme.vars[0].clone());
+        let expected = Type::Fun(
+            Box::new(param.clone()),
+            Box::new(Type::Fun(Box::new(param), Box::new(ordering_type()))),
+        );
+        assert_eq!(method.scheme.ty, expected);
+    }
+
+    #[test]
+    fn ordering_operators_are_ord_constrained() {
+        let program = check_program("let lt = fun a -> fun b -> a < b;\n0");
+        let TypedDecl::Let { scheme, .. } = &program.decls[0] else {
+            panic!("expected Let decl")
+        };
+        assert_eq!(scheme.vars.len(), 1);
+        assert_eq!(scheme.constraints.len(), 1);
+        assert_eq!(scheme.constraints[0].class, "Ord");
+        let param = Type::Var(scheme.vars[0].clone());
+        let expected = Type::Fun(
+            Box::new(param.clone()),
+            Box::new(Type::Fun(Box::new(param), Box::new(Type::Bool))),
+        );
+        assert_eq!(scheme.ty, expected);
+        for source in ["1 < 2", "'a' <= 'b'", "1.5 > 2.5", "3 >= 3"] {
+            assert_eq!(check_program(source).ty, Type::Bool, "{source}");
+        }
+        assert_eq!(
+            program_result("true < false").map(|typed| typed.ty),
+            Err(TypeError::NoInstance("Ord Bool".to_string()))
+        );
+        let ambiguous = program_result("(fun x -> 1) (fun a -> fun b -> a < b)");
+        assert!(
+            matches!(&ambiguous, Err(TypeError::AmbiguousConstraint(text)) if text.starts_with("Ord ")),
+            "{ambiguous:?}"
+        );
+    }
+
+    #[test]
+    fn compare_returns_the_builtin_ordering() {
+        let program = check_program("compare 1 2");
+        assert_eq!(program.ty, ordering_type());
+        assert_eq!(program.method_uses, vec!["compare".to_string()]);
+        let exhaustive = check_program("match compare 'a' 'b' with | LT -> 1 | EQ -> 2 | GT -> 3");
+        assert_eq!(exhaustive.ty, Type::Int);
+        let missing = program_result("match compare 1 2 with | LT -> 1 | EQ -> 2");
+        assert!(
+            matches!(&missing, Err(TypeError::NonExhaustiveMatch { .. })),
+            "{missing:?}"
+        );
+        let flip = check_program(
+            "let flip = fun (o : Ordering) -> (match o with | LT -> GT | EQ -> EQ | GT -> LT);\nflip LT",
+        );
+        assert_eq!(flip.ty, ordering_type());
+        // TM-8a has no `Eq Ordering` instance; TM-8c (deriving) flips this.
+        assert_eq!(
+            program_result("compare 1 2 == LT").map(|typed| typed.ty),
+            Err(TypeError::NoInstance("Eq Ordering".to_string()))
+        );
+    }
+
+    #[test]
+    fn builtin_ord_names_are_reserved_but_compare_shadows() {
+        let cases = [
+            (
+                "data Ordering = Less | More;\n0",
+                TypeError::DuplicateTypeName("Ordering".to_string()),
+            ),
+            (
+                "data Cmp = LT | Other;\n0",
+                TypeError::DuplicateConstructor("LT".to_string()),
+            ),
+            (
+                "type Ordering = Int in 0",
+                TypeError::DuplicateTypeName("Ordering".to_string()),
+            ),
+            (
+                "class Ord a where { lte : a -> a -> Bool };\n0",
+                TypeError::DuplicateClass("Ord".to_string()),
+            ),
+            (
+                "class C a where { compare : a };\n0",
+                TypeError::DuplicateMethod("compare".to_string()),
+            ),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(
+                program_result(source).map(|typed| typed.ty),
+                Err(expected),
+                "{source}"
+            );
+        }
+        let shadowed = check_program("let compare = fun x -> x + 1;\ncompare 2");
+        assert_eq!(shadowed.ty, Type::Int);
+        assert!(shadowed.method_uses.is_empty());
     }
 
     #[test]
