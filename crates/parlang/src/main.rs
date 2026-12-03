@@ -1185,6 +1185,36 @@ mod tests {
     }
 
     #[test]
+    fn file_mode_runs_prelude_monads_on_both_evaluators() {
+        let src = "fromOption 0 (do { x <- Some 3; y <- head (Cons 4 Nil); pure (x * y) }) + length (filter (fun c -> c == 'a') \"banana\") * 100";
+        assert_eq!(run_src("prelude_do", src, &[]), Ok("312\n".to_string()));
+        let core = run_src("prelude_do_core", src, &["--core"]);
+        assert_eq!(core, Ok("312\n".to_string()));
+    }
+
+    #[test]
+    fn repls_use_prelude_monads_and_list_functions() {
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            let bound = state.eval_input("fromOption 0 (bind (Some 1) (fun x -> pure (x + 1)))");
+            assert_eq!(bound.outcome, Ok("2".to_string()));
+            let shown = state
+                .eval_input("bind (Some 1) (fun x -> pure (x + 1))")
+                .outcome
+                .unwrap_or_default();
+            assert!(
+                shown.contains("Some") && shown.contains('2') && !shown.contains('#'),
+                "{shown}"
+            );
+            let piped = state.eval_input(
+                "fromOption 0 ((fun x -> x * 10) <$> Some 2 >>= (fun y -> Some (y + 1)))",
+            );
+            assert_eq!(piped.outcome, Ok("21".to_string()));
+            let counted = state.eval_input("length \"abc\"");
+            assert_eq!(counted.outcome, Ok("3".to_string()));
+        }
+    }
+
+    #[test]
     fn banner_lines_match_main_output() {
         let version = env!("CARGO_PKG_VERSION");
         let head = format!("ParLang v{version} - A small ML-alike functional language\n");
