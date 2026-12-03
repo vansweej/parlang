@@ -567,7 +567,7 @@ mod tests {
         assert_eq!(run_core(&prog("eq 1 2")), Ok("false\n".to_string()));
         assert!(dump_core(&prog("eq 1 2"), false).is_ok());
         assert_eq!(
-            run_core(&prog("class Show a where { show : a -> Int };\n0")),
+            run_core(&prog("class Describe a where { describe : a -> Int };\n0")),
             Ok("0\n".to_string())
         );
         assert_eq!(run_core(&prog("1 == 2")), Ok("false\n".to_string()));
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn surface_program_erases_class_declarations() {
-        let (_, runnable) = surface("class Show a where { show : a -> Int };\n0");
+        let (_, runnable) = surface("class Describe a where { describe : a -> Int };\n0");
         let has_class = runnable
             .decls
             .iter()
