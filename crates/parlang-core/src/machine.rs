@@ -347,7 +347,8 @@ impl Machine {
     fn eval_con(&mut self, name: String, args: &[Term]) -> Result<StepOutcome, EvalError> {
         match name.as_str() {
             "if" => self.eval_if(args),
-            "+" | "-" | "*" | "/" | "<" | "eq" => self.eval_prim(name, args),
+            "+" | "-" | "*" | "/" | "<" | "eq" | "$show_len" | "$show_at" | "$show_str_len"
+            | "$show_str_at" => self.eval_prim(name, args),
             _ => Ok(self.eval_constructor(name, args)),
         }
     }
@@ -366,8 +367,9 @@ impl Machine {
     }
 
     fn eval_prim(&mut self, op: String, args: &[Term]) -> Result<StepOutcome, EvalError> {
-        if args.len() != 2 {
-            return Err(arity_error(2, args.len()));
+        let expected = prim_arity(&op);
+        if args.len() != expected {
+            return Err(arity_error(expected, args.len()));
         }
         self.state.kont.push(Frame::PrimArgs(
             op,
@@ -648,6 +650,7 @@ fn apply_prim(op: &str, values: &[Value]) -> Result<Value, EvalError> {
         "+" | "-" | "*" | "/" => apply_arith(op, values),
         "<" => apply_cmp(values),
         "eq" => apply_eq(values),
+        "$show_len" | "$show_at" | "$show_str_len" | "$show_str_at" => apply_show(op, values),
         _ => Err(EvalError::TypeMismatch {
             expected: "primitive".to_string(),
             found: op.to_string(),
@@ -766,6 +769,61 @@ fn apply_eq(values: &[Value]) -> Result<Value, EvalError> {
             expected: value_kind(lhs).to_string(),
             found: value_kind(rhs).to_string(),
         }),
+    }
+}
+
+/// The number of arguments the reserved primitive `op` takes: one for
+/// `$show_len` and `$show_str_len`, two for every other primitive.
+fn prim_arity(op: &str) -> usize {
+    match crate::show_text::prim_shape(op) {
+        Some((false, _)) => 1,
+        _ => 2,
+    }
+}
+
+/// The built-in `Show` text primitives (TM-8b): `$show_len v` and
+/// `$show_at v i` give the length and the `i`-th char of the `show` text of
+/// an `Int`, `Float` or `Char`; `$show_str_len c` and `$show_str_at c i` do
+/// the same for `c` escaped inside a shown string (see `crate::show_text`).
+fn apply_show(op: &str, values: &[Value]) -> Result<Value, EvalError> {
+    let Some((indexed, in_string)) = crate::show_text::prim_shape(op) else {
+        return Err(EvalError::TypeMismatch {
+            expected: "primitive".to_string(),
+            found: op.to_string(),
+        });
+    };
+    let (subject, index) = match (indexed, values) {
+        (false, [subject]) => (subject, None),
+        (true, [subject, Value::Int(index)]) => (subject, Some(*index)),
+        _ => {
+            return Err(EvalError::TypeMismatch {
+                expected: format!("{op} arguments"),
+                found: values.iter().map(value_kind).collect::<Vec<_>>().join(", "),
+            });
+        }
+    };
+    let text = match (in_string, subject) {
+        (false, Value::Int(n)) => crate::show_text::int_text(*n),
+        (false, Value::Float(x)) => crate::show_text::float_text(*x),
+        (false, Value::Char(c)) => crate::show_text::char_text(*c),
+        (true, Value::Char(c)) => crate::show_text::string_char_text(*c),
+        _ => {
+            return Err(EvalError::TypeMismatch {
+                expected: "showable base value".to_string(),
+                found: value_kind(subject).to_string(),
+            });
+        }
+    };
+    match index {
+        None => crate::show_text::text_len(&text)
+            .map(Value::Int)
+            .ok_or(EvalError::ArithmeticOverflow),
+        Some(index) => crate::show_text::text_at(&text, index)
+            .map(Value::Char)
+            .ok_or_else(|| EvalError::TypeMismatch {
+                expected: format!("index below {}", text.chars().count()),
+                found: index.to_string(),
+            }),
     }
 }
 
@@ -907,6 +965,28 @@ mod tests {
             run_prim("/", vec![float(7.0), float(2.0)]),
             Ok(Value::Float(3.5))
         );
+    }
+
+    #[test]
+    fn show_text_primitives_evaluate() {
+        use crate::builder::{char_, float};
+        assert_eq!(run_prim("$show_len", vec![int(-5)]), Ok(Value::Int(2)));
+        assert_eq!(
+            run_prim("$show_at", vec![int(-5), int(1)]),
+            Ok(Value::Char('5'))
+        );
+        assert_eq!(run_prim("$show_len", vec![float(1.0)]), Ok(Value::Int(3)));
+        assert_eq!(
+            run_prim("$show_at", vec![char_('a'), int(1)]),
+            Ok(Value::Char('a'))
+        );
+        assert_eq!(
+            run_prim("$show_str_at", vec![char_('"'), int(0)]),
+            Ok(Value::Char('\\'))
+        );
+        assert!(run_prim("$show_at", vec![int(7), int(1)]).is_err());
+        assert!(run_prim("$show_len", vec![int(7), int(1)]).is_err());
+        assert!(run_prim("$show_str_len", vec![int(7)]).is_err());
     }
 
     #[test]
