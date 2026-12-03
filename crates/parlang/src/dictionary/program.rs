@@ -402,7 +402,14 @@ mod tests {
 
     #[test]
     fn stdlib_map_example_is_translated() {
-        let rendered = text(include_str!("../../examples/stdlib/map.par"));
+        let stdlib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/stdlib");
+        let source = include_str!("../../examples/stdlib/map.par");
+        let linked = crate::pipeline::link_imports(&stdlib, None, source)
+            .unwrap()
+            .unwrap();
+        let mut env = TypeEnv::new();
+        let typed = typecheck_program_typed_with_env(&linked.program, &mut env).unwrap();
+        let rendered = typed_program_to_text(&insert_dictionaries(&typed, &env).unwrap());
         assert!(rendered.contains("FieldAccess eq"), "{rendered}");
         assert!(rendered.contains("Fun $d"), "{rendered}");
     }

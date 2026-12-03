@@ -317,6 +317,22 @@ fn do_notation_example_runs_on_core() {
 }
 
 #[test]
+fn executes_monad_from_scratch_example() {
+    assert_eq!(
+        run_example("examples/monad_from_scratch.par"),
+        Ok("Int(1123027309)".to_string())
+    );
+}
+
+#[test]
+fn monad_from_scratch_example_runs_on_core() {
+    assert_eq!(
+        example_core_output("examples/monad_from_scratch.par"),
+        Ok("1123027309\n".to_string())
+    );
+}
+
+#[test]
 fn executes_ord_example() {
     assert_eq!(
         run_example("examples/ord.par"),

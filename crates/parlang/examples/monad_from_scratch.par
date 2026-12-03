@@ -1,0 +1,64 @@
+-- A monad from scratch. The prelude already defines Functor, Applicative
+-- and Monad; this example hides them (and the operators built on them) and
+-- builds the same tower itself, so every piece is visible in one file.
+-- Option, List, append, foldr and fromOption still come from the prelude.
+import "prelude.par" hiding (Functor, Applicative, Monad, (>>=), (<$>), (<*>));
+
+-- Step 1: the classes. A Functor maps over a structure. An Applicative also
+-- injects a plain value (pure) and applies wrapped functions (ap). A Monad
+-- also sequences steps whose next step depends on a result (bind).
+-- Do-notation desugars to bind.
+class Functor f where { map : (a -> b) -> f a -> f b };
+
+class Functor f => Applicative f where { pure : a -> f a; ap : f (a -> b) -> f a -> f b };
+
+class Applicative m => Monad m where { bind : m a -> (a -> m b) -> m b };
+
+-- Step 2: Option, a computation that may fail. A superclass instance must
+-- come before the instances that build on it.
+instance Functor Option where { map = fun g -> fun o -> (match o with | None -> None | Some v -> Some (g v)) };
+
+instance Applicative Option where { pure = fun x -> Some x; ap = fun mf -> fun mx -> (match mf with | None -> None | Some g -> map g mx) };
+
+instance Monad Option where { bind = fun o -> fun k -> (match o with | None -> None | Some v -> k v) };
+
+-- Step 3: List, a computation with many results.
+instance Functor List where { map = fun g -> fun xs -> (match xs with | Nil -> Nil | Cons h t -> Cons (g h) (map g t)) };
+
+instance Applicative List where { pure = fun x -> Cons x Nil; ap = fun fs -> fun xs -> (match fs with | Nil -> Nil | Cons g rest -> append (map g xs) (ap rest xs)) };
+
+instance Monad List where { bind = fun xs -> fun k -> (match xs with | Nil -> Nil | Cons h t -> append (k h) (bind t k)) };
+
+-- Step 4: a monad of our own. A Logged value carries a result and the
+-- number of steps taken to compute it; sequencing adds the step counts.
+data Logged a = Logged a Int;
+
+instance Functor Logged where { map = fun g -> fun l -> (match l with | Logged v n -> Logged (g v) n) };
+
+instance Applicative Logged where { pure = fun x -> Logged x 0; ap = fun lf -> fun lx -> (match lf with | Logged g n -> (match lx with | Logged v m -> Logged (g v) (n + m))) };
+
+instance Monad Logged where { bind = fun l -> fun k -> (match l with | Logged v n -> (match k v with | Logged w m -> Logged w (n + m))) };
+
+-- tick returns its argument and counts one step.
+let tick = fun x -> Logged x 1;
+
+-- score packs a Logged Int into one number: the value, then the steps.
+let score = fun l -> (match l with | Logged v n -> v * 10 + n);
+
+let safeDiv = fun a -> fun b -> if b == 0 then None else Some (a / b);
+
+-- Step 5: use them. Option stops at the first failure.
+let optCalc = do { a <- safeDiv 100 5; b <- safeDiv a 2; pure (a + b) };
+let optFail = do { a <- safeDiv 1 0; pure (a + 1) };
+
+-- Logged counts the ticks: 3 and 12 are ticked, so 30 took 2 steps.
+let logged = do { x <- tick 3; y <- tick (x * 4); let z = x + y; pure (z * 2) };
+
+-- ap combines two Logged values without do-notation: 5 + 6 in 2 steps.
+let applied = ap (map (fun a -> fun b -> a + b) (tick 5)) (tick 6);
+
+-- List runs the rest of the block once per element.
+let listed = do { x <- Cons 1 (Cons 2 Nil); pure (x * 3) };
+let listSum = foldr (fun x -> fun acc -> x + acc) 0 listed;
+
+score applied * 10000000 + score logged * 10000 + fromOption 7 optFail * 1000 + fromOption 0 optCalc * 10 + listSum

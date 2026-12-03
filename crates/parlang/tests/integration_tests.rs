@@ -1472,14 +1472,20 @@ fn test_empty_string_eval() {
 }
 
 /// Evaluates `body` after the definitions of `examples/string.par`, in place
-/// of its trailing `0` body.
+/// of its trailing `0` body, linked through the implicit prelude the way the
+/// CLI links it.
 fn eval_with_strings(body: &str) -> Result<Value, String> {
     let library = include_str!("../examples/string.par");
     let definitions = library
         .trim_end()
         .strip_suffix('0')
         .ok_or("examples/string.par must end with its 0 body")?;
-    let program = parse_program(&format!("{definitions}{body}"))?;
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let source = format!("{definitions}{body}");
+    let program = match parlang::pipeline::link_imports(&examples, None, &source)? {
+        Some(linked) => linked.program,
+        None => parse_program(&source)?,
+    };
     eval_program(&program, &Environment::new()).map_err(|e| e.to_string())
 }
 

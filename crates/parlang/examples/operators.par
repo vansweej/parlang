@@ -1,23 +1,16 @@
--- Operators: fixity declarations, user-defined operators, an operator
--- alias for bind, sections and backtick infix over Option and List.
-data Option a = None | Some a;
-data List a = Nil | Cons a (List a);
-class Monad m where { return : a -> m a; bind : m a -> (a -> m b) -> m b };
-let append = rec app -> fun xs -> fun ys -> (match xs with | Nil -> ys | Cons h t -> Cons h (app t ys));
+-- Operators: fixity declarations, user-defined operators, sections and
+-- backtick infix over Option and List. The bind operator >>= and append
+-- come from the implicit prelude.
 let sumList = rec s -> fun xs -> (match xs with | Nil -> 0 | Cons h t -> h + s t);
-let getOr = fun d -> fun o -> (match o with | None -> d | Some v -> v);
-instance Monad Option where { return = fun x -> Some x; bind = fun o -> fun k -> (match o with | None -> None | Some v -> k v) };
-instance Monad List where { return = fun x -> Cons x Nil; bind = fun xs -> fun k -> (match xs with | Nil -> Nil | Cons h t -> append (k h) (bind t k)) };
-infixl 1 >>=, |>;
+infixl 1 |>;
 infixr 5 ++;
 infixl 6 `minus`;
-let (>>=) = fun m -> fun k -> bind m k;
 let (++) = append;
 let (|>) = fun x -> fun f -> f x;
 let minus = fun a -> fun b -> a - b;
 let safeDiv = fun a -> fun b -> if b == 0 then None else Some (a / b);
 let halve = fun n -> safeDiv n 2;
-let chained = getOr 0 (Some 100 >>= halve >>= halve);
+let chained = fromOption 0 (Some 100 >>= halve >>= halve);
 let listed = sumList (Cons 1 (Cons 2 Nil) ++ Cons 3 Nil >>= (fun x -> Cons x (Cons (x * 10) Nil)));
 let piped = 3 |> (+ 1) |> (* 10);
 let backtick = 10 `minus` 2 * 3;
