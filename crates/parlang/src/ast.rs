@@ -1101,6 +1101,15 @@ mod tests {
         assert_eq!(program, program.clone());
     }
 
+    #[test]
+    fn string_names_default_to_the_plain_list_constructors() {
+        let names = StringNames::default();
+        assert_eq!((names.cons.as_str(), names.nil.as_str()), ("Cons", "Nil"));
+        let parsed = crate::parser::parse_program("\"ab\"").unwrap();
+        assert_eq!(parsed.strings, names);
+        assert_eq!(Program::default().strings, names);
+    }
+
     // Test Clone trait
     #[test]
     fn test_expr_clone() {
