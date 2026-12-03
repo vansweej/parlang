@@ -279,10 +279,33 @@ pub enum Decl {
 /// A whole `ParLang` program: a list of declarations followed by an optional
 /// trailing expression. Consumed directly by typecheck, eval, dot, Display,
 /// and REPL persistence — there is NO lowering to a nested `Expr`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Program {
     pub decls: Vec<Decl>,
     pub body: Option<Expr>,
+    /// Constructors this program's string literals desugar to; see
+    /// [`StringNames`].
+    pub strings: StringNames,
+}
+
+/// The constructor names a string literal desugars to, as resolved in the
+/// root module after linking: plain `Cons` and `Nil` unless the linker
+/// renamed them. The list type follows from the cons constructor's owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StringNames {
+    /// Linked name of the cons constructor.
+    pub cons: String,
+    /// Linked name of the empty-list constructor.
+    pub nil: String,
+}
+
+impl Default for StringNames {
+    fn default() -> Self {
+        Self {
+            cons: "Cons".to_string(),
+            nil: "Nil".to_string(),
+        }
+    }
 }
 
 /// Expression types in the language
@@ -875,6 +898,7 @@ mod tests {
                 ops: vec!["++".to_string(), "div".to_string()],
             }],
             body: Some(Expr::Int(1)),
+            ..Program::default()
         };
         assert_eq!(program.to_string(), "(infixr 5 ++, `div`; 1)");
         let text = fixity_decl_text(crate::fixity::Assoc::NonAssoc, 4, &["<=>".to_string()]);
@@ -966,6 +990,7 @@ mod tests {
                 Decl::Import(plain),
             ],
             body: Some(Expr::Int(1)),
+            ..Program::default()
         };
         assert_eq!(program.to_string(), "(module (f); import \"lib.par\"; 1)");
     }
@@ -1071,8 +1096,18 @@ mod tests {
                 doc: None,
             }],
             body: Some(Expr::Var("x".to_string())),
+            ..Program::default()
         };
         assert_eq!(program, program.clone());
+    }
+
+    #[test]
+    fn string_names_default_to_the_plain_list_constructors() {
+        let names = StringNames::default();
+        assert_eq!((names.cons.as_str(), names.nil.as_str()), ("Cons", "Nil"));
+        let parsed = crate::parser::parse_program("\"ab\"").unwrap();
+        assert_eq!(parsed.strings, names);
+        assert_eq!(Program::default().strings, names);
     }
 
     // Test Clone trait
@@ -1183,6 +1218,7 @@ mod tests {
                 },
             ],
             body: Some(Expr::Var("x".to_string())),
+            ..Program::default()
         };
         assert_eq!(format!("{program}"), "(let x = 42; let y = 10; x)");
     }

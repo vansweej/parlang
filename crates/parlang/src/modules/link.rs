@@ -201,6 +201,7 @@ pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
             .any(|decl| matches!(decl, Decl::Import(_)))
     });
     if let (1, false, Some(root)) = (live, imports, graph.root()) {
+        // The root is never renamed, so its parsed (default) string names hold.
         return Ok(Linked {
             program: root.program.clone(),
             renamed: BTreeMap::new(),
@@ -215,7 +216,11 @@ pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
         body = body.or(renamed_body);
     }
     Ok(Linked {
-        program: Program { decls, body },
+        program: Program {
+            decls,
+            body,
+            strings: super::rename::root_string_names(graph, &table, None),
+        },
         renamed: table.renamed(graph),
     })
 }
@@ -272,6 +277,7 @@ fn shake_prelude(graph: &ModuleGraph) -> Result<Option<(ModuleGraph, usize)>, Mo
             .map(|(decl, _)| decl.clone())
             .collect(),
         body: None,
+        ..Program::default()
     };
     let count = program.decls.len();
     let mut shaken = graph.clone();
@@ -523,6 +529,29 @@ mod tests {
         let linked = link(&graph).unwrap();
         assert_eq!(linked.program, graph.modules[1].program);
         assert!(linked.renamed.is_empty());
+    }
+
+    /// The string names `root` links to, with the prelude and `files`.
+    fn strings_of(files: &[(&str, &str)], root: &str) -> crate::ast::StringNames {
+        linked_with_prelude(files, root).unwrap().program.strings
+    }
+
+    #[test]
+    fn linked_programs_record_the_roots_string_names() {
+        let plain = crate::ast::StringNames::default();
+        assert_eq!(strings_of(&[], "length \"ab\""), plain);
+        let own = "data Str = Nil | Cons Char Str;\n\
+                   match \"ab\" with | Nil -> 0 | Cons c t -> 1";
+        assert_eq!(strings_of(&[], own), plain);
+        let lib = ("lib.par", "data List = Nil | Cons Char List;");
+        let other = ("other.par", "data Other = Nil | Cons Int Other;");
+        let root = "import \"lib.par\";\nimport qualified \"other.par\" as O;\n\
+                    match \"ab\" with | Nil -> 0 | Cons c t -> 1";
+        let contested = crate::ast::StringNames {
+            cons: "#lib.Cons".to_string(),
+            nil: "#lib.Nil".to_string(),
+        };
+        assert_eq!(strings_of(&[lib, other], root), contested);
     }
 
     #[test]

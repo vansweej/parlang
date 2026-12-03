@@ -451,11 +451,11 @@ mod tests {
         typecheck_program_typed(&program).expect("typecheck should succeed")
     }
 
-    const SHOW: &str = "class Show a where { show : a -> Int };\n";
+    const DESCRIBE: &str = "class Describe a where { describe : a -> Int };\n";
 
     #[test]
     fn class_programs_are_recognised() {
-        assert!(super::is_class_program(&typed_of(&format!("{SHOW}0"))));
+        assert!(super::is_class_program(&typed_of(&format!("{DESCRIBE}0"))));
         assert!(super::is_class_program(&typed_of("eq 1 2")));
         let eq_only = "let same = fun x -> fun y -> x == y;\nsame 1 2";
         assert!(!super::is_class_program(&typed_of(eq_only)));

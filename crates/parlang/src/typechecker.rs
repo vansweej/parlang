@@ -43,6 +43,9 @@ pub struct TypeEnv {
     /// Wanted class constraints not yet discharged or generalized, shared by
     /// every clone of this environment (see `WantedConstraints`).
     wanted: WantedConstraints,
+    /// Constructors string literals desugar to in the last program checked
+    /// successfully, copied from `Program::strings`.
+    strings: crate::ast::StringNames,
 }
 
 /// Shared accumulator of wanted class constraints.
@@ -104,6 +107,7 @@ impl TypeEnv {
             methods,
             method_uses: Rc::default(),
             wanted: Rc::default(),
+            strings: crate::ast::StringNames::default(),
         }
     }
 
@@ -158,6 +162,12 @@ impl TypeEnv {
     /// The class method named `name`, if any class declares it.
     pub fn method_info(&self, name: &str) -> Option<&MethodInfo> {
         self.methods.get(name)
+    }
+
+    /// The constructors string literals desugar to in the last program this
+    /// environment checked successfully (`Cons` and `Nil` by default).
+    pub fn strings(&self) -> &crate::ast::StringNames {
+        &self.strings
     }
 
     /// The scheme bound to `name`, if any: a top-level or REPL-persisted
@@ -3177,6 +3187,7 @@ pub fn typecheck_program_typed_with_env(
     let mut program_env = env.clone();
     program_env.wanted = Rc::default();
     program_env.method_uses = Rc::default();
+    program_env.strings = program.strings.clone();
 
     let mut type_names = HashSet::new();
     let mut constructor_names = HashSet::new();
@@ -3282,6 +3293,24 @@ mod tests {
     }
 
     #[test]
+    fn program_string_names_are_committed_only_on_success() {
+        let names = crate::ast::StringNames {
+            cons: "X".to_string(),
+            nil: "Y".to_string(),
+        };
+        let mut env = TypeEnv::new();
+        assert_eq!(env.strings(), &crate::ast::StringNames::default());
+        let mut failing = crate::parser::parse_program("1 + true").unwrap();
+        failing.strings = names.clone();
+        assert!(typecheck_program_typed_with_env(&failing, &mut env).is_err());
+        assert_eq!(env.strings(), &crate::ast::StringNames::default());
+        let mut program = crate::parser::parse_program("1").unwrap();
+        program.strings = names.clone();
+        typecheck_program_typed_with_env(&program, &mut env).unwrap();
+        assert_eq!(env.strings(), &names);
+    }
+
+    #[test]
     fn unify_var_app_binds_head_to_partial_data_type() {
         let applied = Type::VarApp(TypeVar(0), vec![Type::Var(TypeVar(1))]);
         let option_int = Type::SumType("Option".to_string(), vec![Type::Int]);
@@ -3374,6 +3403,7 @@ mod tests {
         let program = Program {
             decls: vec![Decl::Import(import)],
             body: Some(Expr::Int(1)),
+            ..Program::default()
         };
         let Err(err) = typecheck_program_typed(&program) else {
             panic!("an unresolved import must not type-check");
@@ -3397,6 +3427,7 @@ mod tests {
         let program = Program {
             decls: vec![Decl::Module { exports }, binding],
             body: Some(Expr::Var("x".to_string())),
+            ..Program::default()
         };
         let Ok(typed) = typecheck_program_typed(&program) else {
             panic!("a module header must not affect type checking");
@@ -3509,27 +3540,30 @@ mod tests {
 
     #[test]
     fn user_class_method_is_constrained_and_needs_an_instance() {
-        let source = "class Show a where { show : a -> Int };\nlet g = fun x -> show x;\n0";
+        let source = "class Describe a where { describe : a -> Int };\n\
+                      let g = fun x -> describe x;\n0";
         let program = check_program(source);
         let TypedDecl::Let { scheme, .. } = &program.decls[1] else {
             panic!("expected Let decl")
         };
         assert_eq!(scheme.constraints.len(), 1);
-        assert_eq!(scheme.constraints[0].class, "Show");
-        assert_eq!(program.method_uses, vec!["show".to_string()]);
-        let applied = program_result("class Show a where { show : a -> Int };\nshow 1");
+        assert_eq!(scheme.constraints[0].class, "Describe");
+        assert_eq!(program.method_uses, vec!["describe".to_string()]);
+        let class = "class Describe a where { describe : a -> Int };\n";
+        let applied = program_result(&format!("{class}describe 1"));
         assert_eq!(
             applied.map(|typed| typed.ty),
-            Err(TypeError::NoInstance("Show Int".to_string()))
+            Err(TypeError::NoInstance("Describe Int".to_string()))
         );
     }
 
     #[test]
     fn methods_are_visible_only_after_their_class() {
-        let source = "let g = fun x -> show x;\nclass Show a where { show : a -> Int };\n0";
+        let source = "let g = fun x -> describe x;\n\
+                      class Describe a where { describe : a -> Int };\n0";
         assert_eq!(
             program_result(source).map(|typed| typed.ty),
-            Err(TypeError::UnboundVariable("show".to_string()))
+            Err(TypeError::UnboundVariable("describe".to_string()))
         );
     }
 

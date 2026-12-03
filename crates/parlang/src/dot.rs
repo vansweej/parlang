@@ -1080,6 +1080,7 @@ mod tests {
                 ops: vec!["<+>".to_string()],
             }],
             body: None,
+            ..Program::default()
         };
         let dot = program_to_dot(&program);
         assert!(dot.contains("Fixity\\ninfixl 6 <+>"), "{dot}");
@@ -1101,6 +1102,7 @@ mod tests {
                 }),
             ],
             body: None,
+            ..Program::default()
         };
         let dot = program_to_dot(&program);
         assert!(dot.contains("Module\\nmodule (f)"), "{dot}");
@@ -1262,6 +1264,7 @@ mod tests {
                 doc: None,
             }],
             body: Some(Expr::Var("x".to_string())),
+            ..Program::default()
         };
         let dot = program_to_dot(&program);
         assert!(dot.contains("[label=\"Program\"]"));

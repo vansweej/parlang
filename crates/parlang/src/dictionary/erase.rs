@@ -84,7 +84,11 @@ pub fn erase_program(program: &TypedProgram) -> Result<Program, EraseError> {
         .map(builtin_dictionary)
         .collect();
     all.extend(decls);
-    Ok(Program { decls: all, body })
+    Ok(Program {
+        decls: all,
+        body,
+        ..Program::default()
+    })
 }
 
 /// The builtin dictionary `name`: an `Eq` record whose `eq` is primitive
