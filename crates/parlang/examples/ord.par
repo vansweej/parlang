@@ -1,9 +1,9 @@
 data Box a = MkBox a;
-class Eq a => Ord a where { lte : a -> a -> Bool };
-class Ord a => Top a where { top : a -> Int };
-instance Ord Int where { lte = fun x -> fun y -> x <= y };
+class Eq a => Leq a where { lte : a -> a -> Bool };
+class Leq a => Top a where { top : a -> Int };
+instance Leq Int where { lte = fun x -> fun y -> x <= y };
 instance Eq a => Eq (Box a) where { eq = fun x -> fun y -> (match x with | MkBox p -> (match y with | MkBox q -> eq p q)) };
-instance Ord a => Ord (Box a) where { lte = fun x -> fun y -> (match x with | MkBox p -> (match y with | MkBox q -> if eq p q then true else lte p q)) };
+instance Leq a => Leq (Box a) where { lte = fun x -> fun y -> (match x with | MkBox p -> (match y with | MkBox q -> if eq p q then true else lte p q)) };
 instance Top Int where { top = fun x -> x * 2 };
 instance Top a => Top (Box a) where { top = fun b -> (match b with | MkBox v -> if eq v v then top v + 1 else 0) };
 let unBox = fun b -> (match b with | MkBox v -> v);
