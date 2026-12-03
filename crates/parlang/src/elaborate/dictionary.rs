@@ -11,11 +11,14 @@
 //! - A superclass projection `FieldAccess(dict, "$super_S")` is a `Case`
 //!   selecting the superclass field; method positions are offset by the
 //!   number of superclasses.
-//! - The built-in `Eq` class is registered lazily, the first time a
-//!   `$Dict_Eq` type is converted, so a program without dictionaries
+//! - The built-in `Eq` and `Ord` classes and the built-in `Ordering` data
+//!   type are registered lazily, the first time a `$Dict_Eq`, `$Dict_Ord`
+//!   or `Ordering` type is needed, so a program without dictionaries
 //!   elaborates to exactly the same Core as before. Every referenced
 //!   built-in dictionary `$dict_Eq_<Base>` is bound outermost to a
-//!   `$Dict_Eq` constructor over the primitive `eq`.
+//!   `$Dict_Eq` constructor over the primitive `eq`, and every
+//!   `$dict_Ord_<Base>` inside those to a `$Dict_Ord` constructor over the
+//!   `Eq` dictionary and a `compare` built from the primitives `<` and `eq`.
 //! - An instance dictionary `$dict_<Class>_<Tycon>` is a `TyLam` over the
 //!   instance variables around a monomorphic `letrec`, so its method
 //!   bodies may reference the dictionary itself. With a context the
@@ -53,6 +56,15 @@ const INSTANCE_PREFIX: &str = "$dict_";
 /// Name of the built-in `Eq` dictionary type and of its constructor.
 const EQ_DICT: &str = "$Dict_Eq";
 
+/// Name of the built-in `Ord` dictionary type and of its constructor.
+const ORD_DICT: &str = "$Dict_Ord";
+
+/// Name of the built-in `Ordering` data type.
+pub(super) const ORDERING: &str = "Ordering";
+
+/// Name prefix of the built-in `Ord` dictionaries.
+const ORD_PREFIX: &str = "$dict_Ord_";
+
 /// The instance dictionary whose value is being elaborated.
 #[derive(Clone)]
 pub(super) struct SelfDict {
@@ -89,6 +101,23 @@ fn builtin_eq_base(name: &str) -> Option<BaseType> {
     }
 }
 
+/// The base type of a built-in `Ord` dictionary name.
+fn builtin_ord_base(name: &str) -> Option<BaseType> {
+    match name {
+        "$dict_Ord_Int" => Some(BaseType::Int),
+        "$dict_Ord_Char" => Some(BaseType::Char),
+        "$dict_Ord_Float" => Some(BaseType::Float),
+        _ => None,
+    }
+}
+
+/// The built-in `Eq` dictionary that the built-in `Ord` dictionary `name`
+/// holds as its superclass field, e.g. `$dict_Eq_Int` for `$dict_Ord_Int`.
+fn ord_eq_dict_name(name: &str) -> Option<String> {
+    name.strip_prefix(ORD_PREFIX)
+        .map(|base| format!("$dict_Eq_{base}"))
+}
+
 /// The scheme of the built-in method `eq : a -> a -> Bool`, with the class
 /// parameter first, as the type checker seeds it.
 fn eq_method_scheme() -> TypeScheme {
@@ -96,6 +125,22 @@ fn eq_method_scheme() -> TypeScheme {
     let ty = Type::Fun(
         Box::new(param.clone()),
         Box::new(Type::Fun(Box::new(param), Box::new(Type::Bool))),
+    );
+    TypeScheme {
+        vars: vec![TypeVar(0)],
+        ty,
+        constraints: Vec::new(),
+    }
+}
+
+/// The scheme of the built-in method `compare : a -> a -> Ordering`, with
+/// the class parameter first, as the type checker seeds it.
+fn compare_method_scheme() -> TypeScheme {
+    let param = Type::Var(TypeVar(0));
+    let ordering = Type::SumType(ORDERING.to_string(), Vec::new());
+    let ty = Type::Fun(
+        Box::new(param.clone()),
+        Box::new(Type::Fun(Box::new(param), Box::new(ordering))),
     );
     TypeScheme {
         vars: vec![TypeVar(0)],
@@ -149,6 +194,30 @@ fn fresh_scheme(scheme: &TypeScheme, head: &Type, actual: &Type) -> (TypeScheme,
     (renamed, extras)
 }
 
+/// The built-in `Eq` dictionary at `base`: a `$Dict_Eq` constructor over
+/// the primitive `eq`.
+fn builtin_eq_dict(base: BaseType) -> Result<Term, ElabError> {
+    let ty = CoreType::Base(base);
+    let eq = builder::con("eq", vec![builder::var("$x")?, builder::var("$y")?])?;
+    let method = builder::lam("$x", ty.clone(), builder::lam("$y", ty.clone(), eq)?)?;
+    Ok(builder::con_at(EQ_DICT, vec![ty], vec![method])?)
+}
+
+/// The built-in `Ord` dictionary at `base`: a `$Dict_Ord` constructor over
+/// the built-in `Eq` dictionary `eq_name` at `base` and the method
+/// `fun $x $y -> if $x < $y then LT else if eq $x $y then EQ else GT`.
+fn builtin_ord_dict(eq_name: &str, base: BaseType) -> Result<Term, ElabError> {
+    let ty = CoreType::Base(base);
+    let ordering = |ctor: &str| builder::con_at(ctor, Vec::new(), Vec::new());
+    let less = builder::con("<", vec![builder::var("$x")?, builder::var("$y")?])?;
+    let same = builder::con("eq", vec![builder::var("$x")?, builder::var("$y")?])?;
+    let tail = builder::con("if", vec![same, ordering("EQ")?, ordering("GT")?])?;
+    let body = builder::con("if", vec![less, ordering("LT")?, tail])?;
+    let method = builder::lam("$x", ty.clone(), builder::lam("$y", ty.clone(), body)?)?;
+    let super_eq = builder::var(eq_name)?;
+    Ok(builder::con_at(ORD_DICT, vec![ty], vec![super_eq, method])?)
+}
+
 impl Elab {
     /// The Core name of surface type variable `n`: an override from
     /// `var_names` first, else `t<n>` when an enclosing `TyLam` binds it.
@@ -159,12 +228,23 @@ impl Elab {
             .or_else(|| self.scope.contains(&n).then(|| format!("t{n}")))
     }
 
-    /// Registers the built-in `$Dict_Eq` data type the first time `name` is
-    /// `$Dict_Eq`; any other name is left alone.
+    /// Registers the built-in data type `name` the first time it is needed:
+    /// `$Dict_Eq`, `$Dict_Ord` (after `$Dict_Eq` and `Ordering`) or
+    /// `Ordering`; any other name is left alone.
     pub(super) fn ensure_dict_type(&mut self, name: &str) -> Result<(), ElabError> {
-        if name != EQ_DICT || self.data_kinds.contains_key(name) {
+        if self.data_kinds.contains_key(name) {
             return Ok(());
         }
+        match name {
+            EQ_DICT => self.register_eq_dict(),
+            ORD_DICT => self.register_ord_dict(),
+            ORDERING => self.register_ordering(),
+            _ => Ok(()),
+        }
+    }
+
+    /// Registers the built-in `$Dict_Eq` data type and its class layout.
+    fn register_eq_dict(&mut self) -> Result<(), ElabError> {
         let param = CoreType::Var("p".to_string());
         let field = builder::fun_ty(
             param.clone(),
@@ -187,6 +267,57 @@ impl Elab {
             },
         );
         Ok(())
+    }
+
+    /// Registers the built-in `$Dict_Ord` data type and its class layout: a
+    /// `$Dict_Eq p` superclass field, then `compare : p -> p -> Ordering`.
+    fn register_ord_dict(&mut self) -> Result<(), ElabError> {
+        self.ensure_dict_type(EQ_DICT)?;
+        self.ensure_dict_type(ORDERING)?;
+        let param = CoreType::Var("p".to_string());
+        let super_eq = CoreType::App(
+            Box::new(CoreType::Con(EQ_DICT.to_string())),
+            Box::new(param.clone()),
+        );
+        let compare = builder::fun_ty(
+            param.clone(),
+            builder::fun_ty(param, CoreType::Con(ORDERING.to_string())),
+        );
+        self.register_data(DataType {
+            name: ORD_DICT.to_string(),
+            params: vec!["p".to_string()],
+            param_kinds: vec![Kind::Star],
+            ctors: vec![DataCon {
+                name: ORD_DICT.to_string(),
+                fields: vec![super_eq, compare],
+            }],
+        })?;
+        self.classes.insert(
+            ORD_DICT.to_string(),
+            ClassDict {
+                supers: vec!["Eq".to_string()],
+                methods: vec![("compare".to_string(), compare_method_scheme())],
+            },
+        );
+        Ok(())
+    }
+
+    /// Registers the built-in `Ordering` data type with the nullary
+    /// constructors `LT`, `EQ` and `GT`.
+    fn register_ordering(&mut self) -> Result<(), ElabError> {
+        let ctors = ["LT", "EQ", "GT"]
+            .into_iter()
+            .map(|ctor| DataCon {
+                name: ctor.to_string(),
+                fields: Vec::new(),
+            })
+            .collect();
+        self.register_data(DataType {
+            name: ORDERING.to_string(),
+            params: Vec::new(),
+            param_kinds: Vec::new(),
+            ctors,
+        })
     }
 
     /// Registers the dictionary data type `$Dict_<class>` of a user class:
@@ -292,21 +423,30 @@ impl Elab {
             self.ensure_dict_type(EQ_DICT)?;
             self.builtin_dicts.insert(name.to_string());
         }
+        if let Some(eq_name) = ord_eq_dict_name(name).filter(|_| builtin_ord_base(name).is_some()) {
+            self.ensure_dict_type(ORD_DICT)?;
+            self.builtin_dicts.insert(eq_name);
+            self.builtin_dicts.insert(name.to_string());
+        }
         Ok(None)
     }
 
-    /// Binds every referenced built-in `Eq` dictionary around `body`, as a
-    /// `$Dict_Eq` constructor over the primitive `eq` at its base type.
+    /// Binds every referenced built-in dictionary around `body`: each
+    /// `$dict_Eq_<Base>` outside each `$dict_Ord_<Base>`, which uses it
+    /// (the `BTreeSet` name order puts `Eq` before `Ord`).
     pub(super) fn wrap_builtin_dicts(&mut self, body: Term) -> Result<Term, ElabError> {
         let mut acc = body;
         for name in std::mem::take(&mut self.builtin_dicts).into_iter().rev() {
-            let Some(base) = builtin_eq_base(&name) else {
+            let dict = if let Some(base) = builtin_eq_base(&name) {
+                builtin_eq_dict(base)?
+            } else if let Some(base) = builtin_ord_base(&name) {
+                let Some(eq_name) = ord_eq_dict_name(&name) else {
+                    continue;
+                };
+                builtin_ord_dict(&eq_name, base)?
+            } else {
                 continue;
             };
-            let ty = CoreType::Base(base);
-            let eq = builder::con("eq", vec![builder::var("$x")?, builder::var("$y")?])?;
-            let method = builder::lam("$x", ty.clone(), builder::lam("$y", ty.clone(), eq)?)?;
-            let dict = builder::con_at(EQ_DICT, vec![ty], vec![method])?;
             acc = builder::let_(&name, dict, acc)?;
         }
         Ok(acc)
