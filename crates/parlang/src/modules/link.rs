@@ -531,6 +531,29 @@ mod tests {
         assert!(linked.renamed.is_empty());
     }
 
+    /// The string names `root` links to, with the prelude and `files`.
+    fn strings_of(files: &[(&str, &str)], root: &str) -> crate::ast::StringNames {
+        linked_with_prelude(files, root).unwrap().program.strings
+    }
+
+    #[test]
+    fn linked_programs_record_the_roots_string_names() {
+        let plain = crate::ast::StringNames::default();
+        assert_eq!(strings_of(&[], "length \"ab\""), plain);
+        let own = "data Str = Nil | Cons Char Str;\n\
+                   match \"ab\" with | Nil -> 0 | Cons c t -> 1";
+        assert_eq!(strings_of(&[], own), plain);
+        let lib = ("lib.par", "data List = Nil | Cons Char List;");
+        let other = ("other.par", "data Other = Nil | Cons Int Other;");
+        let root = "import \"lib.par\";\nimport qualified \"other.par\" as O;\n\
+                    match \"ab\" with | Nil -> 0 | Cons c t -> 1";
+        let contested = crate::ast::StringNames {
+            cons: "#lib.Cons".to_string(),
+            nil: "#lib.Nil".to_string(),
+        };
+        assert_eq!(strings_of(&[lib, other], root), contested);
+    }
+
     #[test]
     fn the_prelude_supplies_only_the_declarations_in_use() {
         let root = "match \"hi\" with | Nil -> 0 | Cons c t -> 1";
