@@ -6,3 +6,64 @@
 data List a = Nil | Cons a (List a);
 
 data Option a = None | Some a;
+
+-- append : List a -> List a -> List a
+let append = rec app -> fun xs -> fun ys -> (match xs with | Nil -> ys | Cons h t -> Cons h (app t ys));
+
+class Functor f where { map : (a -> b) -> f a -> f b };
+
+class Functor f => Applicative f where { pure : a -> f a; ap : f (a -> b) -> f a -> f b };
+
+class Applicative m => Monad m where { bind : m a -> (a -> m b) -> m b };
+
+instance Functor Option where { map = fun g -> fun o -> (match o with | None -> None | Some v -> Some (g v)) };
+
+instance Functor List where { map = fun g -> fun xs -> (match xs with | Nil -> Nil | Cons h t -> Cons (g h) (map g t)) };
+
+instance Applicative Option where { pure = fun x -> Some x; ap = fun mf -> fun mx -> (match mf with | None -> None | Some g -> map g mx) };
+
+-- ap on lists applies every function to every value, in order.
+instance Applicative List where { pure = fun x -> Cons x Nil; ap = fun fs -> fun xs -> (match fs with | Nil -> Nil | Cons g rest -> append (map g xs) (ap rest xs)) };
+
+instance Monad Option where { bind = fun o -> fun k -> (match o with | None -> None | Some v -> k v) };
+
+instance Monad List where { bind = fun xs -> fun k -> (match xs with | Nil -> Nil | Cons h t -> append (k h) (bind t k)) };
+
+infixl 1 >>=;
+infixl 4 <$>, <*>;
+
+-- (>>=) : Monad m => m a -> (a -> m b) -> m b
+let (>>=) = fun m -> fun k -> bind m k;
+
+-- (<$>) : Functor f => (a -> b) -> f a -> f b
+let (<$>) = fun g -> fun x -> map g x;
+
+-- (<*>) : Applicative f => f (a -> b) -> f a -> f b
+let (<*>) = fun mf -> fun mx -> ap mf mx;
+
+-- foldr : (a -> b -> b) -> b -> List a -> b
+let foldr = rec fr -> fun f -> fun z -> fun xs -> (match xs with | Nil -> z | Cons h t -> f h (fr f z t));
+
+-- foldl : (b -> a -> b) -> b -> List a -> b
+let foldl = rec fl -> fun f -> fun z -> fun xs -> (match xs with | Nil -> z | Cons h t -> fl f (f z h) t);
+
+-- length : List a -> Int
+let length = rec len -> fun xs -> (match xs with | Nil -> 0 | Cons h t -> 1 + len t);
+
+-- reverse : List a -> List a
+let reverse = fun xs -> foldl (fun acc -> fun x -> Cons x acc) Nil xs;
+
+-- filter : (a -> Bool) -> List a -> List a
+let filter = rec fil -> fun p -> fun xs -> (match xs with | Nil -> Nil | Cons h t -> if p h then Cons h (fil p t) else fil p t);
+
+-- concat : List (List a) -> List a
+let concat = fun xss -> foldr append Nil xss;
+
+-- head : List a -> Option a
+let head = fun xs -> (match xs with | Nil -> None | Cons h t -> Some h);
+
+-- tail : List a -> Option (List a)
+let tail = fun xs -> (match xs with | Nil -> None | Cons h t -> Some t);
+
+-- fromOption : a -> Option a -> a (the default comes first)
+let fromOption = fun d -> fun o -> (match o with | None -> d | Some v -> v);
