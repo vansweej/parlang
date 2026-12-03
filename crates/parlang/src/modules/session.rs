@@ -18,7 +18,7 @@ use crate::ast::Program;
 use crate::fixity::FixityTable;
 
 use super::graph::{load_graph_with, ModuleGraph};
-use super::link::{has_load, LinkTable, Ns};
+use super::link::{LinkTable, Ns};
 use super::rename::{origins_in, rename_line, rename_module, NameMap, Outer};
 use super::{ModuleError, ModuleSource, Names, Origin};
 
@@ -126,11 +126,6 @@ impl Session {
         let mut decls = Vec::new();
         for (index, module) in graph.modules.iter().enumerate().take(root) {
             if !self.prefixes.contains_key(&module.key) {
-                if module.program.body.as_ref().is_some_and(has_load) {
-                    return Err(ModuleError::LoadInModule {
-                        module: module.key.clone(),
-                    });
-                }
                 decls.append(&mut rename_module(&graph, &table, index)?.0);
                 next.record_module(&graph, &table, index);
             }

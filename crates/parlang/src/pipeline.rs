@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::dictionary::{erase_program, insert_dictionaries, EraseError};
+use crate::dictionary::{erase_program, insert_dictionaries};
 use crate::elaborate::{ElabError, ElabSession};
 use crate::modules::{link, load_graph, FsSource, Linked};
 use crate::parser::parse_outline;
@@ -92,7 +92,6 @@ pub fn surface_program(
     }
     match erase_program(&translated) {
         Ok(erased) => Ok(erased),
-        Err(EraseError::Load(_)) => Ok(program.clone()),
         Err(error) => Err(format!("dictionary erasure error: {error}")),
     }
 }

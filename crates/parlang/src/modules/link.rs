@@ -187,12 +187,7 @@ pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
     let table = LinkTable::new(graph);
     let mut decls = Vec::new();
     let mut body = None;
-    for (index, module) in graph.modules.iter().enumerate() {
-        if index != table.root && module.program.body.as_ref().is_some_and(has_load) {
-            return Err(ModuleError::LoadInModule {
-                module: module.key.clone(),
-            });
-        }
+    for index in 0..graph.modules.len() {
         let (mut renamed, renamed_body) = rename_module(graph, &table, index)?;
         decls.append(&mut renamed);
         body = body.or(renamed_body);
@@ -252,7 +247,6 @@ fn subexprs(expr: &Expr) -> Vec<&Expr> {
         Expr::BinOp(_, a, b) | Expr::App(a, b) | Expr::Let(_, _, a, b) => vec![&**a, &**b],
         Expr::If(a, b, c) => vec![&**a, &**b, &**c],
         Expr::Fun(_, _, e)
-        | Expr::Load(_, e)
         | Expr::Rec(_, e)
         | Expr::TupleProj(e, _)
         | Expr::TypeAlias(_, _, e)
@@ -264,18 +258,6 @@ fn subexprs(expr: &Expr) -> Vec<&Expr> {
         Expr::Tuple(es) | Expr::Constructor(_, es) => es.iter().collect(),
         Expr::Record(fields) => fields.iter().map(|(_, e)| e).collect(),
     }
-}
-
-/// Whether `expr` contains a `load` expression.
-pub(super) fn has_load(expr: &Expr) -> bool {
-    let mut stack = vec![expr];
-    while let Some(next) = stack.pop() {
-        if matches!(next, Expr::Load(..)) {
-            return true;
-        }
-        stack.extend(subexprs(next));
-    }
-    false
 }
 
 #[cfg(test)]

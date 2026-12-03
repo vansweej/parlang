@@ -2,12 +2,11 @@
 //!
 //! Each [`TypedExpr`] carries the `Type` inferred for that node. The tree is
 //! built *through* the inference helpers and then resolved per root under the
-//! final substitution, so every `ty` is fully substituted. Some nodes are
-//! always type-variable-free leaves by construction: `Load` bodies are never
-//! inspected by inference. Constructors without a `data` declaration are
-//! rejected with `UnknownConstructor`, so they never reach this tree.
+//! final substitution, so every `ty` is fully substituted. Constructors
+//! without a `data` declaration are rejected with `UnknownConstructor`, so
+//! they never reach this tree.
 
-use crate::ast::{Expr, Literal, Pattern, TypeAnnotation, TypeExpr};
+use crate::ast::{Literal, Pattern, TypeAnnotation, TypeExpr};
 use crate::types::{Constraint, Type, TypeScheme, TypeVar};
 use std::fmt::Write;
 
@@ -44,9 +43,6 @@ pub enum TypedExprKind {
     ),
     Fun(String, Option<TypeAnnotation>, Box<TypedExpr>),
     App(Box<TypedExpr>, Box<TypedExpr>),
-    /// The loaded body is carried untyped: inference never inspects it, so the
-    /// node's `ty` is a fresh variable.
-    Load(String, Box<Expr>),
     Rec(String, Box<TypedExpr>),
     Match(Box<TypedExpr>, Vec<TypedMatchArm>),
     Tuple(Vec<TypedExpr>),
@@ -336,7 +332,6 @@ fn node_label(expr: &TypedExpr) -> String {
             format!("Fun {name}{}", opt_ann(ann.as_ref()))
         }
         TypedExprKind::App(_, _) => "App".to_string(),
-        TypedExprKind::Load(path, _) => format!("Load \"{path}\""),
         TypedExprKind::Rec(name, _) => format!("Rec {name}"),
         TypedExprKind::Match(_, _) => "Match".to_string(),
         TypedExprKind::Tuple(_) => "Tuple".to_string(),
@@ -400,10 +395,6 @@ fn write_children(out: &mut String, expr: &TypedExpr, depth: usize) {
         TypedExprKind::App(f, a) => {
             write_expr(out, "func", f, depth);
             write_expr(out, "arg", a, depth);
-        }
-        TypedExprKind::Load(_, body) => {
-            indent(out, depth);
-            let _ = writeln!(out, "body (untyped): {body}");
         }
         TypedExprKind::Match(s, arms) => {
             write_expr(out, "scrutinee", s, depth);

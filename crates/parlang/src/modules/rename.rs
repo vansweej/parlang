@@ -364,7 +364,6 @@ impl Renamer<'_> {
                 Expr::Fun(param, ann, Box::new(body))
             }
             Expr::App(f, a) => Expr::App(self.boxed(*f)?, self.boxed(*a)?),
-            Expr::Load(..) => return Err(ModuleError::LoadInModule { module: self.key() }),
             Expr::Rec(name, body) => {
                 let body = self.scoped(vec![name.clone()], *body)?;
                 Expr::Rec(name, Box::new(body))

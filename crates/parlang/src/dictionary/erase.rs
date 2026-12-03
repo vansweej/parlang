@@ -37,9 +37,6 @@ const UNIT_PARAM: &str = "$unit";
 pub enum EraseError {
     /// An `instance` declaration of this class survived dictionary insertion.
     UnexpectedInstance(String),
-    /// The program contains `load` of this path; the untyped loaded body
-    /// never received dictionaries.
-    Load(String),
 }
 
 impl fmt::Display for EraseError {
@@ -47,9 +44,6 @@ impl fmt::Display for EraseError {
         match self {
             EraseError::UnexpectedInstance(class) => {
                 write!(f, "instance {class} survived dictionary insertion")
-            }
-            EraseError::Load(path) => {
-                write!(f, "dictionary passing cannot cross load \"{path}\"")
             }
         }
     }
@@ -240,7 +234,6 @@ impl Eraser {
                 Expr::Fun(param.clone(), ann.clone(), self.boxed(body)?)
             }
             TypedExprKind::App(function, arg) => Expr::App(self.boxed(function)?, self.boxed(arg)?),
-            TypedExprKind::Load(path, _) => return Err(EraseError::Load(path.clone())),
             TypedExprKind::Rec(name, body) => Expr::Rec(name.clone(), self.boxed(body)?),
             TypedExprKind::Match(scrutinee, arms) => {
                 Expr::Match(self.boxed(scrutinee)?, self.arms(arms)?)

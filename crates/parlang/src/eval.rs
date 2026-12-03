@@ -5,8 +5,6 @@ use crate::ast::{BinOp, Decl, Expr, Literal, Pattern, Program};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs;
-use std::path::Path;
 use std::rc::Rc;
 
 /// Stack reserved for evaluation workers.
@@ -389,7 +387,6 @@ pub enum EvalError {
     UnboundVariable(String),
     TypeError(String),
     DivisionByZero,
-    LoadError(String),
     /// An `import` declaration reached the evaluator; imports are linked by
     /// the module loader before evaluation. The payload is the full message.
     UnresolvedImport(String),
@@ -420,7 +417,6 @@ impl fmt::Display for EvalError {
             EvalError::UnboundVariable(name) => write!(f, "Unbound variable: {name}"),
             EvalError::TypeError(msg) => write!(f, "Type error: {msg}"),
             EvalError::DivisionByZero => write!(f, "Division by zero"),
-            EvalError::LoadError(msg) => write!(f, "Load error: {msg}"),
             EvalError::UnresolvedImport(msg) => write!(f, "{msg}"),
             EvalError::IndexOutOfBounds(msg) => write!(f, "Index out of bounds: {msg}"),
             EvalError::FieldNotFound(field, available) => {
@@ -692,30 +688,11 @@ pub fn extract_bindings(expr: &Expr, env: &Environment) -> Result<Environment, E
             // Continue extracting from the body
             extract_bindings(body, &new_env)
         }
-        Expr::Load(filepath, body) => {
-            // Handle nested load expressions
-            // Read and parse the file
-            let content = fs::read_to_string(Path::new(filepath)).map_err(|e| {
-                EvalError::LoadError(format!("Failed to read file '{filepath}': {e}"))
-            })?;
-            let lib_program = crate::parser::parse_program(&content).map_err(|e| {
-                EvalError::LoadError(format!("Failed to parse file '{filepath}': {e}"))
-            })?;
-
-            // Extract bindings from the loaded library
-            // Pass current environment so type constructors are available
-            let lib_env = extend_env_with_program(&lib_program, env)?;
-            // Preserve the existing last-writer-wins behavior: loaded bindings
-            // are nearest and shadow the current environment.
-            let new_env = env.merge(&lib_env);
-            // Continue extracting from the body
-            extract_bindings(body, &new_env)
-        }
         Expr::TypeAlias(_name, _ty_expr, body) => {
             // Type aliases don't create runtime bindings, just pass through to the body
             extract_bindings(body, env)
         }
-        // If we reach anything other than a Let, Load, or TypeAlias, we're done extracting
+        // If we reach anything other than a Let or TypeAlias, we're done extracting
         // Return the accumulated environment
         _ => Ok(env.clone()),
     }
@@ -953,34 +930,6 @@ fn apply_rec_closure(
         depth,
     )?;
     apply_value_spine(result, args[consumed..].to_vec(), depth)
-}
-
-/// Evaluate `load "path" in body` (extracted from `eval` to keep its line
-/// count down).
-fn eval_load(
-    filepath: &str,
-    body: &Expr,
-    env: &Environment,
-    depth: usize,
-) -> Result<Value, EvalError> {
-    // Read the file contents
-    let content = fs::read_to_string(Path::new(filepath))
-        .map_err(|e| EvalError::LoadError(format!("Failed to read file '{filepath}': {e}")))?;
-
-    // Parse the file contents
-    let lib_program = crate::parser::parse_program(&content)
-        .map_err(|e| EvalError::LoadError(format!("Failed to parse file '{filepath}': {e}")))?;
-
-    // Extract bindings from the library file
-    // Pass current environment so type constructors are available
-    let lib_env = extend_env_with_program(&lib_program, env)?;
-
-    // Preserve the existing last-writer-wins behavior: loaded bindings are
-    // nearest and shadow the current environment.
-    let extended_env = env.merge(&lib_env);
-
-    // Evaluate the body in the extended environment
-    eval_inner(body, &extended_env, depth + 1)
 }
 
 /// Evaluate a `match scrutinee with arms` expression (extracted from `eval`
@@ -1259,8 +1208,6 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
         }
 
         Expr::App(_, _) => eval_app(expr, env, depth),
-
-        Expr::Load(filepath, body) => eval_load(filepath, body, env, depth),
 
         Expr::Rec(name, body) => eval_rec(name, body, env),
 

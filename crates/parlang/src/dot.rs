@@ -413,25 +413,6 @@ fn dot_fun(
     let _ = writeln!(output, "  {node_id} -> {body_id} [label=\"body\"];");
 }
 
-/// Emit DOT for a `Load` node (extracted from `expr_to_dot` to keep its
-/// line count down).
-fn dot_load(
-    node_id: &str,
-    filepath: &str,
-    body: &Expr,
-    output: &mut String,
-    gen: &mut NodeIdGenerator,
-) {
-    let _ = writeln!(
-        output,
-        "  {} [label=\"Load\\n{}\"];",
-        node_id,
-        escape_label(filepath)
-    );
-    let body_id = expr_to_dot(body, output, gen);
-    let _ = writeln!(output, "  {node_id} -> {body_id} [label=\"body\"];");
-}
-
 /// Emit DOT for a `Rec` node (extracted from `expr_to_dot` to keep its line
 /// count down).
 fn dot_rec(node_id: &str, name: &str, body: &Expr, output: &mut String, gen: &mut NodeIdGenerator) {
@@ -591,7 +572,6 @@ fn expr_to_dot(expr: &Expr, output: &mut String, gen: &mut NodeIdGenerator) -> S
             dot_fun(&node_id, param, ty_ann.as_ref(), body, output, gen);
         }
         Expr::App(func, arg) => dot_app(&node_id, func, arg, output, gen),
-        Expr::Load(filepath, body) => dot_load(&node_id, filepath, body, output, gen),
         Expr::Rec(name, body) => dot_rec(&node_id, name, body, output, gen),
         Expr::Match(scrutinee, arms) => dot_match(&node_id, scrutinee, arms, output, gen),
         Expr::Tuple(elements) => dot_tuple(&node_id, elements, output, gen),
@@ -758,7 +738,6 @@ fn typed_node_label(expr: &TypedExpr) -> String {
         TypedExprKind::Let(name, ..) => format!("Let\n{name}"),
         TypedExprKind::Fun(name, _, _) => format!("Fun\n{name}"),
         TypedExprKind::App(_, _) => "App".to_string(),
-        TypedExprKind::Load(path, _) => format!("Load\n{path}"),
         TypedExprKind::Rec(name, _) => format!("Rec\n{name}"),
         TypedExprKind::Match(_, _) => "Match".to_string(),
         TypedExprKind::Tuple(_) => "Tuple".to_string(),
@@ -856,10 +835,6 @@ fn typed_edge(parent: &str, expr: &TypedExpr, output: &mut String, gen: &mut Nod
             let a_id = typed_expr_to_dot(a, output, gen);
             let _ = writeln!(output, "  {parent} -> {f_id} [label=\"func\"];");
             let _ = writeln!(output, "  {parent} -> {a_id} [label=\"arg\"];");
-        }
-        TypedExprKind::Load(_, body) => {
-            let b_id = expr_to_dot(body, output, gen);
-            let _ = writeln!(output, "  {parent} -> {b_id} [label=\"body\"];");
         }
         TypedExprKind::Match(s, arms) => {
             let s_id = typed_expr_to_dot(s, output, gen);

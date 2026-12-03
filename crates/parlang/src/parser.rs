@@ -286,9 +286,8 @@ where
 
 /// Reserved keywords that cannot be used as identifiers; also consumed by the editor-grammar tests.
 pub const KEYWORDS: &[&str] = &[
-    "let", "in", "if", "then", "else", "fun", "true", "false", "load", "rec", "match", "with",
-    "type", "data", "class", "instance", "where", "do", "infix", "infixl", "infixr", "import",
-    "module",
+    "let", "in", "if", "then", "else", "fun", "true", "false", "rec", "match", "with", "type",
+    "data", "class", "instance", "where", "do", "infix", "infixl", "infixr", "import", "module",
 ];
 
 /// Parse an identifier (variable name) - ensures it's not a keyword
@@ -1422,23 +1421,6 @@ parser! {
 }
 
 parser! {
-    fn load_expr[Input]()(Input) -> Expr
-    where [Input: Stream<Token = char>]
-    {
-        (
-            string("load").skip(spaces()),
-            raw_string().skip(spaces()),
-            optional((string("in").skip(spaces()), expr())),
-        )
-            .map(|(_, filepath, body_opt)| {
-                let body = body_opt
-                    .map_or(Expr::Int(0), |(_, b)| b);
-                Expr::Load(filepath, Box::new(body))
-            })
-    }
-}
-
-parser! {
     fn pattern[Input]()(Input) -> Pattern
     where [Input: Stream<Token = char>]
     {
@@ -1739,7 +1721,6 @@ parser! {
             attempt(type_def_expr()),  // Try type def before type alias
             attempt(type_alias_expr()),
             attempt(let_expr()),
-            attempt(load_expr()),
             attempt(if_expr()),
             attempt(match_expr()),
             attempt(rec_expr()),

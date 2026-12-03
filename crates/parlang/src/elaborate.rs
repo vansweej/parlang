@@ -491,10 +491,6 @@ impl Elab {
             K::FieldAccess(inner, field) => self.elab_projection(&expr.ty, inner, field),
             K::Constructor(name, args) => self.elab_constructor(&expr.ty, name, args),
             K::Match(scrut, arms) => self.compile_match(scrut, arms),
-            K::Load(..) => Err(unsupported(
-                "load",
-                "load is not type-checked; typed modules come later",
-            )),
         }
     }
 

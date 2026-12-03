@@ -321,9 +321,6 @@ pub enum Expr {
     /// Function application: f e
     App(Box<Expr>, Box<Expr>),
 
-    /// Load expression: load "filepath" in e
-    Load(String, Box<Expr>),
-
     /// Recursive function definition: rec name -> body
     /// The function can reference itself by name within its body
     Rec(String, Box<Expr>),
@@ -631,7 +628,6 @@ impl fmt::Display for Expr {
                 }
             }
             Expr::App(func, arg) => write!(f, "({func} {arg})"),
-            Expr::Load(filepath, body) => write!(f, "(load \"{filepath}\" in {body})"),
             Expr::Rec(name, body) => write!(f, "(rec {name} -> {body})"),
             Expr::Match(scrutinee, arms) => {
                 write!(f, "(match {scrutinee} with")?;
