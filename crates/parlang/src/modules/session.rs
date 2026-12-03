@@ -146,7 +146,11 @@ impl Session {
         decls.append(&mut own);
         next.commit_scope(&graph, &table);
         Ok(Pending {
-            program: Program { decls, body },
+            program: Program {
+                decls,
+                body,
+                ..Program::default()
+            },
             session: next,
             fixities: graph.fixities,
         })

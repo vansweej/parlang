@@ -2028,6 +2028,7 @@ parser! {
             .map(|((), header, imports, decls, body)| Program {
                 decls: header.into_iter().chain(imports).chain(decls).collect(),
                 body,
+                ..Program::default()
             })
     }
 }
@@ -2587,7 +2588,7 @@ mod tests {
     fn test_parse_seq_single() {
         let result = parse_program("let x = 42; x");
         assert!(result.is_ok());
-        if let Ok(Program { decls, body }) = result {
+        if let Ok(Program { decls, body, .. }) = result {
             assert_eq!(decls.len(), 1);
             assert!(matches!(
                 &decls[0],
@@ -2603,7 +2604,7 @@ mod tests {
     fn test_parse_seq_multiple() {
         let result = parse_program("let x = 42; let y = 10; x + y");
         assert!(result.is_ok());
-        if let Ok(Program { decls, body }) = result {
+        if let Ok(Program { decls, body, .. }) = result {
             assert_eq!(decls.len(), 2);
             assert!(matches!(&decls[0], Decl::Let { name, .. } if name == "x"));
             assert!(matches!(&decls[1], Decl::Let { name, .. } if name == "y"));
@@ -2617,7 +2618,7 @@ mod tests {
     fn test_parse_seq_with_functions() {
         let result = parse_program("let double = fun x -> x * 2; double 21");
         assert!(result.is_ok());
-        if let Ok(Program { decls, body }) = result {
+        if let Ok(Program { decls, body, .. }) = result {
             assert_eq!(decls.len(), 1);
             assert!(matches!(
                 &decls[0],

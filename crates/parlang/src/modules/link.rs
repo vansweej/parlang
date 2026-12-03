@@ -215,7 +215,11 @@ pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
         body = body.or(renamed_body);
     }
     Ok(Linked {
-        program: Program { decls, body },
+        program: Program {
+            decls,
+            body,
+            ..Program::default()
+        },
         renamed: table.renamed(graph),
     })
 }
@@ -272,6 +276,7 @@ fn shake_prelude(graph: &ModuleGraph) -> Result<Option<(ModuleGraph, usize)>, Mo
             .map(|(decl, _)| decl.clone())
             .collect(),
         body: None,
+        ..Program::default()
     };
     let count = program.decls.len();
     let mut shaken = graph.clone();

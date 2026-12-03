@@ -2661,6 +2661,7 @@ mod tests {
                 items: crate::ast::ImportList::All,
             })],
             body: Some(Expr::Int(1)),
+            ..Program::default()
         };
         assert_eq!(
             eval_program(&program, &env),
@@ -2683,6 +2684,7 @@ mod tests {
                 doc: None,
             }],
             body: Some(Expr::Var("x".to_string())),
+            ..Program::default()
         };
         assert_eq!(eval_program(&program, &env), Ok(Value::Int(42)));
     }
@@ -2710,6 +2712,7 @@ mod tests {
                 Box::new(Expr::Var("x".to_string())),
                 Box::new(Expr::Var("y".to_string())),
             )),
+            ..Program::default()
         };
         assert_eq!(eval_program(&program, &env), Ok(Value::Int(42)));
     }
@@ -2736,6 +2739,7 @@ mod tests {
                 Box::new(Expr::Var("double".to_string())),
                 Box::new(Expr::Int(21)),
             )),
+            ..Program::default()
         };
         assert_eq!(eval_program(&program, &env), Ok(Value::Int(42)));
     }
@@ -2764,6 +2768,7 @@ mod tests {
                 },
             ],
             body: Some(Expr::Var("y".to_string())),
+            ..Program::default()
         };
         assert_eq!(eval_program(&program, &env), Ok(Value::Int(15)));
     }
@@ -2786,6 +2791,7 @@ mod tests {
                 },
             ],
             body: Some(Expr::Int(0)),
+            ..Program::default()
         };
         let env = Environment::new();
         let result_env = extend_env_with_program(&program, &env).unwrap();

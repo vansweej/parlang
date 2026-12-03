@@ -381,6 +381,7 @@ fn single_decl_program(decl: Decl) -> Program {
     Program {
         decls: vec![decl],
         body: None,
+        ..Program::default()
     }
 }
 
@@ -431,6 +432,7 @@ fn class_and_instance_decls_render_as_dot() {
     let program = Program {
         decls: vec![sample_class_decl(), sample_instance_decl()],
         body: None,
+        ..Program::default()
     };
     let dot = program_to_dot(&program);
     assert!(dot.contains("Class\\nEq a"), "{dot}");

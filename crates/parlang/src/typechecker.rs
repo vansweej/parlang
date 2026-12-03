@@ -3374,6 +3374,7 @@ mod tests {
         let program = Program {
             decls: vec![Decl::Import(import)],
             body: Some(Expr::Int(1)),
+            ..Program::default()
         };
         let Err(err) = typecheck_program_typed(&program) else {
             panic!("an unresolved import must not type-check");
@@ -3397,6 +3398,7 @@ mod tests {
         let program = Program {
             decls: vec![Decl::Module { exports }, binding],
             body: Some(Expr::Var("x".to_string())),
+            ..Program::default()
         };
         let Ok(typed) = typecheck_program_typed(&program) else {
             panic!("a module header must not affect type checking");
