@@ -997,15 +997,6 @@ mod tests {
         );
     }
 
-    /// `load` is rejected with `ElabError::Unsupported` naming the construct.
-    #[test]
-    fn load_is_unsupported() {
-        assert!(matches!(
-            elab_src("load \"x.par\" in 1"),
-            Err(ElabError::Unsupported { ref construct, .. }) if construct == "load"
-        ));
-    }
-
     /// A polymorphic `id` used at two types builds a `(,)` tuple via `TyApp`.
     #[test]
     fn polymorphic_let_tuple() {

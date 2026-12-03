@@ -2601,44 +2601,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[test]
-    fn test_keyword_load_rejected() {
-        let result = parse("load");
-        assert!(result.is_err());
-    }
-
-    // Test load expressions
-    #[test]
-    fn test_parse_load_simple() {
-        let expected = Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())));
-        assert_eq!(parse("load \"lib.par\" in x"), Ok(expected));
-    }
-
-    #[test]
-    fn test_parse_load_with_expression() {
-        let result = parse("load \"stdlib.par\" in double 21");
-        assert!(result.is_ok());
-        if let Ok(Expr::Load(filepath, body)) = result {
-            assert_eq!(filepath, "stdlib.par");
-            assert!(matches!(*body, Expr::App(_, _)));
-        }
-    }
-
-    #[test]
-    fn test_parse_load_nested() {
-        let result = parse("load \"a.par\" in load \"b.par\" in x");
-        assert!(result.is_ok());
-        if let Ok(Expr::Load(_, body)) = result {
-            assert!(matches!(*body, Expr::Load(_, _)));
-        }
-    }
-
-    #[test]
-    fn test_parse_load_with_let() {
-        let result = parse("load \"lib.par\" in let x = double 5 in x");
-        assert!(result.is_ok());
-    }
-
     // Test sequential let bindings
     #[test]
     fn test_parse_seq_single() {

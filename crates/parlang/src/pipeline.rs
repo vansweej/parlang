@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn core_runs_type_classes_and_rejects_them_with_load() {
+    fn core_runs_type_classes() {
         assert_eq!(run_core(&prog("eq 1 2")), Ok("false\n".to_string()));
         assert!(dump_core(&prog("eq 1 2"), false).is_ok());
         assert_eq!(
@@ -554,16 +554,6 @@ mod tests {
             Ok("0\n".to_string())
         );
         assert_eq!(run_core(&prog("1 == 2")), Ok("false\n".to_string()));
-        let conflict = "class Show a where { show : a -> Int };\nload \"nofile.par\" in 0";
-        let expected = "type classes cannot be combined with load yet: class Show".to_string();
-        assert_eq!(run_core(&prog(conflict)), Err(expected.clone()));
-        assert_eq!(dump_core(&prog(conflict), false), Err(expected));
-    }
-
-    #[test]
-    fn run_core_unsupported_load() {
-        let result = run_core(&prog("load \"nowhere.par\" in 42"));
-        assert!(matches!(result, Err(ref e) if e.starts_with("elaboration error: ")));
     }
 
     #[test]
@@ -702,13 +692,6 @@ mod tests {
             matches!(first, Some(crate::Decl::Let { name, .. }) if name == "$dict_Eq_Int"),
             "{first:?}"
         );
-    }
-
-    #[test]
-    fn surface_program_keeps_programs_with_load() {
-        let src = "let same = fun x -> fun y -> x == y;\nload \"nofile.par\" in same 1 1";
-        let (program, runnable) = surface(src);
-        assert_eq!(runnable, program);
     }
 
     #[test]

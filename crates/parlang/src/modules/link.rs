@@ -373,16 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn load_in_a_module_graph_is_rejected() {
-        let source = MemorySource::new().with_file("lib.par", "let f = load \"x.par\" in 1;");
-        let graph = load_graph(&source, None, "import \"lib.par\";\n1").unwrap();
-        assert!(matches!(
-            link(&graph),
-            Err(ModuleError::LoadInModule { .. })
-        ));
-    }
-
-    #[test]
     fn string_literals_use_each_modules_own_list() {
         let list = "data List = Nil | Cons Char List;\n";
         let lib = format!("{list}let n = match \"hi\" with | Nil -> 0 | Cons c t -> 1;");

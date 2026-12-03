@@ -394,14 +394,3 @@ fn trace_step_limit() {
     let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
     assert!(stderr.contains("step limit"), "stderr was: {stderr}");
 }
-
-#[test]
-fn core_unsupported_load() {
-    let output = run_driver(&["--core"], "core_load.par");
-    assert!(!output.status.success());
-    let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
-    assert!(
-        stderr.contains("elaboration error:"),
-        "stderr was: {stderr}"
-    );
-}

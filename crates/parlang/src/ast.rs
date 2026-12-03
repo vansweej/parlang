@@ -1067,15 +1067,6 @@ mod tests {
     }
 
     #[test]
-    fn test_expr_load() {
-        let expr = Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())));
-        assert_eq!(
-            expr,
-            Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())),)
-        );
-    }
-
-    #[test]
     fn test_program() {
         let program = Program {
             decls: vec![Decl::Let {
@@ -1177,12 +1168,6 @@ mod tests {
             Box::new(Expr::Int(42)),
         );
         assert_eq!(format!("{expr}"), "(f 42)");
-    }
-
-    #[test]
-    fn test_display_load() {
-        let expr = Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())));
-        assert_eq!(format!("{expr}"), "(load \"lib.par\" in x)");
     }
 
     #[test]

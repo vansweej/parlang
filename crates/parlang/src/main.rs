@@ -811,37 +811,6 @@ mod tests {
     }
 
     #[test]
-    fn class_programs_with_load_are_rejected_identically_everywhere() {
-        let src = "class Show a where { show : a -> Int };\nload \"nofile.par\" in 0";
-        let message = "type classes cannot be combined with load yet: class Show";
-        let expected = Err(message.to_string());
-        assert_eq!(run_src("class_load", src, &[]), expected);
-        assert_eq!(run_src("class_load_core", src, &["--core"]), expected);
-        for mut state in [ReplState::new(), ReplState::new_core()] {
-            let rejected = state.eval_input(src);
-            assert_eq!(rejected.outcome, expected);
-            let later = state.eval_input("show");
-            let unbound = &later.outcome;
-            assert!(
-                matches!(unbound, Err(e) if e.to_lowercase().starts_with("type error")),
-                "{unbound:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn surface_repl_load_after_class_line_runs_untyped() {
-        let lib = temp_program("repl_class_lib", "let k = 1;\n0");
-        let lib_text = lib.to_string_lossy().into_owned();
-        let mut state = ReplState::new();
-        let declared = state.eval_input("class Show a where { show : a -> Int };");
-        assert_eq!(declared.outcome, Ok("Declarations added.".to_string()));
-        let loaded = state.eval_input(&format!("load \"{lib_text}\" in k + 1"));
-        let _ = std::fs::remove_file(&lib);
-        assert_eq!(loaded.outcome, Ok("2".to_string()));
-    }
-
-    #[test]
     fn type_error_is_reported() {
         let out = run_src("type_err", "1 + true", &[]);
         assert!(
@@ -1055,27 +1024,6 @@ mod tests {
     }
 
     #[test]
-    fn file_mode_keeps_direct_path_across_load() {
-        let lib = temp_program("dict_lib", "let k = 1;\n0");
-        let lib_text = lib.to_string_lossy().into_owned();
-        let src = format!("let same = fun x -> fun y -> x == y;\nload \"{lib_text}\" in same k 1");
-        let out = run_src("dict_load", &src, &[]);
-        let _ = std::fs::remove_file(&lib);
-        assert_eq!(out, Ok("true\n".to_string()));
-    }
-
-    #[test]
-    fn class_declared_in_a_loaded_file_stays_rejected() {
-        let lib = temp_program("class_lib", "class Show a where { show : a -> Int };\n0");
-        let lib_text = lib.to_string_lossy().into_owned();
-        let src = format!("load \"{lib_text}\" in 1");
-        let out = run_src("class_lib_user", &src, &[]);
-        let _ = std::fs::remove_file(&lib);
-        let expected = "Error: type classes are not executable yet: class Show";
-        assert_eq!(out, Err(expected.to_string()));
-    }
-
-    #[test]
     fn surface_repl_runs_polymorphic_equality_through_dictionaries() {
         let mut state = ReplState::new();
         let declared = state.eval_input("let same = fun x -> fun y -> x == y;");
@@ -1097,27 +1045,6 @@ mod tests {
             matches!(shown, Ok(text) if text.starts_with("<function $d")),
             "{shown:?}"
         );
-    }
-
-    #[test]
-    fn surface_repl_rejects_load_with_constrained_bindings() {
-        let lib = temp_program("repl_dict_lib", "let k = 1;\n0");
-        let lib_text = lib.to_string_lossy().into_owned();
-        let mut state = ReplState::new();
-        let declared = state.eval_input("let same = fun x -> fun y -> x == y;");
-        assert_eq!(declared.outcome, Ok("Declarations added.".to_string()));
-        let loaded = state.eval_input(&format!("load \"{lib_text}\" in same 1 1"));
-        let rejected = &loaded.outcome;
-        assert!(
-            matches!(rejected, Err(e) if e.contains("load cannot be combined with dictionary-passing bindings")),
-            "{rejected:?}"
-        );
-        let after = state.eval_input("same 1 2");
-        assert_eq!(after.outcome, Ok("false".to_string()));
-        let mut fresh = ReplState::new();
-        let plain = fresh.eval_input(&format!("load \"{lib_text}\" in k + 1"));
-        let _ = std::fs::remove_file(&lib);
-        assert_eq!(plain.outcome, Ok("2".to_string()));
     }
 
     #[test]

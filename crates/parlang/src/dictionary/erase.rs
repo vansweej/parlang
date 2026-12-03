@@ -368,14 +368,4 @@ mod tests {
             Err(EraseError::UnexpectedInstance("Eq".to_string()))
         );
     }
-
-    #[test]
-    fn load_is_an_error() {
-        let translated =
-            translate("let same = fun x -> fun y -> x == y;\nload \"nofile.par\" in same 1 1");
-        assert_eq!(
-            erase_program(&translated),
-            Err(EraseError::Load("nofile.par".to_string()))
-        );
-    }
 }

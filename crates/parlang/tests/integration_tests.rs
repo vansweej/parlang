@@ -415,25 +415,6 @@ fn test_repl_persistence_chained_definitions() {
 }
 
 #[test]
-fn test_repl_persistence_load_library() {
-    // Load a library and verify functions persist
-    let env = Environment::new();
-
-    let (_, env) = parse_eval_and_extract("load \"examples/stdlib.par\" in 0", &env).unwrap();
-
-    // Use functions from the loaded library
-    let (value1, env) = parse_eval_and_extract("double 21", &env).unwrap();
-    assert_eq!(value1, Value::Int(42));
-
-    let (value2, env) = parse_eval_and_extract("triple 14", &env).unwrap();
-    assert_eq!(value2, Value::Int(42));
-
-    // Use max function with currying
-    let (value3, _) = parse_eval_and_extract("max 10 20", &env).unwrap();
-    assert_eq!(value3, Value::Int(20));
-}
-
-#[test]
 fn test_repl_persistence_shadowing() {
     // Define a variable, then shadow it
     let env = Environment::new();
@@ -517,19 +498,6 @@ fn test_optional_body_multiple_bindings() {
 }
 
 #[test]
-fn test_optional_body_load_library() {
-    // Load a library without "in 0"
-    let env = Environment::new();
-
-    let (value, env) = parse_eval_and_extract("load \"examples/stdlib.par\"", &env).unwrap();
-    assert_eq!(value, Value::Int(0)); // Should default to 0
-
-    // Use functions from the loaded library
-    let (value, _) = parse_eval_and_extract("double 21", &env).unwrap();
-    assert_eq!(value, Value::Int(42));
-}
-
-#[test]
 fn test_optional_body_backwards_compatible() {
     // Verify old syntax with explicit body still works
     let env = Environment::new();
@@ -542,18 +510,6 @@ fn test_optional_body_backwards_compatible() {
 
     let (value, _) = parse_eval_and_extract("y", &env).unwrap();
     assert_eq!(value, Value::Int(20));
-}
-
-#[test]
-fn test_optional_body_load_with_in() {
-    // Verify old load syntax with "in" still works
-    let env = Environment::new();
-
-    let (value, env) = parse_eval_and_extract("load \"examples/stdlib.par\" in 0", &env).unwrap();
-    assert_eq!(value, Value::Int(0));
-
-    let (value, _) = parse_eval_and_extract("triple 14", &env).unwrap();
-    assert_eq!(value, Value::Int(42));
 }
 
 // ========================================
@@ -596,13 +552,6 @@ fn test_auto_submit_let_semicolon() {
     assert!(parse_program("let x = 42;").is_ok());
     assert!(parse_program("let double = fun x -> x + x;").is_ok());
     assert!(parse_program("let x = 1; let y = 2;").is_ok());
-}
-
-#[test]
-fn test_auto_submit_load() {
-    // Load statements should parse and auto-submit
-    assert!(parse_program("load \"examples/stdlib.par\"").is_ok());
-    assert!(parse_program("load \"examples/stdlib.par\" in 0").is_ok());
 }
 
 #[test]

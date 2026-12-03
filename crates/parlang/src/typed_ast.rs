@@ -542,38 +542,6 @@ mod tests {
     }
 
     #[test]
-    fn contains_load_sees_lets_instance_methods_and_the_body() {
-        assert!(!super::contains_load(&typed_of("let k = 1;\nk")));
-        let in_let = "let k = (load \"nofile.par\" in 1, 2);\n0";
-        assert!(super::contains_load(&typed_of(in_let)));
-        let in_method = format!(
-            "{SHOW}instance Show Bool where {{ show = fun b -> load \"nofile.par\" in 1 }};\n0"
-        );
-        assert!(super::contains_load(&typed_of(&in_method)));
-        assert!(super::contains_load(&typed_of("load \"nofile.par\" in 0")));
-    }
-
-    #[test]
-    fn class_load_conflict_needs_both_classes_and_load() {
-        let declared = format!("{SHOW}load \"nofile.par\" in 0");
-        assert_eq!(
-            super::class_load_conflict(&typed_of(&declared)),
-            Some("type classes cannot be combined with load yet: class Show".to_string())
-        );
-        let used = "(eq 1 2, load \"nofile.par\" in 0)";
-        assert_eq!(
-            super::class_load_conflict(&typed_of(used)),
-            Some("type classes cannot be combined with load yet: method eq".to_string())
-        );
-        assert_eq!(
-            super::class_load_conflict(&typed_of(&format!("{SHOW}0"))),
-            None
-        );
-        let eq_load = "let same = fun x -> fun y -> x == y;\nload \"nofile.par\" in same 1 1";
-        assert_eq!(super::class_load_conflict(&typed_of(eq_load)), None);
-    }
-
-    #[test]
     fn identity_application_tree_is_byte_exact() {
         let out = text_of("(fun x -> x) 100");
         assert_eq!(

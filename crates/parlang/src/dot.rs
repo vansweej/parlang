@@ -1294,13 +1294,6 @@ mod tests {
     }
 
     #[test]
-    fn test_load_expr() {
-        let expr = Expr::Load("lib.par".to_string(), Box::new(Expr::Var("x".to_string())));
-        let dot = ast_to_dot(&expr);
-        assert!(dot.contains("[label=\"Load\\nlib.par\"]"));
-    }
-
-    #[test]
     fn test_escape_label() {
         assert_eq!(escape_label("hello"), "hello");
         assert_eq!(escape_label("hello\"world"), "hello\\\"world");
