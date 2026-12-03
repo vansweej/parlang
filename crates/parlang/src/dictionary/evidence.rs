@@ -105,6 +105,7 @@ pub fn dictionary_name(class: &str, head: &Type) -> Result<String, DictError> {
         Type::Bool => "Bool",
         Type::Char => "Char",
         Type::Float => "Float",
+        Type::Unit => "Unit",
         Type::SumType(name, _) => name.as_str(),
         other => return Err(DictError::UnsupportedInstanceHead(other.to_string())),
     };
@@ -433,5 +434,19 @@ mod tests {
         assert_eq!(field, "$super_Eq");
         assert!(matches!(&inner.kind, TypedExprKind::FieldAccess(_, name) if name == "$super_Leq"));
         assert_eq!(built.ty, Type::SumType("$Dict_Eq".to_string(), vec![var]));
+    }
+
+    #[test]
+    fn unit_heads_name_the_builtin_show_dictionary() {
+        assert_eq!(
+            dictionary_name("Show", &Type::Unit),
+            Ok("$dict_Show_Unit".to_string())
+        );
+        let env = TypeEnv::new();
+        let evidence = solve(&env, &[], &on("Show", Type::Unit)).unwrap();
+        assert!(
+            matches!(&evidence, Evidence::Instance { name, .. } if name == "$dict_Show_Unit"),
+            "{evidence:?}"
+        );
     }
 }
