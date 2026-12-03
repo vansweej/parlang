@@ -96,7 +96,7 @@ impl ReplState {
     /// Evaluates `input` on the selected evaluator, committing state only
     /// when every stage succeeds.
     fn eval_input(&mut self, input: &str) -> ReplResponse {
-        let (program, next) = match repl_front_end(input, &self.session, &mut self.fixities) {
+        let (program, next, table) = match repl_front_end(input, &self.session, &self.fixities) {
             Ok(parsed) => parsed,
             Err(error) => {
                 return ReplResponse {
@@ -110,9 +110,6 @@ impl ReplState {
         } else {
             evaluate_repl_input(&program, &mut self.env, &mut self.type_env)
         };
-        let Some((next, table)) = next else {
-            return response;
-        };
         let response = ReplResponse {
             type_line: response.type_line.map(|line| next.demangle(&line)),
             outcome: response
@@ -122,6 +119,8 @@ impl ReplState {
         };
         if response.outcome.is_ok() {
             self.session = next;
+            self.fixities = table;
+        } else if !next.has_imports() {
             self.fixities = table;
         }
         response
@@ -227,8 +226,9 @@ fn run_trace(file: &str, fuel: usize, raw: bool) -> Result<String, String> {
     })
 }
 
-/// Read `file`, link its imports (a file without imports parses exactly as
-/// before) and run `action` on the program. Renamed names in the text
+/// Read `file`, link it with its imports and the implicit prelude (a program
+/// that uses nothing from either comes out exactly as parsed) and run
+/// `action` on the program. Renamed names in the text
 /// `action` returns (output and errors alike) are demangled.
 fn with_file_program(
     file: &str,
@@ -486,30 +486,17 @@ fn start_repl_worker(
         })
 }
 
-/// Parses REPL `input` with the fixities of earlier inputs. While the
-/// module `session` is empty, an input without imports is parsed as before
-/// and replaces `fixities` whenever it parses. An input that imports a
-/// module, and every input after the first import, is renamed through the
-/// session instead (imports resolve from the current directory); the session
-/// and fixity table it leads to are returned for the caller to commit once
-/// the input succeeds.
+/// Parses REPL `input` with the fixities of earlier inputs and renames it
+/// through the module `session`: imports resolve from the current directory
+/// and the prelude is imported implicitly. Returns the program, and the
+/// session and fixity table the input leads to, for the caller to commit
+/// once the input succeeds (the fixities also when it fails, while no input
+/// has imported a module).
 fn repl_front_end(
     input: &str,
     session: &Session,
-    fixities: &mut FixityTable,
-) -> Result<(Program, Option<(Session, FixityTable)>), String> {
-    if session.is_empty() {
-        let (program, table) = parse_program_with_fixities(input, fixities)
-            .map_err(|error| format!("Parse error: {error}"))?;
-        let imports = program
-            .decls
-            .iter()
-            .any(|decl| matches!(decl, parlang::Decl::Import(_)));
-        if !imports {
-            *fixities = table;
-            return Ok((program, None));
-        }
-    }
+    fixities: &FixityTable,
+) -> Result<(Program, Session, FixityTable), String> {
     let base = std::env::current_dir().map_err(|error| format!("Module error: {error}"))?;
     let pending = session
         .process(&FsSource::from_env(base), input, fixities)
@@ -519,7 +506,7 @@ fn repl_front_end(
             }
             error => format!("Module error: {}", session.demangle(&error.to_string())),
         })?;
-    Ok((pending.program, Some((pending.session, pending.fixities))))
+    Ok((pending.program, pending.session, pending.fixities))
 }
 
 fn evaluate_repl_input(
@@ -1135,6 +1122,39 @@ mod tests {
             "{value}"
         );
         let _ = std::fs::remove_file(&lib);
+    }
+
+    #[test]
+    fn string_literals_use_the_implicit_prelude() {
+        let src = "match \"hi\" with | Cons c t -> 1 | Nil -> 0";
+        assert_eq!(run_src("prelude_str", src, &[]), Ok("1\n".to_string()));
+        let core = run_src("prelude_str_core", src, &["--core"]);
+        assert_eq!(core, Ok("1\n".to_string()));
+        let plain = "let x = 1;\nx + 2";
+        let dumped = run_src("prelude_unused", plain, &["--dump", "--stage", "parsed"]);
+        let parsed = parlang::parse_program(plain).expect("parses");
+        assert_eq!(dumped, Ok(format!("{parsed}\n")));
+    }
+
+    #[test]
+    fn repls_use_the_prelude_and_may_redefine_it() {
+        let mut surface = ReplState::new();
+        let shown = surface.eval_input("\"hi\"").outcome.unwrap_or_default();
+        assert!(
+            shown.contains("Cons('h'") && !shown.contains('#'),
+            "{shown}"
+        );
+        let mut core = ReplState::new_core();
+        let text = core.eval_input("\"hi\"").outcome;
+        assert_eq!(text, Ok("\"hi\"".to_string()));
+        let added = Ok("Declarations added.".to_string());
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            assert_eq!(state.eval_input("1").outcome, Ok("1".to_string()));
+            let list = "data List a = Nil | Cons a (List a);";
+            assert_eq!(state.eval_input(list).outcome, added);
+            let used = state.eval_input("match Cons 1 Nil with | Cons n t -> n | Nil -> 0");
+            assert_eq!(used.outcome, Ok("1".to_string()));
+        }
     }
 
     #[test]
