@@ -372,13 +372,20 @@ fn test_display_parenthesises_nested_applied_annotation_args() {
 
 const LIST_DECL: &str = "data List a = Nil | Cons a (List a) in ";
 
-fn string_example_with_body(body: &str) -> String {
+/// `examples/string.par` with `body` in place of its trailing `0` body,
+/// linked through the implicit prelude the way the CLI links it.
+fn string_example_with_body(body: &str) -> parlang::Program {
     let src = include_str!("../examples/string.par");
     let prefix = src
         .trim_end()
         .strip_suffix('0')
         .expect("string.par ends with body 0");
-    format!("{prefix}{body}")
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let source = format!("{prefix}{body}");
+    parlang::pipeline::link_imports(&examples, None, &source)
+        .expect("string.par links")
+        .expect("string.par parses")
+        .program
 }
 
 fn list_char() -> Type {
@@ -440,21 +447,21 @@ fn test_unknown_applied_type_annotation_is_rejected() {
 
 #[test]
 fn test_string_example_strcmp_is_list_char() {
-    let program = parse_program(&string_example_with_body("strcmp")).unwrap();
+    let program = string_example_with_body("strcmp");
     let expected = Type::Fun(
         Box::new(list_char()),
         Box::new(Type::Fun(Box::new(list_char()), Box::new(Type::Int))),
     );
     assert_eq!(parlang::typecheck_program(&program), Ok(expected));
 
-    let program = parse_program(&string_example_with_body("strcmp \"ab\" \"ac\"")).unwrap();
+    let program = string_example_with_body("strcmp \"ab\" \"ac\"");
     assert_eq!(parlang::typecheck_program(&program), Ok(Type::Int));
 }
 
 #[test]
 fn test_string_example_strcmp_rejects_int_lists() {
     let body = "strcmp (Cons 1 Nil) (Cons 2 Nil)";
-    let program = parse_program(&string_example_with_body(body)).unwrap();
+    let program = string_example_with_body(body);
     assert!(parlang::typecheck_program(&program).is_err());
 }
 
