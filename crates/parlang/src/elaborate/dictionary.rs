@@ -19,6 +19,11 @@
 //!   `$Dict_Eq` constructor over the primitive `eq`, and every
 //!   `$dict_Ord_<Base>` inside those to a `$Dict_Ord` constructor over the
 //!   `Eq` dictionary and a `compare` built from the primitives `<` and `eq`.
+//! - The built-in `Show` class arrives as an ordinary class declaration
+//!   added by dictionary insertion (with the hidden `$showList` method),
+//!   and its built-in dictionaries are ordinary instance dictionary
+//!   `let`s. A REPL input may declare the class again; `register_class`
+//!   ignores a class that is already registered.
 //! - An instance dictionary `$dict_<Class>_<Tycon>` is a `TyLam` over the
 //!   instance variables around a monomorphic `letrec`, so its method
 //!   bodies may reference the dictionary itself. With a context the
@@ -331,6 +336,11 @@ impl Elab {
         methods: &[(String, TypeScheme)],
     ) -> Result<(), ElabError> {
         let dict_type = dictionary_type_name(class);
+        // A REPL input declares the built-in `Show` class again whenever it
+        // uses it; the type checker rejects every other repeated class.
+        if self.classes.contains_key(&dict_type) {
+            return Ok(());
+        }
         let mut fields = Vec::with_capacity(superclasses.len() + methods.len());
         for superclass in superclasses {
             let super_type = dictionary_type_name(superclass);

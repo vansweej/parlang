@@ -1164,6 +1164,32 @@ mod tests {
     }
 
     #[test]
+    fn show_runs_in_file_mode_and_both_repls() {
+        let surface = run_src("show_file", "show 42", &[]);
+        assert_eq!(surface, Ok("Cons('4', Cons('2', Nil))\n".to_string()));
+        let core = run_src("show_file_core", "show 42", &["--core"]);
+        assert_eq!(core, Ok("\"42\"\n".to_string()));
+        let mut core_repl = ReplState::new_core();
+        assert_eq!(
+            core_repl.eval_input("show 42").outcome,
+            Ok("\"42\"".to_string())
+        );
+        assert_eq!(
+            core_repl.eval_input("show (compare 2 1)").outcome,
+            Ok("\"GT\"".to_string())
+        );
+        let mut surface_repl = ReplState::new();
+        let shown = surface_repl
+            .eval_input("show true")
+            .outcome
+            .unwrap_or_default();
+        assert!(
+            shown.contains("Cons('t'") && !shown.contains('#'),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn repls_use_the_prelude_and_may_redefine_it() {
         let mut surface = ReplState::new();
         let shown = surface.eval_input("\"hi\"").outcome.unwrap_or_default();

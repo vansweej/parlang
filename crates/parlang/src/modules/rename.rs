@@ -21,6 +21,9 @@ type Res<T> = Result<T, ModuleError>;
 /// Constructors of a `data` declaration with their argument types.
 type Ctors = Vec<(String, Vec<TypeAnnotation>)>;
 
+/// The built-in `show` method, whose use keeps the string type alive.
+const BUILTIN_SHOW: &str = "show";
+
 /// Renames module `module` of `graph` to linked names. Returns its
 /// declarations without `module`, `import` and fixity declarations, and its
 /// renamed body when it is the root (`None` otherwise). Expression-level
@@ -184,7 +187,23 @@ impl Renamer<'_> {
         if let Target::Graph(origin) = &target {
             used.borrow_mut().insert(origin.clone());
         }
+        if matches!(target, Target::Plain) && ns == Ns::Value && name == BUILTIN_SHOW {
+            self.use_string_constructors(used);
+        }
         Ok(target)
+    }
+
+    /// Records the constructors this module's string literals desugar to
+    /// as used: the built-in `show` returns a string, so a use of it keeps
+    /// the string type (the prelude `List`, say) alive when the prelude is
+    /// shaken.
+    fn use_string_constructors(&self, used: &RefCell<BTreeSet<Origin>>) {
+        let names = crate::ast::StringNames::default();
+        for ctor in [names.cons, names.nil] {
+            if let Ok(Target::Graph(origin)) = self.lookup(Ns::Ctor, &ctor) {
+                used.borrow_mut().insert(origin);
+            }
+        }
     }
 
     /// What `name` refers to in namespace `ns`: own entities, explicit

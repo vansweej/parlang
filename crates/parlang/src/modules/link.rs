@@ -38,10 +38,10 @@ impl Ns {
 
 /// Built-in names per namespace; always in scope and never renamed.
 const BUILTINS: [&[&str]; 4] = [
-    &["eq", "compare"],
+    &["eq", "compare", "show"],
     &["LT", "EQ", "GT"],
     &["Int", "Bool", "Char", "Float", "Ordering"],
-    &["Eq", "Ord"],
+    &["Eq", "Ord", "Show"],
 ];
 
 /// Source names per namespace, indexed by `Ns`.
@@ -793,6 +793,30 @@ mod tests {
         assert_eq!(
             run(lib, "import \"lib.par\";\ncompare 5 2"),
             Ok("3".to_string())
+        );
+    }
+
+    #[test]
+    fn a_builtin_show_keeps_the_prelude_string_type() {
+        let linked = linked_with_prelude(&[], "show 42").unwrap();
+        let text = format!("{:?}", linked.program.decls);
+        assert!(
+            text.contains("name: \"List\"") && !text.contains("Option"),
+            "{text}"
+        );
+        assert_eq!(
+            run_files(&[PRELUDE], "show 42"),
+            Ok("Cons('4', Cons('2', Nil))".to_string())
+        );
+        let shadowed = "let show = fun x -> x + 1;\nshow 41";
+        assert_eq!(run_files(&[PRELUDE], shadowed), Ok("42".to_string()));
+        let unused = linked_with_prelude(&[], shadowed).unwrap();
+        assert_eq!(unused.program.decls.len(), 1);
+        let user =
+            "data Color = Red;\ninstance Show Color where { show = fun c -> \"Red\" };\nshow Red";
+        assert_eq!(
+            run_files(&[PRELUDE], user),
+            Ok("Cons('R', Cons('e', Cons('d', Nil)))".to_string())
         );
     }
 }

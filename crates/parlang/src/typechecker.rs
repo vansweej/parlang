@@ -170,6 +170,32 @@ impl TypeEnv {
         &self.strings
     }
 
+    /// The type string literals have under `strings`: the owner of the
+    /// cons constructor applied to `Char`. `None` when either string
+    /// constructor is unknown, the two have different owners, or the
+    /// owner does not take exactly one type parameter.
+    pub fn string_type(&self) -> Option<Type> {
+        let cons = self.constructors.get(&self.strings.cons)?;
+        let nil = self.constructors.get(&self.strings.nil)?;
+        if cons.type_params.len() != 1 || nil.sum_type_name != cons.sum_type_name {
+            return None;
+        }
+        Some(Type::SumType(cons.sum_type_name.clone(), vec![Type::Char]))
+    }
+
+    /// The error for a variable `name` that is neither bound nor a method:
+    /// `NoStringType` for the built-in `show` (only missing while the
+    /// program has no string type), else `UnboundVariable`.
+    fn unbound_variable(&self, name: &str) -> TypeError {
+        if name == SHOW_METHOD {
+            return TypeError::NoStringType {
+                cons: self.strings.cons.clone(),
+                nil: self.strings.nil.clone(),
+            };
+        }
+        TypeError::UnboundVariable(name.to_string())
+    }
+
     /// The scheme bound to `name`, if any: a top-level or REPL-persisted
     /// binding with its class constraints. Class methods live in
     /// `method_info` instead.
@@ -526,8 +552,9 @@ fn nullary_instances(heads: Vec<Type>) -> Vec<InstanceInfo> {
 
 /// Built-in class instances, each with a nullary head and an empty
 /// context: `Eq` for `Int`, `Bool`, `Char` and `Float`, exactly the types
-/// the surface evaluator compares with `==` at run time, and `Ord` for
-/// `Int`, `Char` and `Float`, exactly the types it orders with `<`.
+/// the surface evaluator compares with `==` at run time, `Ord` for `Int`,
+/// `Char` and `Float`, exactly the types it orders with `<`, and `Show`
+/// for `Int`, `Float`, `Char`, `Bool`, `Ordering` and `Unit`.
 fn builtin_instances() -> HashMap<String, Vec<InstanceInfo>> {
     HashMap::from([
         (
@@ -537,6 +564,17 @@ fn builtin_instances() -> HashMap<String, Vec<InstanceInfo>> {
         (
             "Ord".to_string(),
             nullary_instances(vec![Type::Int, Type::Char, Type::Float]),
+        ),
+        (
+            SHOW_CLASS.to_string(),
+            nullary_instances(vec![
+                Type::Int,
+                Type::Float,
+                Type::Char,
+                Type::Bool,
+                ordering_type(),
+                Type::Unit,
+            ]),
         ),
     ])
 }
@@ -591,20 +629,75 @@ fn builtin_class(
     (info, method_info)
 }
 
-/// The built-in classes `Eq a` with `eq : forall a. Eq a => a -> a -> Bool`
-/// and `Eq a => Ord a` with
-/// `compare : forall a. Ord a => a -> a -> Ordering`, as the class and
-/// method tables seeded into every new `TypeEnv`.
+/// The built-in classes `Eq a` with `eq : forall a. Eq a => a -> a -> Bool`,
+/// `Eq a => Ord a` with `compare : forall a. Ord a => a -> a -> Ordering`
+/// and `Show a`, as the class and method tables seeded into every new
+/// `TypeEnv`. `Show` starts without methods: `refresh_show_method`
+/// installs `show` once the string type of a program is known.
 fn builtin_classes() -> (HashMap<String, ClassInfo>, HashMap<String, MethodInfo>) {
     let (eq_class, eq_method) = builtin_class("Eq", &[], "eq", Type::Bool);
     let (ord_class, compare_method) = builtin_class("Ord", &["Eq"], "compare", ordering_type());
+    let show_class = ClassInfo {
+        param: "a".to_string(),
+        param_kind: parlang_core::Kind::Star,
+        methods: Vec::new(),
+        superclasses: Vec::new(),
+    };
     (
-        HashMap::from([("Eq".to_string(), eq_class), ("Ord".to_string(), ord_class)]),
+        HashMap::from([
+            ("Eq".to_string(), eq_class),
+            ("Ord".to_string(), ord_class),
+            (SHOW_CLASS.to_string(), show_class),
+        ]),
         HashMap::from([
             ("eq".to_string(), eq_method),
             ("compare".to_string(), compare_method),
         ]),
     )
+}
+
+/// Name of the built-in `Show` class.
+const SHOW_CLASS: &str = "Show";
+
+/// Name of the built-in `show` method of `Show`.
+const SHOW_METHOD: &str = "show";
+
+/// The scheme `forall a. Show a => a -> string` of the built-in `show`
+/// method, at the program's `string` type, class parameter first.
+fn show_method_scheme(string: Type) -> TypeScheme {
+    let param = TypeVar(0);
+    let ty = Type::Fun(Box::new(Type::Var(param.clone())), Box::new(string));
+    class_method_scheme(SHOW_CLASS, &param, ty)
+}
+
+/// Install, refresh or remove the built-in `show` method of `env` for the
+/// string type of its current `strings`. With a string type, `show` is a
+/// method `forall a. Show a => a -> string` and the only method of the
+/// `Show` class; without one, `show` is no method and using it reports
+/// `NoStringType`. A `show` method declared by a user class is left
+/// alone. Idempotent, so a REPL session may run it before every input.
+fn refresh_show_method(env: &mut TypeEnv) {
+    if env
+        .methods
+        .get(SHOW_METHOD)
+        .is_some_and(|info| info.class != SHOW_CLASS)
+    {
+        return;
+    }
+    let methods = if let Some(scheme) = env.string_type().map(show_method_scheme) {
+        let info = MethodInfo {
+            class: SHOW_CLASS.to_string(),
+            scheme: scheme.clone(),
+        };
+        env.methods.insert(SHOW_METHOD.to_string(), info);
+        vec![(SHOW_METHOD.to_string(), scheme)]
+    } else {
+        env.methods.remove(SHOW_METHOD);
+        Vec::new()
+    };
+    if let Some(class) = env.classes.get_mut(SHOW_CLASS) {
+        class.methods = methods;
+    }
 }
 
 /// Whether `ty` is headed by a type variable (`t` or an applied `t a`).
@@ -980,6 +1073,12 @@ pub enum TypeError {
     /// An `import` reached the type checker; the module loader links imports
     /// away before type checking.
     UnresolvedImport(String),
+    /// The built-in `show` was used, but no data type with one type
+    /// parameter owns both string constructors `cons` and `nil`.
+    NoStringType {
+        cons: String,
+        nil: String,
+    },
 }
 
 impl fmt::Display for TypeError {
@@ -1057,6 +1156,10 @@ impl fmt::Display for TypeError {
             TypeError::UnresolvedImport(path) => write!(
                 f,
                 "unresolved import \"{path}\": imports are linked by the module loader before type checking"
+            ),
+            TypeError::NoStringType { cons, nil } => write!(
+                f,
+                "show needs a string type: no data type with one type parameter has the constructors {cons} and {nil}"
             ),
             TypeError::NoInstance(_)
             | TypeError::AmbiguousConstraint(_)
@@ -2324,7 +2427,7 @@ fn infer_typed(expr: &Expr, env: &mut TypeEnv) -> Result<(TypedExpr, Substitutio
             let (ty, args) = env
                 .lookup_instantiated(name)
                 .or_else(|| env.lookup_method(name))
-                .ok_or_else(|| TypeError::UnboundVariable(name.clone()))?;
+                .ok_or_else(|| env.unbound_variable(name))?;
             Ok(leaf(TypedExprKind::Var(name.clone(), args), ty))
         }
         Expr::BinOp(op, left, right) => infer_binop(*op, left, right, env),
@@ -3259,6 +3362,7 @@ pub fn typecheck_program_typed_with_env(
         }
     }
 
+    refresh_show_method(&mut program_env);
     let decls = collect_typed_decls(program, &mut program_env, &data_kinds)?;
 
     let (typed_body, ty, body_constraints) =
@@ -4495,6 +4599,108 @@ mod tests {
         let shadowed = check_program("let compare = fun x -> x + 1;\ncompare 2");
         assert_eq!(shadowed.ty, Type::Int);
         assert!(shadowed.method_uses.is_empty());
+    }
+
+    /// Declares the `List` type string literals have.
+    const STRING_LIST: &str = "data List a = Nil | Cons a (List a);\n";
+
+    /// The string type of programs starting with `STRING_LIST`.
+    fn list_char() -> Type {
+        Type::SumType("List".to_string(), vec![Type::Char])
+    }
+
+    #[test]
+    fn builtin_show_is_typed_at_the_string_type() {
+        let sources = [
+            "show 42",
+            "show 1.5",
+            "show 'a'",
+            "show true",
+            "show (compare 1 2)",
+            "show ()",
+        ];
+        for source in sources {
+            let program = check_program(&format!("{STRING_LIST}{source}"));
+            assert_eq!(program.ty, list_char(), "{source}");
+            assert_eq!(
+                program.method_uses.first().map(String::as_str),
+                Some("show"),
+                "{source}"
+            );
+        }
+        let poly = [STRING_LIST, "let f = fun x -> show x;\n(f 1, f true)"].concat();
+        let pair = Type::Tuple(vec![list_char(), list_char()]);
+        assert_eq!(check_program(&poly).ty, pair);
+    }
+
+    #[test]
+    fn builtin_show_rejects_functions_and_needs_a_string_type() {
+        let function = program_result(&format!("{STRING_LIST}show (fun x -> x)"));
+        assert!(
+            matches!(&function, Err(TypeError::NoInstance(text)) if text.starts_with("Show ")),
+            "{function:?}"
+        );
+        let missing = program_result("show 42").map(|typed| typed.ty);
+        let expected = TypeError::NoStringType {
+            cons: "Cons".to_string(),
+            nil: "Nil".to_string(),
+        };
+        assert_eq!(missing, Err(expected));
+        let flat = program_result("data Str = Nil | Cons Char Str;\nshow 1").map(|typed| typed.ty);
+        assert!(
+            matches!(flat, Err(TypeError::NoStringType { .. })),
+            "{flat:?}"
+        );
+    }
+
+    #[test]
+    fn builtin_show_class_is_reserved_and_show_shadows() {
+        let duplicate =
+            program_result("class Show a where { display : a -> Int };\n0").map(|typed| typed.ty);
+        assert_eq!(
+            duplicate,
+            Err(TypeError::DuplicateClass("Show".to_string()))
+        );
+        let method_src = [STRING_LIST, "class C a where { show : a -> Int };\n0"].concat();
+        let method = program_result(&method_src).map(|typed| typed.ty);
+        assert_eq!(method, Err(TypeError::DuplicateMethod("show".to_string())));
+        for prefix in ["", STRING_LIST] {
+            let shadowed = check_program(&format!("{prefix}let show = fun x -> x + 1;\nshow 2"));
+            assert_eq!(shadowed.ty, Type::Int, "{prefix}");
+            assert!(shadowed.method_uses.is_empty(), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn user_show_instances_check_against_the_string_type() {
+        let source = [
+            STRING_LIST,
+            "data Color = Red | Green;\ninstance Show Color where { show = fun c -> (match c with | Red -> \"Red\" | Green -> \"Green\") };\nshow Red",
+        ]
+        .concat();
+        assert_eq!(check_program(&source).ty, list_char());
+        let wrong = [
+            STRING_LIST,
+            "data Color = Red;\ninstance Show Color where { show = fun c -> 1 };\n0",
+        ]
+        .concat();
+        assert!(program_result(&wrong).is_err());
+    }
+
+    #[test]
+    fn show_method_follows_the_string_type_across_programs() {
+        let mut env = TypeEnv::new();
+        let without = crate::parser::parse_program("show 1").unwrap();
+        let first = typecheck_program_typed_with_env(&without, &mut env);
+        assert!(
+            matches!(first, Err(TypeError::NoStringType { .. })),
+            "{first:?}"
+        );
+        let with_list = crate::parser::parse_program(&format!("{STRING_LIST}0")).unwrap();
+        typecheck_program_typed_with_env(&with_list, &mut env).unwrap();
+        let later = crate::parser::parse_program("show 1").unwrap();
+        let typed = typecheck_program_typed_with_env(&later, &mut env).unwrap();
+        assert_eq!(typed.ty, list_char());
     }
 
     #[test]
