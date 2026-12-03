@@ -7,6 +7,7 @@ use super::evidence::{
     dictionary_name, dictionary_type, evidence_expr, solve, superclass_field_name, DictError,
 };
 use super::insert::{dictionary_scheme, lambda_all, Inserter};
+use super::show::{show_list_field, with_builtin_show, SHOW_CLASS};
 use crate::typechecker::{apply_subst, apply_subst_constraint, TypeEnv};
 use crate::typed_ast::{TypedDecl, TypedExpr, TypedExprKind, TypedProgram};
 use crate::types::{Constraint, Type, TypeScheme, TypeVar};
@@ -49,6 +50,7 @@ pub fn insert_dictionaries(
         Some(body) if !program.body_constraints.is_empty() => body.ty.clone(),
         _ => program.ty.clone(),
     };
+    let decls = with_builtin_show(env, &program.method_uses, decls, body.as_ref());
     Ok(TypedProgram {
         decls,
         body,
@@ -127,6 +129,14 @@ fn instance_dictionary(
     fields.extend(instance_fields(
         inserter, class_info, head, context, &params, methods, &name,
     )?);
+    if class == SHOW_CLASS {
+        let givens: Vec<(Constraint, String)> = context
+            .iter()
+            .cloned()
+            .zip(params.iter().map(|(param, _)| param.clone()))
+            .collect();
+        fields.extend(show_list_field(env, head, &givens)?);
+    }
     let instance = Constraint {
         class: class.to_string(),
         args: vec![head.clone()],

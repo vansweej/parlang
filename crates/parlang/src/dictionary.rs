@@ -30,6 +30,11 @@
 //!   field of the `Eq` dictionary, and `!=` negates it.
 //! - A trailing body with residual constraints (`body_constraints`) is
 //!   abstracted over their dictionaries in order.
+//! - The built-in `Show` class (module `show`): a program that uses
+//!   `Show` gets a synthetic `Show` class declaration whose methods are
+//!   `show` and the hidden `$showList`, plus one `let` per built-in `Show`
+//!   dictionary it references, right after the declaration of its string
+//!   type. Every `Show` dictionary record ends with a `$showList` field.
 //! - The `$` prefix of `$d`, `$dict_` and `$Dict_` names cannot clash with
 //!   user identifiers.
 //!
@@ -41,6 +46,7 @@ mod erase;
 mod evidence;
 mod insert;
 mod program;
+mod show;
 
 pub use erase::{erase_program, EraseError};
 pub use program::insert_dictionaries;
