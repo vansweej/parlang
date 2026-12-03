@@ -149,7 +149,7 @@ impl Session {
             program: Program {
                 decls,
                 body,
-                ..Program::default()
+                strings: super::rename::root_string_names(&graph, &table, Some(&outer)),
             },
             session: next,
             fixities: graph.fixities,
@@ -429,6 +429,24 @@ mod tests {
             .process(&source, "import \"lib.par\";", &fixities)
             .unwrap();
         assert!(imported.session.has_imports());
+    }
+
+    #[test]
+    fn string_literals_record_the_session_list_names() {
+        let fixities = FixityTable::default();
+        let source = source().with_file(PRELUDE_KEY, PRELUDE_SOURCE);
+        let first = Session::default()
+            .process(&source, "\"ab\"", &fixities)
+            .unwrap();
+        let prelude = crate::ast::StringNames {
+            cons: "#prelude.Cons".to_string(),
+            nil: "#prelude.Nil".to_string(),
+        };
+        assert_eq!(first.program.strings, prelude);
+        let list = "data List a = Nil | Cons a (List a);";
+        let mine = first.session.process(&source, list, &fixities).unwrap();
+        let used = mine.session.process(&source, "\"ab\"", &fixities).unwrap();
+        assert_eq!(used.program.strings, crate::ast::StringNames::default());
     }
 
     #[test]
