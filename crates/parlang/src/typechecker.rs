@@ -2262,7 +2262,7 @@ fn infer_type_alias(
     ))
 }
 
-/// Build a leaf typed node (literal / `Var` / resolved `Load`) with no
+/// Build a leaf typed node (literal / `Var`) with no
 /// substitution to compose.
 fn leaf(kind: TypedExprKind, ty: Type) -> (TypedExpr, Substitution) {
     (TypedExpr { kind, ty }, HashMap::new())

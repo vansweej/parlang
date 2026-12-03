@@ -208,12 +208,12 @@ where
     ))
 }
 
-/// Parse a raw string for use in `load` expressions (file paths)
+/// Parse a raw string for use in `import` declarations (module paths)
 ///
 /// Unlike `string_literal()`, this parser returns a `String` directly without
 /// desugaring and does not process escape sequences. This is specifically for
-/// parsing file paths in `load "filepath" in expr` expressions, where we need
-/// the literal string value to open the file.
+/// parsing the module paths of `import "path"` declarations, where we need
+/// the literal string value to resolve the file.
 ///
 /// Use `string_literal()` for string literals in expressions that should desugar
 /// to `List Char`.

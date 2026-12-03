@@ -90,9 +90,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns a [`ModuleError`] when an import cannot be loaded or uses
-    /// `load` in its body, a reference is ambiguous or names an unknown
-    /// qualifier, or the input defines a
+    /// Returns a [`ModuleError`] when an import cannot be loaded, a reference
+    /// is ambiguous or names an unknown qualifier, or the input defines a
     /// type, constructor or class that an import provides
     /// ([`ModuleError::ImportedRedefinition`]).
     pub fn process(

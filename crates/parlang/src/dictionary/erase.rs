@@ -56,8 +56,7 @@ impl std::error::Error for EraseError {}
 ///
 /// # Errors
 ///
-/// `UnexpectedInstance` when an `instance` declaration is left, and `Load`
-/// when the program contains a `load` expression.
+/// `UnexpectedInstance` when an `instance` declaration is left.
 pub fn erase_program(program: &TypedProgram) -> Result<Program, EraseError> {
     let mut eraser = Eraser::default();
     let mut decls = Vec::with_capacity(program.decls.len());

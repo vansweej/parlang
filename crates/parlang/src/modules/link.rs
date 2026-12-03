@@ -174,9 +174,8 @@ impl Linked {
 /// # Errors
 ///
 /// Returns [`ModuleError::UnknownQualifier`] for a qualifier that names no
-/// import alias, [`ModuleError::NotInScope`] or [`ModuleError::AmbiguousName`] for
-/// an unresolved or ambiguous reference, and [`ModuleError::LoadInModule`]
-/// when a module of a multi-module graph uses `load`.
+/// import alias, and [`ModuleError::NotInScope`] or [`ModuleError::AmbiguousName`]
+/// for an unresolved or ambiguous reference.
 pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
     if let [only] = graph.modules.as_slice() {
         return Ok(Linked {

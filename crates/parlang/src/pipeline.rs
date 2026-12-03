@@ -66,9 +66,7 @@ fn with_newline(mut text: String) -> String {
 /// `program`: the dictionary translation of `typed`, erased back to an
 /// untyped `Program`, when dictionary insertion changed anything or `typed`
 /// declares a class (erasure drops `class` declarations, which the surface
-/// evaluator rejects); else `program` itself. A translation containing
-/// `load` also keeps `program`,
-/// because the untyped loaded body never receives dictionaries.
+/// evaluator rejects); else `program` itself.
 ///
 /// `env` is the type environment `typed` was checked in, after checking.
 ///

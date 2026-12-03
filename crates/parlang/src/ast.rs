@@ -35,7 +35,6 @@
 /// - Type aliases: `TypeAlias(name, type_expr, body)`
 /// - Sum types: `SumType(name, params, constructors, body)`
 /// - Constructors: `Constructor(name, args)`
-/// - Library loading: `Load(filepath, body)`
 ///
 /// # Pattern Matching
 ///

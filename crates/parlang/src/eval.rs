@@ -404,10 +404,9 @@ pub enum EvalError {
     /// Evaluation exceeded the non-tail recursion policy limit.
     RecursionLimit,
     /// A `class`/`instance` declaration reached the evaluator untranslated,
-    /// e.g. in a `load`ed library, which skips type checking and dictionary
+    /// i.e. a program evaluated without type checking and dictionary
     /// insertion. The payload names it, e.g. `class Eq`. Front ends run the
-    /// erased dictionary translation instead; this stays for the untyped
-    /// `load` path (ADR 0013).
+    /// erased dictionary translation instead (ADR 0013).
     ClassesNotExecutable(String),
 }
 
@@ -670,13 +669,12 @@ fn pattern_binds(pattern: &Pattern, name: &str) -> bool {
 
 /// Extract bindings from nested let expressions
 /// This walks through the AST and extracts all top-level let bindings.
-/// Used by the REPL to persist function definitions and library loads across evaluations.
+/// Used by the REPL to persist function definitions across evaluations.
 ///
 /// # Errors
 ///
 /// Returns an error if:
 /// - Evaluation of a let binding value fails
-/// - Loading a library file fails (file not found or parse error)
 /// - A binding value causes a type error or other evaluation error
 pub fn extract_bindings(expr: &Expr, env: &Environment) -> Result<Environment, EvalError> {
     match expr {
@@ -1136,8 +1134,8 @@ pub fn eval(expr: &Expr, env: &Environment) -> Result<Value, EvalError> {
     eval_inner(expr, env, 0)
 }
 
-// `extract_bindings`, `extend_env_with_program`, and load evaluation re-enter through
-// public `eval` at depth zero; deeply nested top-level lets or loads remain out of scope.
+// `extract_bindings` and `extend_env_with_program` re-enter through public `eval`
+// at depth zero; deeply nested top-level lets remain out of scope.
 fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, EvalError> {
     #[cfg(test)]
     let max_depth = EVAL_DEPTH_LIMIT_OVERRIDE

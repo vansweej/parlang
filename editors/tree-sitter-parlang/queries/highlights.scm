@@ -1,7 +1,6 @@
 ["let" "in" "data" "type" "class" "instance" "where" "do" "infix" "infixl" "infixr"] @keyword
 ["if" "then" "else" "match" "with"] @keyword.conditional
 ["fun" "rec"] @keyword.function
-"load" @keyword.import
 ["import" "module" "qualified" "hiding" "as"] @keyword.import
 (boolean) @boolean
 (integer) @number

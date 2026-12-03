@@ -17,8 +17,7 @@ pub struct TypedExpr {
     pub ty: Type,
 }
 
-/// Typed mirror of [`crate::ast::Expr`]. Children are typed; see module docs
-/// for the `Load` exception.
+/// Typed mirror of [`crate::ast::Expr`]. Children are typed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypedExprKind {
     Int(i64),
