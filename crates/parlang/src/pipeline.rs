@@ -1106,6 +1106,56 @@ mod tests {
         assert_eq!(class_value(&src), "17");
     }
 
+    /// A polymorphic `maximum` over the built-in `Ord`.
+    const MAXIMUM: &str = "let maximum = fun x -> fun y -> if x < y then y else x;\n";
+
+    #[test]
+    fn builtin_ord_runs_at_base_types_on_both_evaluators() {
+        let ints = format!("{MAXIMUM}maximum 3 7 + maximum 9 4");
+        assert_eq!(class_value(&ints), "16");
+        let chars = format!("{MAXIMUM}if maximum 'a' 'b' == 'b' then 1 else 0");
+        assert_eq!(class_value(&chars), "1");
+        let cmp = "match compare 'a' 'b' with | LT -> 1 | EQ -> 2 | GT -> 3";
+        assert_eq!(class_value(cmp), "1");
+        let floats = "let atMost = fun x -> fun y -> x <= y;\n\
+            let atLeast = fun x -> fun y -> x >= y;\n\
+            (if atMost 1.5 2.5 then 1 else 0) + (if atLeast 1.5 2.5 then 10 else 0) + (if atMost 2.5 2.5 then 100 else 0)";
+        assert_eq!(class_value(floats), "101");
+        let both = "let rank = fun x -> fun y -> if x == y then 0 else if x < y then 1 else 2;\n\
+            rank 3 3 + rank 1 2 * 10 + rank 'b' 'a' * 100";
+        assert_eq!(class_value(both), "210");
+    }
+
+    #[test]
+    fn builtin_ordering_values_run_without_compare() {
+        let from_compare = "data W = W Ordering;\n\
+            match W (compare 2 1) with | W o -> (match o with | LT -> 1 | EQ -> 2 | GT -> 3)";
+        assert_eq!(class_value(from_compare), "3");
+        let from_ctor = "data W = W Ordering;\n\
+            match W GT with | W o -> (match o with | LT -> 1 | EQ -> 2 | GT -> 3)";
+        assert_eq!(class_value(from_ctor), "3");
+        let annotated =
+            "let rank = fun (o : Ordering) -> (match o with | LT -> 1 | EQ -> 2 | GT -> 3);\n\
+            rank EQ";
+        assert_eq!(class_value(annotated), "2");
+    }
+
+    /// `Box` with user `Eq` and `Ord` instances; `compare` delegates to `Int`.
+    const BOX_ORD: &str = "data Box = MkBox Int;\n\
+        instance Eq Box where { eq = fun x -> fun y -> (match x with | MkBox p -> (match y with | MkBox q -> p == q)) };\n\
+        instance Ord Box where { compare = fun x -> fun y -> (match x with | MkBox p -> (match y with | MkBox q -> compare p q)) };\n";
+
+    #[test]
+    fn user_ord_instance_drives_ordering_operators() {
+        let ops = format!(
+            "{BOX_ORD}(if MkBox 1 < MkBox 2 then 1 else 0) + (if MkBox 2 <= MkBox 2 then 10 else 0) + (if MkBox 3 > MkBox 4 then 100 else 0) + (if MkBox 3 >= MkBox 4 then 1000 else 0)"
+        );
+        assert_eq!(class_value(&ops), "11");
+        let poly =
+            format!("{BOX_ORD}{MAXIMUM}match maximum (MkBox 1) (MkBox 5) with | MkBox v -> v");
+        assert_eq!(class_value(&poly), "5");
+    }
+
     /// `Option`, `List`, the `Functor` to `Applicative` to `Monad` chain with
     /// its six instances, and the `append`, `sumList`, `digits` and `getOr`
     /// helpers.
