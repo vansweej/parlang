@@ -89,6 +89,9 @@ pub struct Scope {
     pub unqualified: Names,
     /// Names usable as `M.name`, per alias.
     pub qualified: BTreeMap<String, Names>,
+    /// Names usable without a qualifier only when neither the module itself
+    /// nor any explicit import provides them: the implicitly imported prelude.
+    pub fallback: Names,
 }
 
 /// One import paired with its resolved target.

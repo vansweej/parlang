@@ -8,10 +8,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ast::{Decl, Expr, Program};
+use crate::ast::{Decl, Expr, Program, TypeAnnotation};
 
-use super::rename::rename_module;
-use super::{Interface, ModuleError, ModuleGraph, Origin};
+use super::rename::{references, rename_module};
+use super::{own_interface, Interface, ModuleError, ModuleGraph, Origin, PRELUDE_KEY};
 
 /// A namespace of linked names.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,7 +169,10 @@ impl Linked {
 /// Links `graph` into one program. Every module's declarations are renamed
 /// to linked names and concatenated in graph order without `module`,
 /// `import` and fixity declarations. The body is the root's renamed body.
-/// A graph of one module links to its program unchanged.
+/// Prelude declarations that no other module reaches are dropped first. A
+/// graph of one module links to its program unchanged, and so does a graph
+/// whose only other module is a prelude nothing reaches, unless the root
+/// imports it explicitly.
 ///
 /// # Errors
 ///
@@ -177,9 +180,24 @@ impl Linked {
 /// import alias, and [`ModuleError::NotInScope`] or [`ModuleError::AmbiguousName`]
 /// for an unresolved or ambiguous reference.
 pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
-    if let [only] = graph.modules.as_slice() {
+    let shaken = shake_prelude(graph)?;
+    let (graph, unused_prelude) = match &shaken {
+        Some((shaken, kept)) => (shaken, *kept == 0),
+        None => (graph, false),
+    };
+    let live = graph
+        .modules
+        .len()
+        .saturating_sub(usize::from(unused_prelude));
+    let imports = graph.root().is_some_and(|root| {
+        root.program
+            .decls
+            .iter()
+            .any(|decl| matches!(decl, Decl::Import(_)))
+    });
+    if let (1, false, Some(root)) = (live, imports, graph.root()) {
         return Ok(Linked {
-            program: only.program.clone(),
+            program: root.program.clone(),
             renamed: BTreeMap::new(),
         });
     }
@@ -195,6 +213,110 @@ pub fn link(graph: &ModuleGraph) -> Result<Linked, ModuleError> {
         program: Program { decls, body },
         renamed: table.renamed(graph),
     })
+}
+
+/// The graph with the declarations of the prelude (the module keyed
+/// [`PRELUDE_KEY`]) cut down to the ones the other modules reach,
+/// transitively, plus how many it keeps; `None` without a prelude. A module
+/// whose references cannot be collected reaches nothing; linking it for
+/// real reports its error.
+fn shake_prelude(graph: &ModuleGraph) -> Result<Option<(ModuleGraph, usize)>, ModuleError> {
+    let Some(prelude) = graph
+        .modules
+        .iter()
+        .position(|module| module.key == PRELUDE_KEY)
+    else {
+        return Ok(None);
+    };
+    let table = LinkTable::new(graph);
+    let mut reached = BTreeSet::new();
+    for index in 0..graph.modules.len() {
+        if index != prelude {
+            for uses in references(graph, &table, index).unwrap_or_default() {
+                reached.extend(uses.into_iter().filter(|origin| origin.module == prelude));
+            }
+        }
+    }
+    let module = &graph.modules[prelude];
+    let uses = references(graph, &table, prelude)?;
+    let decls = &module.program.decls;
+    let mut kept = vec![false; decls.len()];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (index, decl) in decls.iter().enumerate() {
+            if kept[index] || !is_live(decl, prelude, &module.own, &reached) {
+                continue;
+            }
+            kept[index] = true;
+            changed = true;
+            let names = defined_names(decl).into_iter();
+            reached.extend(names.map(|name| Origin::new(prelude, name)));
+            for origin in uses.get(index).into_iter().flatten() {
+                if origin.module == prelude {
+                    reached.insert(origin.clone());
+                }
+            }
+        }
+    }
+    let program = Program {
+        decls: decls
+            .iter()
+            .zip(&kept)
+            .filter(|(_, keep)| **keep)
+            .map(|(decl, _)| decl.clone())
+            .collect(),
+        body: None,
+    };
+    let count = program.decls.len();
+    let mut shaken = graph.clone();
+    if let Some(target) = shaken.modules.get_mut(prelude) {
+        target.own = own_interface(prelude, &program);
+        target.program = program;
+    }
+    Ok(Some((shaken, count)))
+}
+
+/// The names prelude declaration `decl` defines: a value, an alias, a data
+/// type with its constructors, or a class with its methods.
+fn defined_names(decl: &Decl) -> Vec<&str> {
+    match decl {
+        Decl::Let { name, .. } | Decl::TypeAlias { name, .. } => vec![name.as_str()],
+        Decl::Data {
+            name, constructors, ..
+        } => std::iter::once(name.as_str())
+            .chain(constructors.iter().map(|(ctor, _)| ctor.as_str()))
+            .collect(),
+        Decl::Class { name, methods, .. } => std::iter::once(name.as_str())
+            .chain(methods.iter().map(|(method, _)| method.as_str()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether prelude declaration `decl` is reached: an instance when its class
+/// and its head type are each reached or not the prelude's own (`own`);
+/// anything else through any name it defines.
+fn is_live(decl: &Decl, prelude: usize, own: &Interface, reached: &BTreeSet<Origin>) -> bool {
+    let hit = |name: &str| reached.contains(&Origin::new(prelude, name));
+    match decl {
+        Decl::Instance { class, head, .. } => {
+            let head_live = match head_type(head) {
+                Some(ty) => !own.types.contains_key(ty) || hit(ty),
+                None => true,
+            };
+            (!own.classes.contains_key(class) || hit(class)) && head_live
+        }
+        _ => defined_names(decl).into_iter().any(hit),
+    }
+}
+
+/// The type constructor at the head of an instance head, if any.
+fn head_type(head: &TypeAnnotation) -> Option<&str> {
+    match head {
+        TypeAnnotation::Concrete(name) | TypeAnnotation::App(name, _) => Some(name.as_str()),
+        _ => None,
+    }
 }
 
 /// Everything module `own`/`program` defines: its interface entities plus
