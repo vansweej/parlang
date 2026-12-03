@@ -663,12 +663,12 @@ mod tests {
 
     #[test]
     fn instance_methods_follow_their_class() {
-        let lib = "class Show a where { show : a -> Int };";
-        let root = "import \"lib.par\";\nlet show = 5;\n\
-                    instance Show Int where { show = fun x -> x };\nshow";
+        let lib = "class Describe a where { describe : a -> Int };";
+        let root = "import \"lib.par\";\nlet describe = 5;\n\
+                    instance Describe Int where { describe = fun x -> x };\ndescribe";
         let text = ok(lib, root);
-        assert_eq!(text.matches("\"#lib.show\"").count(), 2);
-        assert!(text.contains("name: \"show\""));
+        assert_eq!(text.matches("\"#lib.describe\"").count(), 2);
+        assert!(text.contains("name: \"describe\""));
     }
 
     #[test]
