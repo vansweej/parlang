@@ -1018,6 +1018,60 @@ fn builtin_constructor(name: &str) -> Option<ConstructorInfo> {
     })
 }
 
+/// The built-in `Show` text primitives (TM-8b): reserved `$`-prefixed
+/// constructor names emitted only by generated code (the parser cannot
+/// produce them). `$show_len v` and `$show_at v i` give the length and
+/// `i`-th char of the `show` text of an `Int`, `Float` or `Char`;
+/// `$show_str_len c` and `$show_str_at c i` cover `c` escaped inside a
+/// shown string. Mirrors the Core machine. Returns `Ok(None)` for any other
+/// constructor name.
+fn eval_show_prim(
+    name: &str,
+    args: &[Expr],
+    env: &Environment,
+    depth: usize,
+) -> Result<Option<Value>, EvalError> {
+    let Some((indexed, in_string)) = parlang_core::show_text::prim_shape(name) else {
+        return Ok(None);
+    };
+    let expected = if indexed { 2 } else { 1 };
+    if args.len() != expected {
+        return Err(EvalError::ConstructorArityMismatch(
+            name.to_string(),
+            expected,
+            args.len(),
+        ));
+    }
+    let subject = eval_inner(&args[0], env, depth + 1)?;
+    let text = match (in_string, &subject) {
+        (false, Value::Int(n)) => parlang_core::show_text::int_text(*n),
+        (false, Value::Float(x)) => parlang_core::show_text::float_text(*x),
+        (false, Value::Char(c)) => parlang_core::show_text::char_text(*c),
+        (true, Value::Char(c)) => parlang_core::show_text::string_char_text(*c),
+        _ => {
+            return Err(EvalError::TypeError(format!(
+                "{name} cannot show {subject}"
+            )))
+        }
+    };
+    if !indexed {
+        return parlang_core::show_text::text_len(&text)
+            .map(|n| Some(Value::Int(n)))
+            .ok_or_else(|| EvalError::TypeError(format!("{name}: text too long")));
+    }
+    let index = match eval_inner(&args[1], env, depth + 1)? {
+        Value::Int(index) => index,
+        other => {
+            return Err(EvalError::TypeError(format!(
+                "{name} expects an Int index, got {other}"
+            )));
+        }
+    };
+    parlang_core::show_text::text_at(&text, index)
+        .map(|c| Some(Value::Char(c)))
+        .ok_or_else(|| EvalError::IndexOutOfBounds(format!("{name} index {index}")))
+}
+
 /// Evaluate a sum-type constructor application (extracted from `eval` to
 /// keep its line count down).
 fn eval_constructor(
@@ -1026,6 +1080,9 @@ fn eval_constructor(
     env: &Environment,
     depth: usize,
 ) -> Result<Value, EvalError> {
+    if let Some(value) = eval_show_prim(ctor_name, args, env, depth)? {
+        return Ok(value);
+    }
     // Look up constructor info, then the built-in `Ordering` constructors
     let ctor_info = env
         .lookup_constructor(ctor_name)
@@ -1427,6 +1484,42 @@ fn eval_binop(op: BinOp, left: Value, right: Value) -> Result<Value, EvalError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_text_primitives_evaluate() {
+        let env = Environment::new();
+        let show =
+            |name: &str, args: Vec<Expr>| eval(&Expr::Constructor(name.to_string(), args), &env);
+        assert_eq!(show("$show_len", vec![Expr::Int(-5)]), Ok(Value::Int(2)));
+        assert_eq!(
+            show("$show_at", vec![Expr::Int(-5), Expr::Int(0)]),
+            Ok(Value::Char('-'))
+        );
+        assert_eq!(show("$show_len", vec![Expr::Float(1.0)]), Ok(Value::Int(3)));
+        assert_eq!(
+            show("$show_at", vec![Expr::Char('a'), Expr::Int(0)]),
+            Ok(Value::Char('\''))
+        );
+        assert_eq!(show("$show_len", vec![Expr::Char('\n')]), Ok(Value::Int(4)));
+        assert_eq!(
+            show("$show_str_len", vec![Expr::Char('"')]),
+            Ok(Value::Int(2))
+        );
+        assert_eq!(
+            show("$show_str_len", vec![Expr::Char('\'')]),
+            Ok(Value::Int(1))
+        );
+        assert!(matches!(
+            show("$show_at", vec![Expr::Int(7), Expr::Int(1)]),
+            Err(EvalError::IndexOutOfBounds(_))
+        ));
+        assert!(matches!(
+            show("$show_str_len", vec![Expr::Int(7)]),
+            Err(EvalError::TypeError(_))
+        ));
+        // `$` is an operator character: source text cannot name these primitives.
+        assert!(crate::parser::parse_expr("$show_len 1").is_err());
+    }
 
     #[test]
     fn test_eval_int() {

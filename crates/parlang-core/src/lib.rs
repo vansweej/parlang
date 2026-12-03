@@ -8,7 +8,8 @@
 //! record a step-by-step [`trace`]: see [`eval`], [`run`], [`Value`],
 //! [`Environment`], and [`EvalError`]. Branching and primitives use reserved
 //! constructor names dispatched by the machine (`if`, `+`, `-`, `*`, `/`, `<`,
-//! `eq`); recursion uses [`Value::RecClosure`]. Strings are `List Char` under
+//! `eq`, and the `Show` text primitives of the `show_text` module);
+//! recursion uses [`Value::RecClosure`]. Strings are `List Char` under
 //! ADR 0002's `Cons`/`Nil` encoding (see `docs/adr/0004-core-char-and-strings.md`).
 //! The evaluation model is
 //! specified in `docs/CORE_OPERATIONAL_SEMANTICS.md` and
@@ -51,6 +52,7 @@ pub mod eligibility;
 pub use eligibility::{check_function, EligibilityError, Report, Rule, Violation};
 pub mod render;
 pub use render::render_value;
+pub mod show_text;
 // core-modules: phase5
 /// Returns the crate's semantic version string.
 #[must_use]
