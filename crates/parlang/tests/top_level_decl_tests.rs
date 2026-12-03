@@ -143,13 +143,13 @@ fn class_declaration_parses_superclass_contexts() {
     };
     assert_eq!(superclasses, vec![("Eq".to_string(), "a".to_string())]);
     let Decl::Class { superclasses, .. } =
-        single_parsed_decl("class (Eq a, Show a) => C a where { c : a -> Int };")
+        single_parsed_decl("class (Eq a, Describe a) => C a where { c : a -> Int };")
     else {
         panic!("expected a class declaration");
     };
     let expected = vec![
         ("Eq".to_string(), "a".to_string()),
-        ("Show".to_string(), "a".to_string()),
+        ("Describe".to_string(), "a".to_string()),
     ];
     assert_eq!(superclasses, expected);
     assert!(parse_program("class Eq a => where {};").is_err());
@@ -307,8 +307,8 @@ fn redeclaring_the_builtin_eq_class_is_rejected() {
 #[test]
 fn parsed_user_class_program_is_rejected_by_the_evaluator() {
     assert_eq!(
-        run("class Show a where { show : a -> Int }; 1"),
-        Err("type classes are not executable yet: class Show".to_string())
+        run("class Describe a where { describe : a -> Int }; 1"),
+        Err("type classes are not executable yet: class Describe".to_string())
     );
 }
 
@@ -458,16 +458,16 @@ fn class_declaration_renders_in_typed_text_and_dot() {
 #[test]
 fn repl_api_persists_class_declarations() {
     let mut type_env = TypeEnv::new();
-    let declaration = parse_program("class Show a where { show : a -> Int };").unwrap();
+    let declaration = parse_program("class Describe a where { describe : a -> Int };").unwrap();
     assert_eq!(
         typecheck_program_with_env(&declaration, &mut type_env),
         Ok(parlang::Type::Int)
     );
-    let use_site = parse_program("let g = fun x -> show x;").unwrap();
+    let use_site = parse_program("let g = fun x -> describe x;").unwrap();
     assert!(typecheck_program_with_env(&use_site, &mut type_env).is_ok());
     assert_eq!(
         typecheck_program_with_env(&declaration, &mut type_env),
-        Err(TypeError::DuplicateClass("Show".to_string()))
+        Err(TypeError::DuplicateClass("Describe".to_string()))
     );
 }
 
