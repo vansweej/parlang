@@ -3402,7 +3402,7 @@ mod tests {
         assert_eq!(methods[1].0, "size");
     }
 
-    const ORD_CLASS: &str = "class Eq a => Ord a where { lte : a -> a -> Bool };\n";
+    const ORD_CLASS: &str = "class Eq a => Leq a where { lte : a -> a -> Bool };\n";
 
     fn check_error(source: &str) -> Option<TypeError> {
         let program = crate::parser::parse_program(source).unwrap();
@@ -3420,14 +3420,14 @@ mod tests {
 
     #[test]
     fn superclass_context_errors() {
-        let unknown = check_error("class Nope a => Ord a where { lte : a -> a -> Bool };\n0");
+        let unknown = check_error("class Nope a => Leq a where { lte : a -> a -> Bool };\n0");
         assert_eq!(unknown, Some(TypeError::UnknownClass("Nope".to_string())));
-        let selfref = check_error("class Ord a => Ord a where { lte : a -> a -> Bool };\n0");
-        assert_eq!(selfref, Some(TypeError::UnknownClass("Ord".to_string())));
-        let other_var = check_error("class Eq b => Ord a where { lte : a -> a -> Bool };\n0");
+        let selfref = check_error("class Leq a => Leq a where { lte : a -> a -> Bool };\n0");
+        assert_eq!(selfref, Some(TypeError::UnknownClass("Leq".to_string())));
+        let other_var = check_error("class Eq b => Leq a where { lte : a -> a -> Bool };\n0");
         let expected = TypeError::InvalidSuperclassContext("Eq b".to_string());
         assert_eq!(other_var, Some(expected));
-        let twice = check_error("class (Eq a, Eq a) => Ord a where { lte : a -> a -> Bool };\n0");
+        let twice = check_error("class (Eq a, Eq a) => Leq a where { lte : a -> a -> Bool };\n0");
         let expected = TypeError::InvalidSuperclassContext("Eq a".to_string());
         assert_eq!(twice, Some(expected));
         let kind = check_error("class Eq f => Wrap f where { unwrap : f Int -> Int };\n0");
@@ -3440,7 +3440,7 @@ mod tests {
     fn instance_requires_superclass_instance() {
         let source = format!(
             "{ORD_CLASS}data Box a = Box a;\n\
-             instance Ord (Box a) where {{ lte = fun x -> fun y -> true }};\n0"
+             instance Leq (Box a) where {{ lte = fun x -> fun y -> true }};\n0"
         );
         let err = check_error(&source);
         assert!(
@@ -3453,7 +3453,7 @@ mod tests {
     fn superclass_instance_must_come_first_in_source_order() {
         let source = format!(
             "{ORD_CLASS}data Box a = Box a;\n\
-             instance Ord a => Ord (Box a) where {{ lte = fun x -> fun y -> true }};\n\
+             instance Leq a => Leq (Box a) where {{ lte = fun x -> fun y -> true }};\n\
              instance Eq a => Eq (Box a) where {{ eq = fun x -> fun y -> true }};\n0"
         );
         let err = check_error(&source);
@@ -3467,10 +3467,10 @@ mod tests {
     fn superclass_is_entailed_inside_instance_methods() {
         let source = format!(
             "{ORD_CLASS}data Box a = Box a;\n\
-             instance Ord Int where {{ lte = fun x -> fun y -> x <= y }};\n\
+             instance Leq Int where {{ lte = fun x -> fun y -> x <= y }};\n\
              instance Eq a => Eq (Box a) where {{ eq = fun x -> fun y -> \
              (match x with | Box p -> (match y with | Box q -> eq p q)) }};\n\
-             instance Ord a => Ord (Box a) where {{ lte = fun x -> fun y -> \
+             instance Leq a => Leq (Box a) where {{ lte = fun x -> fun y -> \
              (match x with | Box p -> (match y with | Box q -> \
              if eq p q then true else lte p q)) }};\n0"
         );
