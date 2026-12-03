@@ -1,0 +1,8 @@
+-- The ParLang prelude. Every module outside the standard library imports
+-- it implicitly; its names only fill what a module neither defines nor
+-- imports. An explicit import of "prelude.par" (selective, hiding or
+-- qualified) replaces the implicit one.
+
+data List a = Nil | Cons a (List a);
+
+data Option a = None | Some a;

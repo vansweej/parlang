@@ -13,9 +13,16 @@ use std::path::{Path, PathBuf};
 /// Prefix of the keys of embedded standard-library modules.
 pub(super) const STD_PREFIX: &str = "std:";
 
-/// The embedded standard library as `(path, source)` pairs; filled by the
-/// prelude milestone.
-pub const STD_MODULES: &[(&str, &str)] = &[];
+/// Key of the embedded prelude. Every module outside the standard library
+/// imports it implicitly (by this key) unless one of its own imports
+/// resolves to this key.
+pub const PRELUDE_KEY: &str = "std:prelude.par";
+
+/// Source text of the embedded prelude.
+pub const PRELUDE_SOURCE: &str = include_str!("../../std/prelude.par");
+
+/// The embedded standard library as `(path, source)` pairs.
+pub const STD_MODULES: &[(&str, &str)] = &[("prelude.par", PRELUDE_SOURCE)];
 
 /// Resolves import paths to module keys and reads module text.
 pub trait ModuleSource {
@@ -319,6 +326,19 @@ mod tests {
         assert_eq!(source.resolve(None, "missing.par"), None);
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_prelude_is_embedded_under_its_key() {
+        assert_eq!(PRELUDE_KEY, format!("{STD_PREFIX}prelude.par"));
+        let source = FsSource::new(std::env::temp_dir(), Vec::new());
+        assert_eq!(source.read(PRELUDE_KEY), Ok(PRELUDE_SOURCE.to_string()));
+        assert_eq!(
+            source
+                .resolve(Some("std:other.par"), "prelude.par")
+                .as_deref(),
+            Some(PRELUDE_KEY)
+        );
     }
 
     #[test]
