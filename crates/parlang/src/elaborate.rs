@@ -441,6 +441,14 @@ impl Elab {
         name: &str,
         args: &[TypedExpr],
     ) -> Result<Term, ElabError> {
+        // The built-in `Show` text primitives take no type arguments.
+        if parlang_core::show_text::prim_shape(name).is_some() {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.elab_expr(arg)?);
+            }
+            return Ok(builder::con(name, values)?);
+        }
         let Type::SumType(type_name, sum_args) = ty else {
             return Err(unsupported("constructor", "constructor without data type"));
         };
@@ -1087,6 +1095,24 @@ mod tests {
         let b = V::Con("Cons".to_string(), vec![V::Char('b'), nil]);
         let ab = V::Con("Cons".to_string(), vec![V::Char('a'), b]);
         assert_eq!(run_src("data List a = Nil | Cons a (List a);\n\"ab\""), ab);
+    }
+
+    /// A `Show` text primitive elaborates without type arguments and runs.
+    #[test]
+    fn show_text_primitive_elaborates_untyped() {
+        let mut elab = Elab::default();
+        let subject = TypedExpr {
+            kind: K::Int(42),
+            ty: Type::Int,
+        };
+        let prim = TypedExpr {
+            kind: K::Constructor("$show_len".to_string(), vec![subject]),
+            ty: Type::Int,
+        };
+        let term = elab.elab_expr(&prim).expect("elaborates");
+        let value =
+            parlang_core::eval(&term, &parlang_core::Environment::new()).expect("evaluates");
+        assert_eq!(value, parlang_core::Value::Int(2));
     }
 
     /// A binding with an `Eq` constraint needs dictionary passing, so
