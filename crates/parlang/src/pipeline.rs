@@ -1105,4 +1105,97 @@ mod tests {
         let src = format!("{ORD_DECLS}{TOP_DECLS}top (MkBox 5) + top 3");
         assert_eq!(class_value(&src), "17");
     }
+
+    /// `Option`, `List`, the `Functor` to `Applicative` to `Monad` chain with
+    /// its six instances, and the `append`, `sumList`, `digits` and `getOr`
+    /// helpers.
+    const CHAIN_DECLS: &str = "data Option a = None | Some a;\n\
+        data List a = Nil | Cons a (List a);\n\
+        class Functor f where { map : (a -> b) -> f a -> f b };\n\
+        class Functor f => Applicative f where { pure : a -> f a; ap : f (a -> b) -> f a -> f b };\n\
+        class Applicative m => Monad m where { bind : m a -> (a -> m b) -> m b };\n\
+        let append = rec app -> fun xs -> fun ys -> (match xs with | Nil -> ys | Cons h t -> Cons h (app t ys));\n\
+        let sumList = rec s -> fun xs -> (match xs with | Nil -> 0 | Cons h t -> h + s t);\n\
+        let digits = rec d -> fun acc -> fun xs -> (match xs with | Nil -> acc | Cons h t -> d (acc * 10 + h) t);\n\
+        let getOr = fun d -> fun o -> (match o with | None -> d | Some v -> v);\n\
+        instance Functor Option where { map = fun g -> fun o -> (match o with | None -> None | Some v -> Some (g v)) };\n\
+        instance Functor List where { map = fun g -> fun xs -> (match xs with | Nil -> Nil | Cons h t -> Cons (g h) (map g t)) };\n\
+        instance Applicative Option where { pure = fun x -> Some x; ap = fun mf -> fun mx -> (match mf with | None -> None | Some g -> map g mx) };\n\
+        instance Applicative List where { pure = fun x -> Cons x Nil; ap = fun fs -> fun xs -> (match fs with | Nil -> Nil | Cons g rest -> append (map g xs) (ap rest xs)) };\n\
+        instance Monad Option where { bind = fun o -> fun k -> (match o with | None -> None | Some v -> k v) };\n\
+        instance Monad List where { bind = fun xs -> fun k -> (match xs with | Nil -> Nil | Cons h t -> append (k h) (bind t k)) };\n";
+
+    /// `Wrap f` with `Functor`, `Applicative` and `Monad` instances under
+    /// contexts: each superclass field comes from the context one hop up, and
+    /// `bind` uses `map` on `f`, two hops up from `Monad f`.
+    const WRAP_DECLS: &str = "data Wrap f a = MkWrap (f a);\n\
+        instance Functor f => Functor (Wrap f) where { map = fun g -> fun w -> (match w with | MkWrap x -> MkWrap (map g x)) };\n\
+        instance Applicative f => Applicative (Wrap f) where { pure = fun x -> MkWrap (pure x); ap = fun wg -> fun wx -> (match wg with | MkWrap fg -> (match wx with | MkWrap fx -> MkWrap (ap fg fx))) };\n\
+        instance Monad f => Monad (Wrap f) where { bind = fun w -> fun k -> (match w with | MkWrap x -> MkWrap (bind (map k x) (fun r -> (match r with | MkWrap y -> y)))) };\n\
+        let unwrap = fun w -> (match w with | MkWrap x -> x);\n";
+
+    #[test]
+    fn core_runs_chain_do_with_pure() {
+        let src = format!(
+            "{CHAIN_DECLS}getOr 0 (do {{ x <- Some 3; y <- Some 4; pure (x + y) }}) + getOr 100 (do {{ x <- None; pure (x + 1) }}) + sumList (do {{ x <- Cons 1 (Cons 2 Nil); y <- Cons 10 (Cons 20 Nil); pure (x + y) }})"
+        );
+        assert_eq!(class_value(&src), "173");
+    }
+
+    #[test]
+    fn core_runs_chain_ap_in_order() {
+        let src = format!(
+            "{CHAIN_DECLS}digits 0 (ap (Cons (fun x -> x + 1) (Cons (fun x -> x * 2) Nil)) (Cons 1 (Cons 3 Nil))) + getOr 0 (ap (Some (fun x -> x * 2)) (Some 21)) * 10000"
+        );
+        assert_eq!(class_value(&src), "422426");
+    }
+
+    #[test]
+    fn core_runs_a_function_over_the_chain() {
+        let src = format!(
+            "{CHAIN_DECLS}let pairUp = fun m -> fun n -> bind m (fun x -> bind n (fun y -> pure (x * 10 + y)));\ngetOr 0 (pairUp (Some 1) (Some 2)) + sumList (pairUp (Cons 1 (Cons 2 Nil)) (Cons 3 Nil))"
+        );
+        assert_eq!(class_value(&src), "48");
+    }
+
+    #[test]
+    fn core_runs_chain_instances_with_contexts() {
+        let src = format!(
+            "{CHAIN_DECLS}{WRAP_DECLS}getOr 0 (unwrap (do {{ x <- MkWrap (Some 3); y <- pure 4; pure (x * y) }})) + sumList (unwrap (bind (MkWrap (Cons 1 (Cons 2 Nil))) (fun x -> MkWrap (Cons x (Cons (x * 10) Nil)))))"
+        );
+        assert_eq!(class_value(&src), "45");
+    }
+
+    #[test]
+    fn core_runs_map_and_ap_through_context_instances() {
+        let src = format!(
+            "{CHAIN_DECLS}{WRAP_DECLS}sumList (unwrap (ap (pure (fun x -> x + 1)) (map (fun x -> x * 2) (MkWrap (Cons 1 (Cons 2 Nil))))))"
+        );
+        assert_eq!(class_value(&src), "8");
+    }
+
+    #[test]
+    fn core_runs_constrained_operator_lets_over_the_chain() {
+        let src = format!(
+            "{CHAIN_DECLS}infixl 1 >>=;\ninfixl 4 <$>, <*>;\nlet (>>=) = fun m -> fun k -> bind m k;\nlet (<$>) = fun g -> fun x -> map g x;\nlet (<*>) = fun mf -> fun mx -> ap mf mx;\ngetOr 0 ((fun x -> x * 10) <$> Some 2 >>= (fun y -> Some (y + 1))) + sumList ((fun x -> fun y -> x + y) <$> Cons 1 (Cons 2 Nil) <*> Cons 10 Nil)"
+        );
+        assert_eq!(class_value(&src), "44");
+    }
+
+    #[test]
+    fn applicative_instance_needs_an_earlier_functor_instance() {
+        let classes = "data Option a = None | Some a;\nclass Functor f where { map : (a -> b) -> f a -> f b };\nclass Functor f => Applicative f where { pure : a -> f a; ap : f (a -> b) -> f a -> f b };\n";
+        let applicative = "instance Applicative Option where { pure = fun x -> Some x; ap = fun mf -> fun mx -> None };\n";
+        let functor = "instance Functor Option where { map = fun g -> fun o -> None };\n";
+        for src in [
+            format!("{classes}{applicative}0"),
+            format!("{classes}{applicative}{functor}0"),
+        ] {
+            let result = crate::typechecker::typecheck_program(&prog(&src));
+            assert!(
+                matches!(&result, Err(crate::typechecker::TypeError::NoInstance(text)) if text.starts_with("Functor")),
+                "{result:?}"
+            );
+        }
+    }
 }
