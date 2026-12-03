@@ -9,7 +9,6 @@ use clap::{Parser, Subcommand};
 use parlang::fixity::FixityTable;
 use parlang::modules::{FsSource, ModuleError, Session, ROOT_KEY};
 use parlang::pipeline::CoreSession;
-use parlang::typed_ast::{class_load_conflict, contains_load};
 use parlang::Program;
 use parlang::{
     eval_program, eval_program_with_env, parse_program, parse_program_with_fixities,
@@ -274,14 +273,11 @@ fn run_program(cli: &Cli, program: &Program) -> Result<String, String> {
         return parlang::pipeline::run_core(program);
     }
 
-    // Type check, reject a class program that contains `load`, then run
-    // the erased dictionary translation when there is one.
+    // Type check, then run the erased dictionary translation when there is
+    // one.
     let mut type_env = TypeEnv::new();
     let typed = typecheck_program_typed_with_env(program, &mut type_env)
         .map_err(|e| format!("type error: {e}"))?;
-    if let Some(reason) = class_load_conflict(&typed) {
-        return Err(reason);
-    }
     let program = parlang::pipeline::surface_program(program, &typed, &type_env)?;
 
     let value = run_on_evaluator_stack(move || {
@@ -541,23 +537,6 @@ fn evaluate_repl_input(
             };
         }
     };
-    if let Some(reason) = class_load_conflict(&typed) {
-        return ReplResponse {
-            type_line: None,
-            outcome: Err(reason),
-        };
-    }
-    // An untyped `load` body never receives dictionaries, so it cannot
-    // safely call a dictionary-taking binding of this or an earlier line.
-    if next_type_env.has_constrained_bindings() && contains_load(&typed) {
-        return ReplResponse {
-            type_line: None,
-            outcome: Err(
-                "load cannot be combined with dictionary-passing bindings in the REPL yet"
-                    .to_string(),
-            ),
-        };
-    }
     // Each translated line re-prepends the builtin `$dict_Eq_*` lets it
     // uses; re-binding them shadows identical values, which is harmless.
     let runnable = match parlang::pipeline::surface_program(program, &typed, &next_type_env) {

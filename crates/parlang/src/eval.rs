@@ -390,6 +390,9 @@ pub enum EvalError {
     TypeError(String),
     DivisionByZero,
     LoadError(String),
+    /// An `import` declaration reached the evaluator; imports are linked by
+    /// the module loader before evaluation. The payload is the full message.
+    UnresolvedImport(String),
     IndexOutOfBounds(String),
     /// Field not found in record: field name, available fields
     FieldNotFound(String, Vec<String>),
@@ -418,6 +421,7 @@ impl fmt::Display for EvalError {
             EvalError::TypeError(msg) => write!(f, "Type error: {msg}"),
             EvalError::DivisionByZero => write!(f, "Division by zero"),
             EvalError::LoadError(msg) => write!(f, "Load error: {msg}"),
+            EvalError::UnresolvedImport(msg) => write!(f, "{msg}"),
             EvalError::IndexOutOfBounds(msg) => write!(f, "Index out of bounds: {msg}"),
             EvalError::FieldNotFound(field, available) => {
                 write!(
@@ -1366,7 +1370,7 @@ pub fn extend_env_with_program(
             | Decl::Fixity { .. }
             | Decl::Module { .. } => {}
             Decl::Import(import) => {
-                return Err(EvalError::LoadError(format!(
+                return Err(EvalError::UnresolvedImport(format!(
                     "unresolved import \"{}\": imports are linked by the module loader",
                     import.path
                 )));
@@ -2606,7 +2610,7 @@ mod tests {
         };
         assert_eq!(
             eval_program(&program, &env),
-            Err(EvalError::LoadError(
+            Err(EvalError::UnresolvedImport(
                 "unresolved import \"lib.par\": imports are linked by the module loader"
                     .to_string()
             ))

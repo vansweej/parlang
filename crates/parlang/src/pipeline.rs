@@ -20,16 +20,11 @@ use parlang_core::{
 };
 
 /// Elaborates `program` to Core without running Core Lint: type checks it,
-/// rejects a type-class program containing `load` with the same text as
-/// every other front end (see [`crate::typed_ast::class_load_conflict`]),
 /// then inserts dictionaries and elaborates the translation.
 fn elaborate_only(program: &Program) -> Result<Elaborated, String> {
     let mut env = TypeEnv::new();
     let typed = typecheck_program_typed_with_env(program, &mut env)
         .map_err(|e| format!("type error: {e}"))?;
-    if let Some(reason) = crate::typed_ast::class_load_conflict(&typed) {
-        return Err(reason);
-    }
     elaborate_translated(&typed, &env)
 }
 
@@ -186,17 +181,14 @@ impl CoreSession {
     ///
     /// # Errors
     ///
-    /// The messages of [`run_core`]: `type error: ...`, the type-class
-    /// `load` message, `dictionary insertion error: ...`,
-    /// `elaboration error: ...`, `lint error: ...` and `eval error: ...`.
+    /// The messages of [`run_core`]: `type error: ...`,
+    /// `dictionary insertion error: ...`, `elaboration error: ...`,
+    /// `lint error: ...` and `eval error: ...`.
     pub fn run_input(&self, program: &Program) -> Result<(Option<String>, CoreSession), String> {
         let mut next = self.clone();
         next.declare_types(program)?;
         let typed = typecheck_program_typed_with_env(program, &mut next.type_env)
             .map_err(|e| format!("type error: {e}"))?;
-        if let Some(reason) = crate::typed_ast::class_load_conflict(&typed) {
-            return Err(reason);
-        }
         let translated = insert_dictionaries(&typed, &next.type_env)
             .map_err(|e| format!("dictionary insertion error: {e}"))?;
         let input = next
