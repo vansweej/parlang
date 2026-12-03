@@ -1034,7 +1034,7 @@ mod tests {
     #[test]
     fn core_repl_elaboration_error_does_not_commit() {
         let mut state = ReplState::new_core();
-        let failed = state.eval_input("let t = load \"nowhere.par\" in 1;");
+        let failed = state.eval_input("let t = rec x -> 1;");
         let bad = &failed.outcome;
         assert!(
             matches!(bad, Err(e) if e.starts_with("elaboration error")),

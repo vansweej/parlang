@@ -1522,206 +1522,139 @@ fn test_empty_string_eval() {
     }
 }
 
+/// Evaluates `body` after the definitions of `examples/string.par`, in place
+/// of its trailing `0` body.
+fn eval_with_strings(body: &str) -> Result<Value, String> {
+    let library = include_str!("../examples/string.par");
+    let definitions = library
+        .trim_end()
+        .strip_suffix('0')
+        .ok_or("examples/string.par must end with its 0 body")?;
+    let program = parse_program(&format!("{definitions}{body}"))?;
+    eval_program(&program, &Environment::new()).map_err(|e| e.to_string())
+}
+
 #[test]
 fn test_string_length() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strlen "hello"
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(5)));
+    assert_eq!(eval_with_strings(r#"strlen "hello""#), Ok(Value::Int(5)));
 }
 
 #[test]
 fn test_string_length_empty() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strlen ""
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(0)));
+    assert_eq!(eval_with_strings(r#"strlen """#), Ok(Value::Int(0)));
 }
 
 #[test]
 fn test_string_concatenation() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strlen (strcat "hello" " world")
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(11)));
+    assert_eq!(
+        eval_with_strings(r#"strlen (strcat "hello" " world")"#),
+        Ok(Value::Int(11))
+    );
 }
 
 #[test]
 fn test_string_equality_true() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        streq "hello" "hello"
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Bool(true)));
+    assert_eq!(
+        eval_with_strings(r#"streq "hello" "hello""#),
+        Ok(Value::Bool(true))
+    );
 }
 
 #[test]
 fn test_string_equality_false() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        streq "hello" "world"
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Bool(false)));
+    assert_eq!(
+        eval_with_strings(r#"streq "hello" "world""#),
+        Ok(Value::Bool(false))
+    );
 }
 
 #[test]
 fn test_string_contains_true() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        contains "hello" 'e'
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Bool(true)));
+    assert_eq!(
+        eval_with_strings(r#"contains "hello" 'e'"#),
+        Ok(Value::Bool(true))
+    );
 }
 
 #[test]
 fn test_string_contains_false() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        contains "hello" 'z'
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Bool(false)));
+    assert_eq!(
+        eval_with_strings(r#"contains "hello" 'z'"#),
+        Ok(Value::Bool(false))
+    );
 }
 
 #[test]
 fn test_string_take() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strlen (take 3 "hello")
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(3)));
+    assert_eq!(
+        eval_with_strings(r#"strlen (take 3 "hello")"#),
+        Ok(Value::Int(3))
+    );
 }
 
 #[test]
 fn test_string_drop() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strlen (drop 2 "hello")
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(3)));
+    assert_eq!(
+        eval_with_strings(r#"strlen (drop 2 "hello")"#),
+        Ok(Value::Int(3))
+    );
 }
 
 #[test]
 fn test_string_char_at_found() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        char_at 1 "hello"
-    "#;
-    let result = parse_and_eval(code);
-    assert!(result.is_ok());
-    // Should be Some('e')
-    if let Ok(Value::Variant(name, args)) = result {
-        assert_eq!(name, "Some");
-        assert_eq!(args.len(), 1);
-        if let Value::Char(c) = args[0] {
-            assert_eq!(c, 'e');
-        }
-    }
+    let some_e = Value::Variant("Some".to_string(), vec![Value::Char('e')]);
+    assert_eq!(eval_with_strings(r#"char_at 1 "hello""#), Ok(some_e));
 }
 
 #[test]
 fn test_string_char_at_not_found() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        char_at 10 "hello"
-    "#;
-    let result = parse_and_eval(code);
-    assert!(result.is_ok());
-    // Should be None
-    if let Ok(Value::Variant(name, args)) = result {
-        assert_eq!(name, "None");
-        assert_eq!(args.len(), 0);
-    }
+    let none = Value::Variant("None".to_string(), vec![]);
+    assert_eq!(eval_with_strings(r#"char_at 10 "hello""#), Ok(none));
 }
 
 #[test]
 fn test_string_strcmp_less() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strcmp "abc" "abd"
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(-1)));
+    assert_eq!(
+        eval_with_strings(r#"strcmp "abc" "abd""#),
+        Ok(Value::Int(-1))
+    );
 }
 
 #[test]
 fn test_string_strcmp_equal() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strcmp "abc" "abc"
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(0)));
+    assert_eq!(
+        eval_with_strings(r#"strcmp "abc" "abc""#),
+        Ok(Value::Int(0))
+    );
 }
 
 #[test]
 fn test_string_strcmp_greater() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strcmp "abd" "abc"
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(1)));
+    assert_eq!(
+        eval_with_strings(r#"strcmp "abd" "abc""#),
+        Ok(Value::Int(1))
+    );
 }
 
 #[test]
 fn test_string_escape_newline() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strlen "hello\nworld"
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(11)));
+    assert_eq!(
+        eval_with_strings(r#"strlen "hello\nworld""#),
+        Ok(Value::Int(11))
+    );
 }
 
 #[test]
 fn test_string_escape_tab() {
-    let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
-        strlen "a\tb"
-    "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(3)));
+    assert_eq!(eval_with_strings(r#"strlen "a\tb""#), Ok(Value::Int(3)));
 }
 
 #[test]
 fn test_string_unicode() {
     let code = r#"
-        data List a = Nil | Cons a (List a) in
-        data Option a = Some a | None in
-        load "examples/string.par" in
         strlen "hello 世界"
     "#;
-    assert_eq!(parse_and_eval(code), Ok(Value::Int(8)));
+    assert_eq!(eval_with_strings(code), Ok(Value::Int(8)));
 }
 
 #[test]

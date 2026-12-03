@@ -2242,20 +2242,28 @@ mod tests {
         );
     }
 
+    /// The value of `body` evaluated after the definitions of
+    /// `examples/string.par`, in place of its trailing `0` body.
+    fn string_corpus(body: &str) -> Value {
+        let library = include_str!("../examples/string.par");
+        let definitions = library
+            .trim_end()
+            .strip_suffix('0')
+            .expect("examples/string.par ends with its 0 body");
+        let program = crate::parser::parse_program(&format!("{definitions}{body}"))
+            .expect("the string corpus must parse");
+        eval_program(&program, &Environment::new()).expect("the string corpus must evaluate")
+    }
+
     #[test]
     fn corpus_match_tail_workload_stays_flat_across_ramp() {
-        // The corpus load exercises `strrev`'s match-tail recursion. The measured flat depth is
+        // The string corpus exercises `strrev`'s match-tail recursion. The measured flat depth is
         // 1 at the largest input; the guard limit is 2, leaving one increment of margin.
         const RAMP: [usize; 3] = [100, 200, 400];
         let thread = std::thread::Builder::new()
             .stack_size(EVALUATOR_STACK_SIZE)
             .spawn(|| {
-                let definitions = crate::parser::parse_expr(
-                    "data List a = Nil | Cons a (List a) in load \"examples/string.par\" in strrev",
-                )
-                .expect("the string corpus wrapper must parse");
-                let strrev = eval(&definitions, &Environment::new())
-                    .expect("the string corpus strrev closure must evaluate");
+                let strrev = string_corpus("strrev");
 
                 let make_input = |length| {
                     let mut input = Value::Variant("Nil".to_string(), Vec::new());
@@ -2362,12 +2370,7 @@ mod tests {
         let thread = std::thread::Builder::new()
             .stack_size(EVALUATOR_STACK_SIZE)
             .spawn(|| {
-                let definitions = crate::parser::parse_expr(
-                    "data List a = Nil | Cons a (List a) in load \"examples/string.par\" in strcat",
-                )
-                .expect("the string corpus strcat wrapper must parse");
-                let strcat = eval(&definitions, &Environment::new())
-                    .expect("the string corpus strcat closure must evaluate");
+                let strcat = string_corpus("strcat");
                 let make_input = |length| {
                     let mut input = Value::Variant("Nil".to_string(), Vec::new());
                     for _ in 0..length {
