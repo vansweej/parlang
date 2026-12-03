@@ -9,7 +9,9 @@
 //! a later definition) replaces it. The session caches the text of every
 //! loaded module, so editing its file later in the session has no effect;
 //! import paths are still resolved on every input. An input may not define a type, constructor
-//! or class that an import provides.
+//! or class that an import provides. The implicitly imported prelude is only
+//! a fallback below the names earlier inputs define, never counts as such an
+//! import, and is linked in whole by the first input that succeeds.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -20,7 +22,7 @@ use crate::fixity::FixityTable;
 use super::graph::{load_graph_with, ModuleGraph};
 use super::link::{LinkTable, Ns};
 use super::rename::{origins_in, rename_line, rename_module, NameMap, Outer};
-use super::{ModuleError, ModuleSource, Names, Origin};
+use super::{ModuleError, ModuleSource, Names, Origin, PRELUDE_KEY};
 
 /// The module state of one REPL session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,6 +84,11 @@ impl Session {
     /// Whether no input has loaded a module yet.
     pub fn is_empty(&self) -> bool {
         self.prefixes.is_empty()
+    }
+
+    /// Whether an input has loaded a module other than the prelude.
+    pub fn has_imports(&self) -> bool {
+        self.prefixes.keys().any(|key| key != PRELUDE_KEY)
     }
 
     /// Loads the modules REPL input `text` imports and renames it against
@@ -266,7 +273,7 @@ fn names_in(names: &Names, ns: Ns) -> Vec<&String> {
 mod tests {
     use super::*;
     use crate::fixity::{Assoc, Fixity, InfixOp};
-    use crate::modules::{MemorySource, ROOT_KEY};
+    use crate::modules::{MemorySource, PRELUDE_KEY, PRELUDE_SOURCE, ROOT_KEY};
 
     /// `lib.par`: a data type, a value, a class and an `infixr 5` operator.
     const LIB: &str = "data Shape = Dot | Box Int;\nlet double = fun x -> x * 2;\nclass Size a where { size : a -> Int };\nlet (<+>) = fun x -> fun y -> x - y;\ninfixr 5 <+>;";
@@ -392,6 +399,32 @@ mod tests {
             matches!(later, Err(ModuleError::AmbiguousName { .. })),
             "{later:?}"
         );
+    }
+
+    #[test]
+    fn prelude_names_are_a_fallback_that_inputs_may_redefine() {
+        let fixities = FixityTable::default();
+        let source = source().with_file(PRELUDE_KEY, PRELUDE_SOURCE);
+        let first = Session::default()
+            .process(&source, "Some 1", &fixities)
+            .unwrap();
+        let text = format!("{:?}", first.program);
+        assert!(text.contains("Constructor(\"#prelude.Some\""), "{text}");
+        assert!(!first.session.has_imports());
+        let list = "data List a = Nil | Cons a (List a);";
+        let mine = first.session.process(&source, list, &fixities).unwrap();
+        let used = mine
+            .session
+            .process(&source, "Cons 1 Nil", &fixities)
+            .unwrap();
+        let text = format!("{:?}", used.program);
+        assert!(text.contains("Constructor(\"Cons\""), "{text}");
+        assert!(!text.contains("#prelude"), "{text}");
+        let imported = used
+            .session
+            .process(&source, "import \"lib.par\";", &fixities)
+            .unwrap();
+        assert!(imported.session.has_imports());
     }
 
     #[test]

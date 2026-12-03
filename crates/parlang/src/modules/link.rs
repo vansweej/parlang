@@ -385,7 +385,7 @@ fn subexprs(expr: &Expr) -> Vec<&Expr> {
 mod tests {
     use super::*;
     use crate::eval::{eval_program, Environment};
-    use crate::modules::{load_graph, MemorySource};
+    use crate::modules::{load_graph, MemorySource, PRELUDE_KEY, PRELUDE_SOURCE};
     use crate::pipeline::surface_program;
     use crate::typecheck_program_typed_with_env;
     use crate::typechecker::TypeEnv;
@@ -496,6 +496,91 @@ mod tests {
         let linked = link(&graph).unwrap();
         let text = "expected T, found #lib.T (#lib.A)";
         assert_eq!(linked.demangle(text), "expected T, found lib.T (lib.A)");
+    }
+
+    /// The prelude file, for sources that import it implicitly.
+    const PRELUDE: (&str, &str) = (PRELUDE_KEY, PRELUDE_SOURCE);
+
+    /// Loads and links `root` with the prelude and the given files.
+    fn linked_with_prelude(files: &[(&str, &str)], root: &str) -> Result<Linked, ModuleError> {
+        let start = MemorySource::new().with_file(PRELUDE_KEY, PRELUDE_SOURCE);
+        let source = files
+            .iter()
+            .fold(start, |source, (path, text)| source.with_file(path, text));
+        link(&load_graph(&source, None, root)?)
+    }
+
+    #[test]
+    fn an_unused_prelude_leaves_the_program_unchanged() {
+        let source = MemorySource::new().with_file(PRELUDE_KEY, PRELUDE_SOURCE);
+        let graph = load_graph(&source, None, "let x = 1;\nx + 1").unwrap();
+        assert_eq!(graph.modules.len(), 2);
+        let linked = link(&graph).unwrap();
+        assert_eq!(linked.program, graph.modules[1].program);
+        assert!(linked.renamed.is_empty());
+    }
+
+    #[test]
+    fn the_prelude_supplies_only_the_declarations_in_use() {
+        let root = "match \"hi\" with | Nil -> 0 | Cons c t -> 1";
+        assert_eq!(run_files(&[PRELUDE], root), Ok("1".to_string()));
+        let linked = linked_with_prelude(&[], root).unwrap();
+        let text = format!("{:?}", linked.program.decls);
+        assert!(
+            text.contains("name: \"List\"") && !text.contains("Option"),
+            "{text}"
+        );
+        assert!(linked.renamed.is_empty());
+        let option = linked_with_prelude(&[], "Some 1").unwrap();
+        let text = format!("{:?}", option.program.decls);
+        assert!(
+            text.contains("name: \"Option\"") && !text.contains("List"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_kept_class_keeps_only_the_instances_for_kept_types() {
+        let prelude = "data Box a = MkBox a;\ndata Two a = MkTwo a a;\nclass Get f where { get : f a -> a };\ninstance Get Box where { get = fun b -> (match b with | MkBox x -> x) };\ninstance Get Two where { get = fun t -> (match t with | MkTwo x y -> x) };\n";
+        let source = MemorySource::new().with_file(PRELUDE_KEY, prelude);
+        let linked = link(&load_graph(&source, None, "get (MkBox 7)").unwrap()).unwrap();
+        let text = format!("{:?}", linked.program.decls);
+        assert!(
+            text.contains("name: \"Box\"") && text.contains("name: \"Get\""),
+            "{text}"
+        );
+        assert!(!text.contains("Two"), "{text}");
+        assert_eq!(linked.program.decls.len(), 3);
+        let files = [(PRELUDE_KEY, prelude)];
+        assert_eq!(run_files(&files, "get (MkBox 7)"), Ok("7".to_string()));
+    }
+
+    #[test]
+    fn own_and_imported_names_win_over_the_prelude() {
+        let own = "data List = Nil | Cons Char List;\nmatch \"ab\" with | Nil -> 0 | Cons c t -> 1";
+        assert_eq!(run_files(&[PRELUDE], own), Ok("1".to_string()));
+        let linked = linked_with_prelude(&[], own).unwrap();
+        assert_eq!(linked.program.decls.len(), 1);
+        assert!(linked.renamed.is_empty());
+        let lib = ("lib.par", "data Option a = None | Some a;");
+        let root = "import \"lib.par\";\nmatch Some 1 with | Some n -> n | None -> 0";
+        assert_eq!(run_files(&[PRELUDE, lib], root), Ok("1".to_string()));
+        assert!(linked_with_prelude(&[lib], root)
+            .unwrap()
+            .renamed
+            .is_empty());
+    }
+
+    #[test]
+    fn an_explicit_prelude_import_replaces_the_implicit_one() {
+        let only = "import \"std:prelude.par\" (List(..));\n";
+        let list = format!("{only}match \"a\" with | Nil -> 0 | Cons c t -> 1");
+        assert_eq!(run_files(&[PRELUDE], &list), Ok("1".to_string()));
+        let expected = "<input> uses Some, which is not in scope".to_string();
+        assert_eq!(
+            run_files(&[PRELUDE], &format!("{only}Some 1")),
+            Err(expected)
+        );
     }
 
     /// A data type imported qualified by the tests below.

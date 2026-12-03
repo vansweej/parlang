@@ -199,6 +199,25 @@ pub fn import_scope(importer: &str, imports: &[ResolvedImport<'_>]) -> Result<Sc
     Ok(scope)
 }
 
+/// The names an implicit import of `interface` brings in: everything it
+/// exports, unqualified. They form [`Scope::fallback`], which only fills
+/// names nothing else provides, so they never conflict with anything.
+pub fn fallback_names(interface: &Interface) -> Names {
+    let mut names = Names {
+        fixities: interface.fixities.clone(),
+        ..Names::default()
+    };
+    for (name, origin) in &interface.values {
+        names
+            .values
+            .entry(name.clone())
+            .or_default()
+            .insert(origin.clone());
+    }
+    add_entities(&mut names, interface);
+    names
+}
+
 /// The export interface of the module with key `key`: `own` when there is no
 /// header, otherwise exactly the header's items. Header items resolve
 /// against the module's own entities first, then against the unqualified
