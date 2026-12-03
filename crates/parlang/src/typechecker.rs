@@ -226,11 +226,25 @@ impl TypeEnv {
 
     /// The head and the instantiated context of the instance whose head
     /// matches the single argument of `constraint`, or `None` when no
-    /// instance of its class (built-ins included) matches.
+    /// instance of its class (built-ins included) matches. `Show` also
+    /// matches every tuple and non-empty record structurally: the head is
+    /// the argument itself and the context is `Show p` for each of its
+    /// `structural_parts`.
     pub fn matching_instance(&self, constraint: &Constraint) -> Option<(Type, Vec<Constraint>)> {
         let [arg] = constraint.args.as_slice() else {
             return None;
         };
+        let structural = structural_parts(arg).filter(|_| constraint.class == SHOW_CLASS);
+        if let Some(parts) = structural {
+            let context = parts
+                .into_iter()
+                .map(|part| Constraint {
+                    class: SHOW_CLASS.to_string(),
+                    args: vec![part],
+                })
+                .collect();
+            return Some((arg.clone(), context));
+        }
         let instances = self.instances.get(&constraint.class)?;
         instances.iter().find_map(|instance| {
             let bound = match_instance_head(&instance.head, arg)?;
@@ -790,6 +804,22 @@ fn match_instance_head(head: &Type, ty: &Type) -> Option<Substitution> {
             Some(bound)
         }
         _ if head == ty => Some(Substitution::new()),
+        _ => None,
+    }
+}
+
+/// The part types of a tuple (arity >= 2) or non-empty record type: the
+/// elements in order, or the field types sorted by field name. They form
+/// the context of the built-in structural `Show` instance at `ty` and the
+/// type arguments of its dictionary. `None` for any other type.
+pub fn structural_parts(ty: &Type) -> Option<Vec<Type>> {
+    match ty {
+        Type::Tuple(items) if items.len() >= 2 => Some(items.clone()),
+        Type::Record(fields) if !fields.is_empty() => {
+            let mut sorted: Vec<(&String, &Type)> = fields.iter().collect();
+            sorted.sort_unstable_by_key(|(name, _)| *name);
+            Some(sorted.into_iter().map(|(_, field)| field.clone()).collect())
+        }
         _ => None,
     }
 }
@@ -4851,6 +4881,49 @@ mod tests {
         let moved = crate::parser::parse_program("data Seq a = Nil | Cons a (Seq a);\n0").unwrap();
         typecheck_program_typed_with_env(&moved, &mut env).unwrap();
         assert_eq!(env.show_list_owner(), None);
+    }
+
+    #[test]
+    fn show_has_structural_instances_for_tuples_and_records() {
+        let sources = [
+            "show (1, true)",
+            "show (1, \"a\", 'c')",
+            "show { y: false, x: 1 }",
+            "show (Cons (1, true) (Cons (2, false) Nil))",
+            "show ((1, 2), { a: (Cons 1 Nil) })",
+        ];
+        for source in sources {
+            let program = check_program(&format!("{STRING_LIST}{source}"));
+            assert_eq!(program.ty, list_char(), "{source}");
+        }
+        for source in ["show (1, fun x -> x)", "show { f: (fun x -> x) }"] {
+            let result = program_result(&format!("{STRING_LIST}{source}"));
+            assert!(
+                matches!(&result, Err(TypeError::NoInstance(text)) if text.starts_with("Show ")),
+                "{source}: {result:?}"
+            );
+        }
+        let ambiguous = program_result(&format!("{STRING_LIST}show (Nil, 1)"));
+        assert!(
+            matches!(&ambiguous, Err(TypeError::AmbiguousConstraint(text)) if text.starts_with("Show ")),
+            "{ambiguous:?}"
+        );
+        let ord = program_result("compare (1, 2) (1, 2)");
+        assert!(matches!(ord, Err(TypeError::NoInstance(_))), "{ord:?}");
+        let poly_src = format!("{STRING_LIST}let f = fun a -> fun b -> show (a, b);\n0");
+        let poly = check_program(&poly_src);
+        let constraints = poly
+            .decls
+            .iter()
+            .find_map(|decl| match decl {
+                TypedDecl::Let { scheme, .. } => Some(scheme.constraints.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert_eq!(constraints.len(), 2, "{constraints:?}");
+        assert!(constraints.iter().all(|constraint| {
+            constraint.class == "Show" && matches!(constraint.args.as_slice(), [Type::Var(_)])
+        }));
     }
 
     #[test]
