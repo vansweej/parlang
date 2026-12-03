@@ -2192,16 +2192,20 @@ mod tests {
     }
 
     /// The value of `body` evaluated after the definitions of
-    /// `examples/string.par`, in place of its trailing `0` body.
+    /// `examples/string.par`, in place of its trailing `0` body, linked
+    /// through the implicit prelude the way the CLI links it.
     fn string_corpus(body: &str) -> Value {
         let library = include_str!("../examples/string.par");
         let definitions = library
             .trim_end()
             .strip_suffix('0')
             .expect("examples/string.par ends with its 0 body");
-        let program = crate::parser::parse_program(&format!("{definitions}{body}"))
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let source = format!("{definitions}{body}");
+        let linked = crate::pipeline::link_imports(&examples, None, &source)
+            .expect("the string corpus must link")
             .expect("the string corpus must parse");
-        eval_program(&program, &Environment::new()).expect("the string corpus must evaluate")
+        eval_program(&linked.program, &Environment::new()).expect("the string corpus must evaluate")
     }
 
     #[test]
