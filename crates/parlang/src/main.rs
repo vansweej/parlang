@@ -749,7 +749,7 @@ mod tests {
         let cases = [
             (
                 "class_decl",
-                "class Show a where { show : a -> Int };\n0",
+                "class Describe a where { describe : a -> Int };\n0",
                 "0\n",
             ),
             ("method_use", "eq 1 2", "false\n"),
@@ -764,14 +764,14 @@ mod tests {
 
     #[test]
     fn repls_run_class_input_across_lines() {
-        let inst = "instance Show Bool where { show = fun b -> if b then 1 else 0 };";
+        let inst = "instance Describe Bool where { describe = fun b -> if b then 1 else 0 };";
         let added = Ok("Declarations added.".to_string());
         for mut state in [ReplState::new(), ReplState::new_core()] {
-            let declared = state.eval_input("class Show a where { show : a -> Int };");
+            let declared = state.eval_input("class Describe a where { describe : a -> Int };");
             assert_eq!(declared.outcome, added);
             let instance = state.eval_input(inst);
             assert_eq!(instance.outcome, added);
-            let used = state.eval_input("show true");
+            let used = state.eval_input("describe true");
             assert_eq!(used.outcome, Ok("1".to_string()));
         }
     }
