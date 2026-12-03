@@ -478,6 +478,225 @@ mod tests {
         assert_eq!(run_core(&prog(src)), Ok("\"ab\"\n".to_string()));
     }
 
+    /// Declares the `List` type string literals have.
+    const STRING_LIST: &str = "data List a = Nil | Cons a (List a);\n";
+
+    /// `Red` and `Green` with a user `Show` instance.
+    const COLOR_SHOW: &str = "data Color = Red | Green;\ninstance Show Color where { show = fun c -> (match c with | Red -> \"Red\" | Green -> \"Green\") };\n";
+
+    /// A surface `List Char` value as a Rust string.
+    fn surface_text(value: &crate::Value) -> Option<String> {
+        let mut out = String::new();
+        let mut current = value;
+        loop {
+            let crate::Value::Variant(ctor, args) = current else {
+                return None;
+            };
+            match (ctor.as_str(), args.as_slice()) {
+                ("Nil", []) => return Some(out),
+                ("Cons", [crate::Value::Char(c), rest]) => {
+                    out.push(*c);
+                    current = rest;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// A Core `List Char` value as a Rust string.
+    fn core_text(value: &parlang_core::Value) -> Option<String> {
+        let mut out = String::new();
+        let mut current = value;
+        loop {
+            let parlang_core::Value::Con(ctor, args) = current else {
+                return None;
+            };
+            match (ctor.as_str(), args.as_slice()) {
+                ("Nil", []) => return Some(out),
+                ("Cons", [parlang_core::Value::Char(c), rest]) => {
+                    out.push(*c);
+                    current = rest;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// `src` after `STRING_LIST`, type-checked and dictionary-translated.
+    fn translated_show(src: &str) -> TypedProgram {
+        let program = prog(&format!("{STRING_LIST}{src}"));
+        let mut env = TypeEnv::new();
+        let typed = typecheck_program_typed_with_env(&program, &mut env).expect("type checks");
+        insert_dictionaries(&typed, &env).expect("dictionaries inserted")
+    }
+
+    /// The `List Char` result of `translated` on the surface evaluator
+    /// (erased) and on Core (elaborated and linted); the two must agree.
+    fn string_result(translated: &TypedProgram) -> String {
+        let erased = erase_program(translated).expect("erases");
+        let surface_value =
+            crate::eval_program(&erased, &crate::Environment::new()).expect("surface evaluates");
+        let elab = elaborate_program(translated).expect("elaborates");
+        let checked = check_elaborated(&elab);
+        assert!(checked.is_ok(), "{checked:?}\n{}", elab.term.to_text());
+        let core_value = eval(&elab.term, &Environment::new()).expect("Core evaluates");
+        let text = surface_text(&surface_value);
+        assert_eq!(text, core_text(&core_value), "surface {surface_value}");
+        text.expect("a string result")
+    }
+
+    /// `translated` with its body replaced by the `$showList` field of the
+    /// dictionary `dict` (of `Show elem`) applied to the list of `items`.
+    fn with_show_list(
+        mut translated: TypedProgram,
+        dict: &str,
+        elem: &crate::types::Type,
+        items: Vec<crate::typed_ast::TypedExpr>,
+    ) -> TypedProgram {
+        use crate::typed_ast::{TypedExpr, TypedExprKind};
+        use crate::types::Type as SurfaceType;
+        let list_ty = SurfaceType::SumType("List".to_string(), vec![elem.clone()]);
+        let string_ty = SurfaceType::SumType("List".to_string(), vec![SurfaceType::Char]);
+        let nil = TypedExpr {
+            kind: TypedExprKind::Constructor("Nil".to_string(), Vec::new()),
+            ty: list_ty.clone(),
+        };
+        let list = items.into_iter().rev().fold(nil, |tail, item| TypedExpr {
+            kind: TypedExprKind::Constructor("Cons".to_string(), vec![item, tail]),
+            ty: list_ty.clone(),
+        });
+        let dictionary = TypedExpr {
+            kind: TypedExprKind::Var(dict.to_string(), Vec::new()),
+            ty: SurfaceType::SumType("$Dict_Show".to_string(), vec![elem.clone()]),
+        };
+        let select = TypedExpr {
+            kind: TypedExprKind::FieldAccess(Box::new(dictionary), "$showList".to_string()),
+            ty: SurfaceType::Fun(Box::new(list_ty), Box::new(string_ty.clone())),
+        };
+        translated.body = Some(TypedExpr {
+            kind: TypedExprKind::App(Box::new(select), Box::new(list)),
+            ty: string_ty.clone(),
+        });
+        translated.ty = string_ty;
+        translated
+    }
+
+    #[test]
+    fn builtin_show_runs_on_both_evaluators() {
+        let cases = [
+            ("show 42", "42"),
+            ("show (0 - 3)", "-3"),
+            ("show 1.0", "1.0"),
+            ("show 2.5", "2.5"),
+            ("show 'a'", "'a'"),
+            ("show '\\n'", "'\\n'"),
+            ("show true", "true"),
+            ("show false", "false"),
+            ("show (compare 1 2)", "LT"),
+            ("show (compare 2 1)", "GT"),
+            ("show ()", "()"),
+            (
+                "let f = fun x -> show x;\nlet both = fun b -> if b then f 1 else f 'c';\nboth false",
+                "'c'",
+            ),
+            (
+                "let f = fun x -> show x;\nlet g = fun n -> f (n + 1);\ng 41",
+                "42",
+            ),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(string_result(&translated_show(src)), expected, "{src}");
+        }
+        let user = format!("{COLOR_SHOW}show Green");
+        assert_eq!(string_result(&translated_show(&user)), "Green");
+    }
+
+    #[test]
+    fn show_list_renders_lists_on_both_evaluators() {
+        use crate::typed_ast::{TypedExpr, TypedExprKind};
+        use crate::types::Type as SurfaceType;
+        let leaf = |kind, ty| TypedExpr { kind, ty };
+        let ints = vec![
+            leaf(TypedExprKind::Int(1), SurfaceType::Int),
+            leaf(TypedExprKind::Int(2), SurfaceType::Int),
+        ];
+        let int_dict = "$dict_Show_Int";
+        let listed = with_show_list(translated_show("show 0"), int_dict, &SurfaceType::Int, ints);
+        assert_eq!(string_result(&listed), "[1, 2]");
+        let empty = with_show_list(
+            translated_show("show 0"),
+            int_dict,
+            &SurfaceType::Int,
+            Vec::new(),
+        );
+        assert_eq!(string_result(&empty), "[]");
+        let chars = ['h', 'i', '"']
+            .into_iter()
+            .map(|c| leaf(TypedExprKind::Char(c), SurfaceType::Char))
+            .collect();
+        let quoted = with_show_list(
+            translated_show("show 'x'"),
+            "$dict_Show_Char",
+            &SurfaceType::Char,
+            chars,
+        );
+        assert_eq!(string_result(&quoted), "\"hi\\\"\"");
+        let color = SurfaceType::SumType("Color".to_string(), Vec::new());
+        let ctor = |name: &str| {
+            leaf(
+                TypedExprKind::Constructor(name.to_string(), Vec::new()),
+                color.clone(),
+            )
+        };
+        let colors = with_show_list(
+            translated_show(&format!("{COLOR_SHOW}show Red")),
+            "$dict_Show_Color",
+            &color,
+            vec![ctor("Red"), ctor("Green")],
+        );
+        assert_eq!(string_result(&colors), "[Red, Green]");
+    }
+
+    #[test]
+    fn show_errors_are_type_errors_and_core_renders_strings() {
+        let function = run_core(&prog(&format!("{STRING_LIST}show (fun x -> x)")));
+        assert!(
+            function
+                .as_ref()
+                .is_err_and(|e| e.starts_with("type error: no instance for Show")),
+            "{function:?}"
+        );
+        let missing = run_core(&prog("show 42"));
+        assert!(
+            missing
+                .as_ref()
+                .is_err_and(|e| e.starts_with("type error: show needs a string type")),
+            "{missing:?}"
+        );
+        let duplicate = run_core(&prog("class Show a where { display : a -> Int };\n0"));
+        assert_eq!(
+            duplicate,
+            Err("type error: Duplicate class: Show".to_string())
+        );
+        let shown = run_core(&prog(&format!("{STRING_LIST}show 42")));
+        assert_eq!(shown, Ok("\"42\"\n".to_string()));
+    }
+
+    #[test]
+    fn core_session_shows_across_inputs() {
+        let outputs = session_outputs(&[
+            "data List a = Nil | Cons a (List a);",
+            "show 1",
+            "show true",
+            "let f = fun x -> show x;",
+            "f 7",
+        ]);
+        assert_eq!(outputs[1].as_deref(), Some("\"1\""));
+        assert_eq!(outputs[2].as_deref(), Some("\"true\""));
+        assert_eq!(outputs[3], None);
+        assert_eq!(outputs[4].as_deref(), Some("\"7\""));
+    }
+
     /// Runs `inputs` one after another on one Core session, committing
     /// each, and returns their outputs (`None` for declaration-only inputs).
     fn session_outputs(inputs: &[&str]) -> Vec<Option<String>> {
