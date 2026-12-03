@@ -583,6 +583,106 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_prelude_runs_do_notation_map_and_operators() {
+        let cases = [
+            ("fromOption 0 (do { x <- Some 3; y <- Some 4; pure (x + y) })", "7"),
+            ("fromOption 5 (do { x <- None; pure (x + 1) })", "5"),
+            ("foldl (fun acc -> fun x -> acc * 10 + x) 0 (map (fun x -> x + 1) (Cons 1 (Cons 2 Nil)))", "23"),
+            ("fromOption 0 ((fun x -> x * 10) <$> Some 2 >>= (fun y -> Some (y + 1)))", "21"),
+            ("let xs = (fun x -> fun y -> x * 10 + y) <$> Cons 1 (Cons 2 Nil) <*> Cons 3 (Cons 4 Nil);\nfoldl (fun a -> fun b -> a + b) 0 xs * 100 + fromOption 0 (tail xs >>= head)", "7414"),
+        ];
+        for (root, expected) in cases {
+            assert_eq!(
+                run_files(&[PRELUDE], root),
+                Ok(expected.to_string()),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_prelude_operators_bring_their_fixities() {
+        let source = MemorySource::new().with_file(PRELUDE_KEY, PRELUDE_SOURCE);
+        let graph = load_graph(&source, None, "1").unwrap();
+        let fixity = |op: &str| {
+            graph
+                .fixities
+                .lookup(&crate::fixity::InfixOp::User(op.to_string()))
+        };
+        let left = |prec| crate::fixity::Fixity {
+            assoc: crate::fixity::Assoc::Left,
+            prec,
+        };
+        assert_eq!(fixity(">>="), left(1));
+        assert_eq!(fixity("<$>"), left(4));
+        assert_eq!(fixity("<*>"), left(4));
+    }
+
+    #[test]
+    fn the_prelude_list_functions_run() {
+        let cases = [
+            ("length \"abc\"", "3"),
+            ("foldr (fun x -> fun acc -> acc * 10 + x) 0 (reverse (Cons 1 (Cons 2 (Cons 3 Nil))))", "123"),
+            ("length (filter (fun x -> x > 1) (Cons 1 (Cons 2 (Cons 3 Nil))))", "2"),
+            ("foldl (fun acc -> fun x -> acc * 10 + x) 0 (concat (Cons (Cons 1 (Cons 2 Nil)) (Cons Nil (Cons (Cons 3 Nil) Nil))))", "123"),
+            ("fromOption 0 (head (Cons 7 Nil)) + fromOption 5 (head Nil) * 10", "57"),
+            ("length (fromOption Nil (tail (Cons 1 (Cons 2 Nil)))) + length (fromOption (Cons 0 Nil) (tail Nil)) * 10", "11"),
+        ];
+        for (root, expected) in cases {
+            assert_eq!(
+                run_files(&[PRELUDE], root),
+                Ok(expected.to_string()),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_prelude_keeps_classes_only_when_reached() {
+        let kinds = |root: &str| {
+            let decls = linked_with_prelude(&[], root).unwrap().program.decls;
+            let classes = decls
+                .iter()
+                .filter(|decl| matches!(decl, Decl::Class { .. }))
+                .count();
+            let instances = decls
+                .iter()
+                .filter(|decl| matches!(decl, Decl::Instance { .. }))
+                .count();
+            (classes, instances, format!("{decls:?}"))
+        };
+        let (classes, instances, text) = kinds("length \"abc\"");
+        assert_eq!((classes, instances), (0, 0), "{text}");
+        let (classes, instances, text) = kinds("length (map (fun x -> x) (Cons 1 Nil))");
+        assert_eq!((classes, instances), (1, 1), "{text}");
+        let (classes, instances, text) =
+            kinds("fromOption 0 (bind (Some 1) (fun x -> pure (x + 1)))");
+        assert_eq!((classes, instances), (3, 3), "{text}");
+        assert!(!text.contains("List"), "{text}");
+    }
+
+    #[test]
+    fn hiding_the_prelude_classes_allows_own_ones() {
+        let root = "import \"std:prelude.par\" hiding (Functor, Applicative, Monad);\n\
+                    class Monad m where { bind : m a -> (a -> m b) -> m b };\n\
+                    instance Monad Option where { bind = fun o -> fun k -> (match o with | None -> None | Some v -> k v) };\n\
+                    fromOption 0 (bind (Some 2) (fun x -> Some (x * 5))) + fromOption 0 (do { x <- Some 2; Some (x + 1) })";
+        assert_eq!(run_files(&[PRELUDE], root), Ok("13".to_string()));
+    }
+
+    #[test]
+    fn an_instance_of_a_prelude_class_for_a_prelude_type_is_a_duplicate() {
+        let root = "instance Monad Option where { bind = fun o -> fun k -> (match o with | None -> None | Some v -> k v) };\n0";
+        let err = run_files(&[PRELUDE], root).unwrap_err();
+        assert!(
+            err.starts_with("Duplicate instance: ")
+                && err.contains("Monad")
+                && err.contains("Option"),
+            "{err}"
+        );
+    }
+
     /// A data type imported qualified by the tests below.
     const BOX: &str = "data Box = Empty | Full Int;";
 
