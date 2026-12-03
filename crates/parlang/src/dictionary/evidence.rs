@@ -387,7 +387,7 @@ mod tests {
         );
     }
 
-    const ORD_TOP: &str = "class Eq a => Ord a where { lte : a -> a -> Bool };\nclass Ord a => Top a where { top : a -> Int };\n0";
+    const ORD_TOP: &str = "class Eq a => Leq a where { lte : a -> a -> Bool };\nclass Leq a => Top a where { top : a -> Int };\n0";
 
     fn on(class: &str, ty: Type) -> Constraint {
         Constraint {
@@ -400,13 +400,13 @@ mod tests {
     fn a_subclass_given_projects_its_superclass() {
         let env = env_for(ORD_TOP);
         let var = Type::Var(TypeVar(7));
-        let givens = vec![(on("Ord", var.clone()), "$d0".to_string())];
+        let givens = vec![(on("Leq", var.clone()), "$d0".to_string())];
         assert_eq!(
             solve(&env, &givens, &eq_on(var.clone())).unwrap(),
             Evidence::Super {
                 from: Box::new(Evidence::Param {
                     name: "$d0".to_string(),
-                    constraint: on("Ord", var.clone()),
+                    constraint: on("Leq", var.clone()),
                 }),
                 constraint: eq_on(var),
             }
@@ -424,14 +424,14 @@ mod tests {
         };
         assert_eq!(constraint, &eq_on(var.clone()));
         assert!(
-            matches!(from.as_ref(), Evidence::Super { constraint, .. } if constraint.class == "Ord")
+            matches!(from.as_ref(), Evidence::Super { constraint, .. } if constraint.class == "Leq")
         );
         let built = evidence_expr(&env, &evidence).unwrap();
         let TypedExprKind::FieldAccess(inner, field) = &built.kind else {
             panic!("expected a field access");
         };
         assert_eq!(field, "$super_Eq");
-        assert!(matches!(&inner.kind, TypedExprKind::FieldAccess(_, name) if name == "$super_Ord"));
+        assert!(matches!(&inner.kind, TypedExprKind::FieldAccess(_, name) if name == "$super_Leq"));
         assert_eq!(built.ty, Type::SumType("$Dict_Eq".to_string(), vec![var]));
     }
 }
