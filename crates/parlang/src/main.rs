@@ -1027,8 +1027,12 @@ mod tests {
         let bools = state.eval_input("differ true false");
         assert_eq!(bools.outcome, Ok("true".to_string()));
         let residual = state.eval_input("same");
-        let shown = format!("{:?} {:?}", residual.type_line, residual.outcome);
-        assert!(!shown.contains("$Dict"), "{shown}");
+        assert_eq!(residual.type_line, None);
+        let shown = &residual.outcome;
+        let rejected = shown
+            .as_ref()
+            .is_err_and(|text| text.starts_with("Type error: no instance for Show"));
+        assert!(rejected, "{shown:?}");
     }
 
     #[test]
@@ -1054,7 +1058,11 @@ mod tests {
             assert_eq!(chain.outcome, Ok("9".to_string()));
             let shape = state.eval_input("Box (double 2)");
             let shown = format!("{:?} {:?}", shape.type_line, shape.outcome);
-            assert!(!shown.contains('#'), "Box: {shown}");
+            let rejected = shape
+                .outcome
+                .as_ref()
+                .is_err_and(|text| text.contains("no instance for Show"));
+            assert!(rejected && !shown.contains('#'), "{shown}");
             assert_eq!(state.eval_input(&import).outcome, added);
             let matched = state.eval_input("match Dot with | Dot -> 1 | Box n -> n");
             assert_eq!(matched.outcome, Ok("1".to_string()));
@@ -1135,7 +1143,7 @@ mod tests {
             "{type_line}"
         );
         let value = shown.outcome.unwrap_or_default();
-        assert!(value.contains('h') && !value.contains('#'), "{value}");
+        assert_eq!(value, "\"hi\"");
         let _ = std::fs::remove_file(&lib);
     }
 
@@ -1154,8 +1162,7 @@ mod tests {
     #[test]
     fn show_runs_in_file_mode_and_both_repls() {
         let surface = run_src("show_file", "show 42", &[]);
-        let ok = surface.as_ref().is_ok_and(|text| text.contains('4'));
-        assert!(ok, "{surface:?}");
+        assert_eq!(surface, Ok("\"42\"\n".to_string()));
         let core = run_src("show_file_core", "show 42", &["--core"]);
         assert_eq!(core, Ok("\"42\"\n".to_string()));
         let mut core_repl = ReplState::new_core();
@@ -1172,15 +1179,14 @@ mod tests {
             .eval_input("show true")
             .outcome
             .unwrap_or_default();
-        assert!(shown.contains('t') && !shown.contains('#'), "{shown}");
+        assert_eq!(shown, "\"true\"");
     }
 
     #[test]
     fn show_renders_lists_in_file_mode_and_both_repls() {
         let src = "show (Cons 1 (Cons 2 Nil))";
         let surface = run_src("show_list_file", src, &[]);
-        let ok = surface.as_ref().is_ok_and(|text| text.contains('['));
-        assert!(ok, "{surface:?}");
+        assert_eq!(surface, Ok("\"[1, 2]\"\n".to_string()));
         let core = run_src("show_list_file_core", src, &["--core"]);
         assert_eq!(core, Ok("\"[1, 2]\"\n".to_string()));
         let mut core_repl = ReplState::new_core();
@@ -1197,15 +1203,14 @@ mod tests {
             .eval_input("show \"hi\"")
             .outcome
             .unwrap_or_default();
-        assert!(shown.contains('"') && !shown.contains('#'), "{shown}");
+        assert_eq!(shown, "\"\\\"hi\\\"\"");
     }
 
     #[test]
     fn show_renders_tuples_and_records_in_file_mode_and_both_repls() {
         let src = "show (1, 2)";
         let surface = run_src("show_tuple_file", src, &[]);
-        let ok = surface.as_ref().is_ok_and(|text| text.contains('('));
-        assert!(ok, "{surface:?}");
+        assert_eq!(surface, Ok("\"(1, 2)\"\n".to_string()));
         let core = run_src("show_tuple_file_core", src, &["--core"]);
         assert_eq!(core, Ok("\"(1, 2)\"\n".to_string()));
         let record = "show { b: true, a: 1 }";
@@ -1216,7 +1221,7 @@ mod tests {
         );
         let mut surface_repl = ReplState::new();
         let shown = surface_repl.eval_input(record).outcome.unwrap_or_default();
-        assert!(shown.contains('{') && !shown.contains('#'), "{shown}");
+        assert_eq!(shown, "\"{a: 1, b: true}\"");
         let rejected = run_src("show_tuple_fun", "show (1, fun x -> x)", &[]);
         assert!(
             rejected
@@ -1230,7 +1235,7 @@ mod tests {
     fn repls_use_the_prelude_and_may_redefine_it() {
         let mut surface = ReplState::new();
         let shown = surface.eval_input("\"hi\"").outcome.unwrap_or_default();
-        assert!(shown.contains('h') && !shown.contains('#'), "{shown}");
+        assert_eq!(shown, "\"hi\"");
         let mut core = ReplState::new_core();
         let text = core.eval_input("\"hi\"").outcome;
         assert_eq!(text, Ok("\"hi\"".to_string()));
