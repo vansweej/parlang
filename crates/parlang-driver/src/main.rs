@@ -154,16 +154,8 @@ fn main() -> ExitCode {
         return print_outcome(parlang::pipeline::run_core(&program));
     }
 
-    let mut type_env = parlang::TypeEnv::new();
-    let typed = match parlang::typecheck_program_typed_with_env(&program, &mut type_env) {
-        Ok(typed) => typed,
-        Err(err) => {
-            eprintln!("type error: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let program = match parlang::pipeline::surface_program(&program, &typed, &type_env) {
-        Ok(program) => program,
+    let (program, shown) = match parlang::pipeline::prepare_surface(&program) {
+        Ok(prepared) => prepared,
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::FAILURE;
@@ -172,12 +164,13 @@ fn main() -> ExitCode {
 
     match parlang::run_on_evaluator_stack(move || {
         let env = parlang::Environment::new();
-        parlang::eval_program(&program, &env)
-            .map(|value| format!("{value}"))
+        let value = parlang::eval_program(&program, &env)
+            .map_err(|error| format!("eval error: {error}"))?;
+        parlang::output::surface_output(&value, &shown)
             .map_err(|error| format!("eval error: {error}"))
     }) {
-        Ok(Ok(value)) => {
-            println!("{value}");
+        Ok(Ok(text)) => {
+            println!("{text}");
             ExitCode::SUCCESS
         }
         Ok(Err(error)) => {
