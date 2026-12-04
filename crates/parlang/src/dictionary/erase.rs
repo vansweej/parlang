@@ -194,6 +194,7 @@ impl Eraser {
                 name: name.clone(),
                 type_params: type_params.clone(),
                 constructors: constructors.clone(),
+                deriving: Vec::new(),
                 doc: doc.clone(),
             })),
             TypedDecl::TypeAlias { name, ty_expr, doc } => Ok(Some(Decl::TypeAlias {

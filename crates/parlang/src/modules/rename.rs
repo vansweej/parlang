@@ -517,11 +517,16 @@ impl Renamer<'_> {
                 name,
                 type_params,
                 constructors,
+                deriving,
                 doc,
             } => Decl::Data {
                 name: self.own(Ns::Type, &name),
                 type_params,
                 constructors: self.ctors(constructors)?,
+                deriving: deriving
+                    .iter()
+                    .map(|class| self.resolve(Ns::Class, class))
+                    .collect::<Res<_>>()?,
                 doc,
             },
             Decl::TypeAlias { name, ty_expr, doc } => Decl::TypeAlias {

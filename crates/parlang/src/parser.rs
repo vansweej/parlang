@@ -2011,6 +2011,7 @@ parser! {
                         name,
                         type_params,
                         constructors,
+                        deriving: Vec::new(),
                         doc: None,
                     }
                 }),

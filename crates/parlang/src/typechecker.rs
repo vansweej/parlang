@@ -3260,6 +3260,7 @@ fn collect_typed_decls(
                 name,
                 type_params,
                 constructors,
+                deriving: _,
                 doc,
             } => decls.push(TypedDecl::Data {
                 name: name.clone(),
