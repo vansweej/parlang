@@ -860,6 +860,61 @@ associate to the left, so the chain is `(1 + 2) <+> 3`.
 
 See `examples/operators.par` and `docs/adr/0017-operators.md`.
 
+#### 5.2.7.6 Modules and Imports
+
+Every `.par` file is a module. A program starts with an optional export
+header, then its imports, then its other declarations, and ends with an
+optional body expression. Imports must come before other declarations.
+Imports replace the removed `load` expression.
+
+```
+program := [ "module" "(" [items] ")" ";" ] { import } { decl } [ expr ]
+import  := "import" ( "qualified" string "as" Upper | string ["as" Upper] )
+           [ ["hiding"] "(" [items] ")" ] ";"
+item    := lower | "(" op ")" | Upper [ "(" ( ".." | [members] ) ")" ]
+         | "module" Upper
+```
+
+```parlang
+import "stdlib.par";
+let result = compose double triple 5
+in result
+```
+
+This is `examples/use_stdlib.par`; it evaluates to `30`.
+
+- `import "p" (f, T(..), (<+>));` imports only the listed items.
+  `import "p" hiding (map);` imports everything else.
+- `import "p" as M;` adds names both unqualified and as `M.x`.
+  `import qualified "p" as M;` adds only `M.x`, and `as` is then
+  required.
+- A qualified reference has no space before the dot: `M.f`, `M.T`,
+  `M.Cons`, `(M.++)`. It may appear in expressions, patterns, types,
+  constraints, instance heads and deriving lists. Built-in operators
+  cannot be qualified. `M .f` (with a space) is field access.
+- Paths are searched in the importer's directory, then on
+  `PARLANG_PATH`, then in the embedded standard library.
+- Without a header a module exports all of its own declarations. With
+  a header it exports exactly the listed items. `T` exports a type
+  without its constructors, and `module M` re-exports the import
+  aliased `M`. Export items may also be qualified (`M.f`, `(M.++)`,
+  `M.T(..)`); they are exported under the plain name. `T()` is the
+  same as `T`. Instances always travel. Fixities travel with their
+  operators.
+- Hiding `T(A)` or `C(m)` hides only the listed members.
+- Own definitions shadow imports. Two imports that provide different
+  entities with the same name make the name ambiguous.
+
+```parlang
+import qualified "stdlib.par" as S;
+import "stdlib.par" as T (compose);
+let answer = T.compose S.double S.triple 7;
+S.max answer (compose S.abs S.triple (0 - 1))
+```
+
+See `examples/qualified.par`, `docs/MODULE_MODULES.md` and
+`docs/adr/0018-typed-modules-and-prelude.md`.
+
 #### 5.2.8 Function Definition
 
 ```
