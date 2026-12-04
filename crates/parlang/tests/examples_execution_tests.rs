@@ -567,10 +567,8 @@ fn mvp_example_runs_on_core() {
 
 #[test]
 fn hkt_example_runs_on_core() {
-    assert_eq!(
-        example_core_output("examples/hkt.par"),
-        Ok("Some(1)\n".to_string())
-    );
+    let output = example_core_output("examples/hkt.par");
+    assert_eq!(output, Ok("Some 1\n".to_string()));
 }
 
 #[test]

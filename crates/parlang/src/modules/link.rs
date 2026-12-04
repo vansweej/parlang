@@ -398,8 +398,7 @@ mod tests {
     use crate::eval::{eval_program, Environment};
     use crate::modules::{load_graph, MemorySource, PRELUDE_KEY, PRELUDE_SOURCE};
     use crate::pipeline::surface_program;
-    use crate::typecheck_program_typed_with_env;
-    use crate::typechecker::TypeEnv;
+    use crate::typechecker::{typecheck_program_output_with_env, TypeEnv};
 
     /// Loads `root` with `lib.par` = `lib`, then links, type checks and evaluates it.
     fn run(lib: &str, root: &str) -> Result<String, String> {
@@ -417,11 +416,11 @@ mod tests {
         let graph = load_graph(&source, None, root).map_err(|e| e.to_string())?;
         let program = link(&graph).map_err(|e| e.to_string())?.program;
         let mut env = TypeEnv::new();
-        let typed =
-            typecheck_program_typed_with_env(&program, &mut env).map_err(|e| e.to_string())?;
+        let (typed, shown) =
+            typecheck_program_output_with_env(&program, &mut env).map_err(|e| e.to_string())?;
         let surface = surface_program(&program, &typed, &env)?;
         let value = eval_program(&surface, &Environment::new()).map_err(|e| e.to_string())?;
-        Ok(value.to_string())
+        crate::output::surface_output(&value, &shown)
     }
 
     #[test]
@@ -567,10 +566,10 @@ mod tests {
         assert!(linked.renamed.is_empty());
         let option = linked_with_prelude(&[], "Some 1").unwrap();
         let text = format!("{:?}", option.program.decls);
-        assert!(
-            text.contains("name: \"Option\"") && !text.contains("List"),
-            "{text}"
-        );
+        let both = text.contains("name: \"Option\"") && text.contains("name: \"List\"");
+        assert!(both, "{text}");
+        let plain = linked_with_prelude(&[], "let x = 1;\nx + 2").unwrap();
+        assert_eq!(plain.program.decls.len(), 1);
     }
 
     #[test]
@@ -692,8 +691,8 @@ mod tests {
         assert_eq!((classes, instances), (1, 1), "{text}");
         let (classes, instances, text) =
             kinds("fromOption 0 (bind (Some 1) (fun x -> pure (x + 1)))");
-        assert_eq!((classes, instances), (3, 3), "{text}");
-        assert!(!text.contains("List"), "{text}");
+        assert_eq!((classes, instances), (3, 6), "{text}");
+        assert!(text.contains("name: \"List\""), "{text}");
     }
 
     #[test]
@@ -804,25 +803,19 @@ mod tests {
             text.contains("name: \"List\"") && !text.contains("Option"),
             "{text}"
         );
-        assert_eq!(
-            run_files(&[PRELUDE], "show 42"),
-            Ok("Cons('4', Cons('2', Nil))".to_string())
-        );
+        assert_eq!(run_files(&[PRELUDE], "show 42"), Ok("\"42\"".to_string()));
         let shadowed = "let show = fun x -> x + 1;\nshow 41";
         assert_eq!(run_files(&[PRELUDE], shadowed), Ok("42".to_string()));
         let unused = linked_with_prelude(&[], shadowed).unwrap();
         assert_eq!(unused.program.decls.len(), 1);
         let user =
             "data Color = Red;\ninstance Show Color where { show = fun c -> \"Red\" };\nshow Red";
-        assert_eq!(
-            run_files(&[PRELUDE], user),
-            Ok("Cons('R', Cons('e', Cons('d', Nil)))".to_string())
-        );
+        assert_eq!(run_files(&[PRELUDE], user), Ok("\"Red\"".to_string()));
     }
 
     #[test]
     fn a_derived_show_keeps_the_prelude_string_type() {
-        let expected = "Cons('S', Cons('o', Cons('m', Cons('e', Cons(' ', Cons('1', Nil))))))";
+        let expected = "\"Some 1\"";
         assert_eq!(
             run_files(&[PRELUDE], "show (Some 1)"),
             Ok(expected.to_string())

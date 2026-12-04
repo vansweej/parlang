@@ -9,11 +9,11 @@ use clap::{Parser, Subcommand};
 use parlang::fixity::FixityTable;
 use parlang::modules::{FsSource, ModuleError, Session, ROOT_KEY};
 use parlang::pipeline::CoreSession;
+use parlang::typechecker::typecheck_program_output_with_env;
 use parlang::Program;
 use parlang::{
     eval_program, eval_program_with_env, parse_program, parse_program_with_fixities,
-    program_to_dot, run_on_evaluator_stack, typecheck_program_typed_with_env, Environment, TypeEnv,
-    EVALUATOR_STACK_SIZE,
+    program_to_dot, run_on_evaluator_stack, Environment, TypeEnv, EVALUATOR_STACK_SIZE,
 };
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
@@ -273,21 +273,17 @@ fn run_program(cli: &Cli, program: &Program) -> Result<String, String> {
         return parlang::pipeline::run_core(program);
     }
 
-    // Type check, then run the erased dictionary translation when there is
-    // one.
-    let mut type_env = TypeEnv::new();
-    let typed = typecheck_program_typed_with_env(program, &mut type_env)
-        .map_err(|e| format!("type error: {e}"))?;
-    let program = parlang::pipeline::surface_program(program, &typed, &type_env)?;
+    // Type check for output, then run the erased dictionary translation when
+    // there is one and print the `show` text of the result.
+    let (program, shown) = parlang::pipeline::prepare_surface(program)?;
 
-    let value = run_on_evaluator_stack(move || {
+    let text = run_on_evaluator_stack(move || {
         let env = Environment::new();
-        eval_program(&program, &env)
-            .map(|value| format!("{value}"))
-            .map_err(|error| format!("Error: {error}"))
+        let value = eval_program(&program, &env).map_err(|error| format!("Error: {error}"))?;
+        parlang::output::surface_output(&value, &shown).map_err(|error| format!("Error: {error}"))
     })
     .map_err(|error| format!("Error: {error}"))??;
-    Ok(format!("{value}\n"))
+    Ok(format!("{text}\n"))
 }
 
 /// Run the non-interactive CLI (trace subcommand or file mode).
@@ -515,8 +511,8 @@ fn evaluate_repl_input(
     type_env: &mut TypeEnv,
 ) -> ReplResponse {
     let mut next_type_env = type_env.clone();
-    let typed = match typecheck_program_typed_with_env(program, &mut next_type_env) {
-        Ok(typed) => typed,
+    let (typed, shown) = match typecheck_program_output_with_env(program, &mut next_type_env) {
+        Ok(checked) => checked,
         Err(error) => {
             return ReplResponse {
                 type_line: None,
@@ -535,8 +531,8 @@ fn evaluate_repl_input(
             };
         }
     };
-    let ty = typed.ty;
-    let type_line = program.body.is_some().then(|| format!("Type: {ty}"));
+    // The type line shows the type of the body itself, not of its `show`.
+    let type_line = program.body.is_some().then(|| format!("Type: {shown}"));
     let (value, new_env) = match eval_program_with_env(&runnable, env) {
         Ok(result) => result,
         Err(error) => {
@@ -550,7 +546,7 @@ fn evaluate_repl_input(
     *env = new_env;
     *type_env = next_type_env;
     let outcome = if program.body.is_some() {
-        Ok(format!("{value}"))
+        parlang::output::surface_output(&value, &shown)
     } else {
         Ok("Declarations added.".to_string())
     };
@@ -1031,13 +1027,12 @@ mod tests {
         let bools = state.eval_input("differ true false");
         assert_eq!(bools.outcome, Ok("true".to_string()));
         let residual = state.eval_input("same");
-        let line = residual.type_line.clone().unwrap_or_default();
-        assert!(line.contains("Bool") && !line.contains("$Dict"), "{line}");
+        assert_eq!(residual.type_line, None);
         let shown = &residual.outcome;
-        assert!(
-            matches!(shown, Ok(text) if text.starts_with("<function $d")),
-            "{shown:?}"
-        );
+        let rejected = shown
+            .as_ref()
+            .is_err_and(|text| text.starts_with("Type error: no instance for Show"));
+        assert!(rejected, "{shown:?}");
     }
 
     #[test]
@@ -1063,7 +1058,11 @@ mod tests {
             assert_eq!(chain.outcome, Ok("9".to_string()));
             let shape = state.eval_input("Box (double 2)");
             let shown = format!("{:?} {:?}", shape.type_line, shape.outcome);
-            assert!(shown.contains("Box") && !shown.contains('#'), "{shown}");
+            let rejected = shape
+                .outcome
+                .as_ref()
+                .is_err_and(|text| text.contains("no instance for Show"));
+            assert!(rejected && !shown.contains('#'), "{shown}");
             assert_eq!(state.eval_input(&import).outcome, added);
             let matched = state.eval_input("match Dot with | Dot -> 1 | Box n -> n");
             assert_eq!(matched.outcome, Ok("1".to_string()));
@@ -1144,10 +1143,7 @@ mod tests {
             "{type_line}"
         );
         let value = shown.outcome.unwrap_or_default();
-        assert!(
-            value.contains("Cons('h'") && !value.contains('#'),
-            "{value}"
-        );
+        assert_eq!(value, "\"hi\"");
         let _ = std::fs::remove_file(&lib);
     }
 
@@ -1166,7 +1162,7 @@ mod tests {
     #[test]
     fn show_runs_in_file_mode_and_both_repls() {
         let surface = run_src("show_file", "show 42", &[]);
-        assert_eq!(surface, Ok("Cons('4', Cons('2', Nil))\n".to_string()));
+        assert_eq!(surface, Ok("\"42\"\n".to_string()));
         let core = run_src("show_file_core", "show 42", &["--core"]);
         assert_eq!(core, Ok("\"42\"\n".to_string()));
         let mut core_repl = ReplState::new_core();
@@ -1183,18 +1179,14 @@ mod tests {
             .eval_input("show true")
             .outcome
             .unwrap_or_default();
-        assert!(
-            shown.contains("Cons('t'") && !shown.contains('#'),
-            "{shown}"
-        );
+        assert_eq!(shown, "\"true\"");
     }
 
     #[test]
     fn show_renders_lists_in_file_mode_and_both_repls() {
         let src = "show (Cons 1 (Cons 2 Nil))";
         let surface = run_src("show_list_file", src, &[]);
-        let chain = "Cons('[', Cons('1', Cons(',', Cons(' ', Cons('2', Cons(']', Nil))))))";
-        assert_eq!(surface, Ok(format!("{chain}\n")));
+        assert_eq!(surface, Ok("\"[1, 2]\"\n".to_string()));
         let core = run_src("show_list_file_core", src, &["--core"]);
         assert_eq!(core, Ok("\"[1, 2]\"\n".to_string()));
         let mut core_repl = ReplState::new_core();
@@ -1211,18 +1203,14 @@ mod tests {
             .eval_input("show \"hi\"")
             .outcome
             .unwrap_or_default();
-        assert!(
-            shown.starts_with("Cons('\"'") && !shown.contains('#'),
-            "{shown}"
-        );
+        assert_eq!(shown, "\"\\\"hi\\\"\"");
     }
 
     #[test]
     fn show_renders_tuples_and_records_in_file_mode_and_both_repls() {
         let src = "show (1, 2)";
         let surface = run_src("show_tuple_file", src, &[]);
-        let chain = "Cons('(', Cons('1', Cons(',', Cons(' ', Cons('2', Cons(')', Nil))))))";
-        assert_eq!(surface, Ok(format!("{chain}\n")));
+        assert_eq!(surface, Ok("\"(1, 2)\"\n".to_string()));
         let core = run_src("show_tuple_file_core", src, &["--core"]);
         assert_eq!(core, Ok("\"(1, 2)\"\n".to_string()));
         let record = "show { b: true, a: 1 }";
@@ -1233,10 +1221,7 @@ mod tests {
         );
         let mut surface_repl = ReplState::new();
         let shown = surface_repl.eval_input(record).outcome.unwrap_or_default();
-        assert!(
-            shown.starts_with("Cons('{'") && !shown.contains('#'),
-            "{shown}"
-        );
+        assert_eq!(shown, "\"{a: 1, b: true}\"");
         let rejected = run_src("show_tuple_fun", "show (1, fun x -> x)", &[]);
         assert!(
             rejected
@@ -1250,10 +1235,7 @@ mod tests {
     fn repls_use_the_prelude_and_may_redefine_it() {
         let mut surface = ReplState::new();
         let shown = surface.eval_input("\"hi\"").outcome.unwrap_or_default();
-        assert!(
-            shown.contains("Cons('h'") && !shown.contains('#'),
-            "{shown}"
-        );
+        assert_eq!(shown, "\"hi\"");
         let mut core = ReplState::new_core();
         let text = core.eval_input("\"hi\"").outcome;
         assert_eq!(text, Ok("\"hi\"".to_string()));
