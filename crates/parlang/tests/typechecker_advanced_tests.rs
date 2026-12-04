@@ -332,13 +332,12 @@ fn test_eq_on_base_types_typechecks() {
 #[test]
 fn test_eq_without_instance_is_rejected() {
     let sources = [
-        "(1, 2) == (1, 2)",
-        "(1, 2) != (1, 2)",
+        "let inc = fun x -> x + 1;\n(1, inc) == (1, inc)",
+        "let inc = fun x -> x + 1;\n(1, inc) != (1, inc)",
         "data List a = Nil | Cons a (List a);\n\"ab\" == \"ab\"",
-        "{ x: 1 } == { x: 1 }",
+        "{} == {}",
         "data Color = Red | Green;\nRed == Green",
         "(fun x -> x) == (fun y -> y)",
-        "() == ()",
     ];
     for source in sources {
         assert!(
@@ -350,8 +349,8 @@ fn test_eq_without_instance_is_rejected() {
         );
     }
     assert_eq!(
-        check_program("(1, 2) == (1, 2)").map_err(|error| error.to_string()),
-        Err("no instance for Eq (Int, Int)".to_string())
+        check_program("data Color = Red | Green;\nRed == Green").map_err(|error| error.to_string()),
+        Err("no instance for Eq Color".to_string())
     );
 }
 
@@ -381,7 +380,7 @@ fn test_constrained_let_instantiates_per_use() {
         Ok(Type::Tuple(vec![Type::Bool, Type::Bool]))
     );
     assert!(matches!(
-        check_program(&format!("{decl}f (1, 2) (1, 2)")),
+        check_program(&format!("{decl}f (fun x -> x + 1) (fun x -> x + 1)")),
         Err(parlang::TypeError::NoInstance(_))
     ));
 }
@@ -406,7 +405,7 @@ fn test_lambda_bound_eq_propagates_to_outer_let() {
         format!("forall {var}. Eq {var} => {var} -> Bool")
     );
     assert!(matches!(
-        check_program(&format!("{source}h ()")),
+        check_program(&format!("{source}h (fun x -> x + 1)")),
         Err(parlang::TypeError::NoInstance(_))
     ));
 }
@@ -446,9 +445,9 @@ fn test_constrained_binding_persists_across_programs() {
         parlang::typecheck_program_with_env(&use_int, &mut env),
         Ok(Type::Bool)
     );
-    let use_tuple = parlang::parse_program("f (1, 2) (1, 2)").unwrap();
+    let use_function = parlang::parse_program("f (fun x -> x + 1) (fun x -> x + 1)").unwrap();
     assert!(matches!(
-        parlang::typecheck_program_with_env(&use_tuple, &mut env),
+        parlang::typecheck_program_with_env(&use_function, &mut env),
         Err(parlang::TypeError::NoInstance(_))
     ));
     let use_char = parlang::parse_program("f 'a' 'b'").unwrap();
