@@ -107,9 +107,36 @@ pub(super) fn references(
     }
     if let (Some(body), true) = (&program.body, module == table.root) {
         renamer.expr(body.clone())?;
+        let shows = output_may_show(program, module, &out, &used.borrow());
+        if shows {
+            renamer.use_string_constructors(&used);
+        }
     }
     out.push(used.take());
     Ok(out)
+}
+
+/// Whether the root `program` (module `module`) may print its result with
+/// `show` (TM-8d program output): it declares a data type, or its
+/// declarations (`decl_uses`) or body (`body_uses`) refer to an entity of
+/// another module. Such a root keeps the string type alive when the prelude
+/// is shaken, like a use of the built-in `show`.
+fn output_may_show(
+    program: &crate::ast::Program,
+    module: usize,
+    decl_uses: &[BTreeSet<Origin>],
+    body_uses: &BTreeSet<Origin>,
+) -> bool {
+    let declares_data = program
+        .decls
+        .iter()
+        .any(|decl| matches!(decl, Decl::Data { .. }));
+    declares_data
+        || decl_uses
+            .iter()
+            .chain(std::iter::once(body_uses))
+            .flatten()
+            .any(|origin| origin.module != module)
 }
 
 /// Renaming state for one module.
