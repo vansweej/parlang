@@ -355,6 +355,30 @@ fn test_eq_without_instance_is_rejected() {
 }
 
 #[test]
+fn test_structural_eq_and_ord_on_tuples_records_and_unit() {
+    for source in [
+        "(1, 2) == (1, 2)",
+        "(1, 2) != (1, 2)",
+        "{ x: 1 } == { x: 1 }",
+        "() == ()",
+        "(1, 'a') < (2, 'b')",
+        "{ a: 1, b: 'c' } >= { b: 'c', a: 1 }",
+        "((1, ()), { k: 2.5 }) == ((1, ()), { k: 2.5 })",
+        "(true, 1) == (false, 1)",
+    ] {
+        assert_eq!(check_program(source), Ok(Type::Bool), "{source}");
+    }
+    assert_eq!(
+        check_program("(true, 1) < (false, 2)").map_err(|error| error.to_string()),
+        Err("no instance for Ord Bool".to_string())
+    );
+    assert_eq!(
+        check_program("{} == {}").map_err(|error| error.to_string()),
+        Err("no instance for Eq {}".to_string())
+    );
+}
+
+#[test]
 fn test_top_level_eq_let_gets_constrained_scheme() {
     let scheme = first_let_scheme("let f = fun x -> fun y -> x == y;");
     assert_eq!(scheme.vars.len(), 1);
