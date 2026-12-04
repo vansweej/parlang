@@ -514,4 +514,40 @@ mod tests {
             Err(DictError::NoEvidence(_))
         ));
     }
+
+    #[test]
+    fn structural_eq_and_ord_heads_solve_through_their_parts() {
+        let env = TypeEnv::new();
+        let pair = Type::Tuple(vec![Type::Int, Type::Char]);
+        let Evidence::Instance {
+            name,
+            args,
+            context,
+            ..
+        } = solve(&env, &[], &eq_on(pair.clone())).unwrap()
+        else {
+            panic!("expected an instance");
+        };
+        assert_eq!(name, "$dict_Eq_(,)");
+        assert_eq!(args, vec![Type::Int, Type::Char]);
+        assert!(matches!(
+            context.as_slice(),
+            [Evidence::Instance { name, .. }, _] if name == "$dict_Eq_Int"
+        ));
+        let ord = solve(&env, &[], &on("Ord", pair)).unwrap();
+        assert!(
+            matches!(&ord, Evidence::Instance { name, .. } if name == "$dict_Ord_(,)"),
+            "{ord:?}"
+        );
+        let unit = solve(&env, &[], &on("Ord", Type::Unit)).unwrap();
+        assert!(
+            matches!(&unit, Evidence::Instance { name, .. } if name == "$dict_Ord_()"),
+            "{unit:?}"
+        );
+        let with_bool = Type::Tuple(vec![Type::Bool, Type::Int]);
+        assert!(matches!(
+            solve(&env, &[], &on("Ord", with_bool)),
+            Err(DictError::NoEvidence(_))
+        ));
+    }
 }
