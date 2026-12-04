@@ -8,6 +8,7 @@ use super::evidence::{
 };
 use super::insert::{dictionary_scheme, lambda_all, Inserter};
 use super::show::{show_list_field, with_builtin_show, SHOW_CLASS};
+use super::structural::with_builtin_structural;
 use crate::typechecker::{apply_subst, apply_subst_constraint, TypeEnv};
 use crate::typed_ast::{TypedDecl, TypedExpr, TypedExprKind, TypedProgram};
 use crate::types::{Constraint, Type, TypeScheme, TypeVar};
@@ -51,6 +52,7 @@ pub fn insert_dictionaries(
         _ => program.ty.clone(),
     };
     let decls = with_builtin_show(env, &program.method_uses, decls, body.as_ref());
+    let decls = with_builtin_structural(decls, body.as_ref());
     Ok(TypedProgram {
         decls,
         body,

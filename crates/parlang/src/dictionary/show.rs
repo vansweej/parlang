@@ -682,7 +682,7 @@ impl Strings {
 }
 
 /// Every variable name `expr` mentions, added to `out`.
-fn collect_vars(expr: &TypedExpr, out: &mut BTreeSet<String>) {
+pub(super) fn collect_vars(expr: &TypedExpr, out: &mut BTreeSet<String>) {
     match &expr.kind {
         TypedExprKind::Var(name, _) => {
             out.insert(name.clone());
