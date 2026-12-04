@@ -984,6 +984,38 @@ it replaces the built-in `show` (see ADR 0019).
 
 See `docs/adr/0019-built-in-ord-show-and-deriving.md`.
 
+#### 5.2.7.9 Deriving
+
+```
+data_decl := "data" Upper {lower} "=" ctors
+             ["deriving" (Class | "(" Class {"," Class} ")")] ";"
+```
+
+Only a top-level `data` declaration may have a `deriving` clause, and
+only `Eq`, `Ord` and `Show` can be derived. Each type parameter gets a
+context, as in `Show a => Show (T a)`. Every field must have an
+instance of the class. A class listed twice, or a type parameter whose
+kind is not `*`, is an error of the form
+`cannot derive {class} for {ty}: {reason}`.
+
+- `Eq`: values are equal when they have the same constructor and their
+  fields are equal from left to right.
+- `Ord`: constructors are ordered by declaration order, then fields
+  are compared from left to right.
+- `Show`: Haskell style. The constructor name is followed by the show
+  text of each field, separated by spaces. A field's text is
+  parenthesised when it starts with `-`, or when it starts with an
+  uppercase letter and contains a space. Examples: `So (-1)`,
+  `So (So 1)`, `So Red` and `B 1 (B 2 A)`.
+
+```parlang
+data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
+show (Rect 1 (0 - 2))
+```
+
+This prints `"Rect 1 (-2)"`. See `examples/deriving.par` and
+`docs/adr/0019-built-in-ord-show-and-deriving.md`.
+
 #### 5.2.8 Function Definition
 
 ```
