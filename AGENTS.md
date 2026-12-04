@@ -78,6 +78,7 @@ integration tests.
 | `fixity.rs` | Operator fixities, infix-chain resolution (`resolve_infix`) and the parse-time fixity state (`with_parse_state`, `tolerate`) |
 | `types.rs` | Type representations (`Type`, `TypeScheme`, `TypeVar`) |
 | `typechecker.rs` | Algorithm W inference; entrypoint `typecheck()` |
+| `derive.rs` | `deriving` clauses: validates the clause and builds the `Eq`/`Ord`/`Show` instance declarations of a `data` declaration (`validate_deriving`, `derive_instances`), checked by the typechecker |
 | `typed_ast.rs` | Typed AST produced by `typecheck_typed` and friends; `typed_program_to_text` renders it |
 | `match_coverage.rs` | Sound type-check-time match exhaustiveness checker (`check_match`); non-exhaustive matches are a `NonExhaustiveMatch` type error |
 | `elaborate.rs` | Typed AST to Core IR elaborator (`elaborate_program`, `check_elaborated`); see `docs/MODULE_ELABORATE.md` |

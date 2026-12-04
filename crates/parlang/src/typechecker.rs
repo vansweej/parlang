@@ -578,19 +578,25 @@ fn nullary_instances(heads: Vec<Type>) -> Vec<InstanceInfo> {
 }
 
 /// Built-in class instances, each with a nullary head and an empty
-/// context: `Eq` for `Int`, `Bool`, `Char` and `Float`, exactly the types
-/// the surface evaluator compares with `==` at run time, `Ord` for `Int`,
-/// `Char` and `Float`, exactly the types it orders with `<`, and `Show`
-/// for `Int`, `Float`, `Char`, `Bool`, `Ordering` and `Unit`.
+/// context: `Eq` for `Int`, `Bool`, `Char`, `Float` and `Ordering`, `Ord`
+/// for `Int`, `Char`, `Float` and `Ordering` (the `Ordering` dictionaries
+/// compare constructor indexes), and `Show` for `Int`, `Float`, `Char`,
+/// `Bool`, `Ordering` and `Unit`.
 fn builtin_instances() -> HashMap<String, Vec<InstanceInfo>> {
     HashMap::from([
         (
             "Eq".to_string(),
-            nullary_instances(vec![Type::Int, Type::Bool, Type::Char, Type::Float]),
+            nullary_instances(vec![
+                Type::Int,
+                Type::Bool,
+                Type::Char,
+                Type::Float,
+                ordering_type(),
+            ]),
         ),
         (
             "Ord".to_string(),
-            nullary_instances(vec![Type::Int, Type::Char, Type::Float]),
+            nullary_instances(vec![Type::Int, Type::Char, Type::Float, ordering_type()]),
         ),
         (
             SHOW_CLASS.to_string(),
@@ -678,6 +684,7 @@ fn builtin_classes() -> (HashMap<String, ClassInfo>, HashMap<String, MethodInfo>
         ]),
         HashMap::from([
             ("eq".to_string(), eq_method),
+            (COMPARE_ALIAS.to_string(), compare_method.clone()),
             ("compare".to_string(), compare_method),
         ]),
     )
@@ -688,6 +695,24 @@ const SHOW_CLASS: &str = "Show";
 
 /// Name of the built-in `show` method of `Show`.
 const SHOW_METHOD: &str = "show";
+
+/// Hidden alias of the built-in `show` method for derived code. No program
+/// can write a `$` name, so no binding shadows it. Registered exactly while
+/// `show` is the built-in method.
+pub(crate) const SHOW_ALIAS: &str = "$show";
+
+/// Hidden alias of the built-in `compare` method for derived code.
+pub(crate) const COMPARE_ALIAS: &str = "$compare";
+
+/// The dictionary field of the method named `name`: the real method for a
+/// hidden alias, `name` itself otherwise.
+pub(crate) fn method_field(name: &str) -> &str {
+    match name {
+        SHOW_ALIAS => SHOW_METHOD,
+        COMPARE_ALIAS => "compare",
+        other => other,
+    }
+}
 
 /// The scheme `forall a. Show a => a -> string` of the built-in `show`
 /// method, at the program's `string` type, class parameter first.
@@ -713,6 +738,7 @@ fn refresh_show_method(env: &mut TypeEnv) {
     let owner = if user_show { None } else { string_owner(env) };
     refresh_show_list_instance(env, owner);
     if user_show {
+        env.methods.remove(SHOW_ALIAS);
         return;
     }
     let methods = if let Some(scheme) = env.string_type().map(show_method_scheme) {
@@ -720,10 +746,12 @@ fn refresh_show_method(env: &mut TypeEnv) {
             class: SHOW_CLASS.to_string(),
             scheme: scheme.clone(),
         };
+        env.methods.insert(SHOW_ALIAS.to_string(), info.clone());
         env.methods.insert(SHOW_METHOD.to_string(), info);
         vec![(SHOW_METHOD.to_string(), scheme)]
     } else {
         env.methods.remove(SHOW_METHOD);
+        env.methods.remove(SHOW_ALIAS);
         Vec::new()
     };
     if let Some(class) = env.classes.get_mut(SHOW_CLASS) {
@@ -1176,6 +1204,13 @@ pub enum TypeError {
         cons: String,
         nil: String,
     },
+    /// A `deriving` clause that cannot be honoured: the class (the whole
+    /// list for a kind error), the data type and why.
+    CannotDerive {
+        class: String,
+        ty: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for TypeError {
@@ -1272,7 +1307,8 @@ impl fmt::Display for TypeError {
             | TypeError::UnknownInstanceMethod { .. }
             | TypeError::DuplicateInstanceMethod { .. }
             | TypeError::MissingInstanceMethod { .. }
-            | TypeError::InstanceMethodTooSpecific { .. } => self.fmt_class_error(f),
+            | TypeError::InstanceMethodTooSpecific { .. }
+            | TypeError::CannotDerive { .. } => self.fmt_class_error(f),
         }
     }
 }
@@ -1324,6 +1360,9 @@ impl TypeError {
                 f,
                 "Method '{method}' of instance {instance} is less polymorphic than its class signature"
             ),
+            TypeError::CannotDerive { class, ty, reason } => {
+                write!(f, "cannot derive {class} for {ty}: {reason}")
+            }
             other => write!(f, "{other:?}"),
         }
     }
@@ -3226,6 +3265,69 @@ fn check_instance_decl(
     })
 }
 
+/// Check the instances the `deriving` list of the data declaration `name`
+/// asks for, built by `crate::derive::derive_instances` in the order `Eq`,
+/// `Ord`, `Show`, and return their typed declarations.
+///
+/// The written list is validated first (`crate::derive::validate_deriving`).
+/// Every type parameter must then have kind `*` (`param_kinds`). `Show` is
+/// skipped while `SHOW_ALIAS` is absent (no string type, or a user class
+/// owns `show`): nothing could call it then, and the prelude `Option` must
+/// stay usable when the prelude `List` is shaken away. It is also skipped
+/// when `show_allowed` is false: the string type is declared later in the
+/// same program, so the synthetic `Show` class and the string constructors
+/// would come after this declaration's dictionary.
+fn check_derived_instances(
+    name: &str,
+    type_params: &[String],
+    constructors: &[(String, Vec<crate::ast::TypeAnnotation>)],
+    deriving: &[String],
+    param_kinds: &[parlang_core::Kind],
+    show_allowed: bool,
+    program_env: &mut TypeEnv,
+) -> Result<Vec<TypedDecl>, TypeError> {
+    if deriving.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::derive::validate_deriving(name, deriving)?;
+    let higher = type_params
+        .iter()
+        .zip(param_kinds)
+        .find(|(_, kind)| !kind.is_star());
+    if let Some((param, kind)) = higher {
+        return Err(TypeError::CannotDerive {
+            class: deriving.join(", "),
+            ty: name.to_string(),
+            reason: format!("type parameter {param} has kind {kind}, not *"),
+        });
+    }
+    let show_ready = show_allowed && program_env.methods.contains_key(SHOW_ALIAS);
+    let classes: Vec<String> = deriving
+        .iter()
+        .filter(|class| show_ready || class.as_str() != SHOW_CLASS)
+        .cloned()
+        .collect();
+    let instances = crate::derive::derive_instances(
+        name,
+        type_params,
+        constructors,
+        &classes,
+        &program_env.strings,
+    );
+    let mut typed = Vec::with_capacity(instances.len());
+    for instance in &instances {
+        typed.push(check_instance_decl(
+            &instance.class,
+            &instance.context,
+            &instance.head,
+            &instance.methods,
+            None,
+            program_env,
+        )?);
+    }
+    Ok(typed)
+}
+
 /// Run the final declaration pass, binding each top-level `let` and collecting
 /// the typed declarations in source order.
 ///
@@ -3239,7 +3341,13 @@ fn collect_typed_decls(
     data_kinds: &HashMap<String, Vec<parlang_core::Kind>>,
 ) -> Result<Vec<TypedDecl>, TypeError> {
     let mut decls = Vec::with_capacity(program.decls.len());
-    for decl in &program.decls {
+    // Position of the string type's declaration in this program, if any:
+    // a data declaration before it cannot derive `Show`.
+    let string_at = program.decls.iter().position(|decl| {
+        matches!(decl, Decl::Data { constructors, .. }
+            if constructors.iter().any(|(ctor, _)| *ctor == program_env.strings.cons))
+    });
+    for (index, decl) in program.decls.iter().enumerate() {
         match decl {
             Decl::Let {
                 name,
@@ -3260,14 +3368,28 @@ fn collect_typed_decls(
                 name,
                 type_params,
                 constructors,
+                deriving,
                 doc,
-            } => decls.push(TypedDecl::Data {
-                name: name.clone(),
-                type_params: type_params.clone(),
-                param_kinds: data_kinds.get(name).cloned().unwrap_or_default(),
-                constructors: constructors.clone(),
-                doc: doc.clone(),
-            }),
+            } => {
+                let param_kinds = data_kinds.get(name).cloned().unwrap_or_default();
+                let derived = check_derived_instances(
+                    name,
+                    type_params,
+                    constructors,
+                    deriving,
+                    &param_kinds,
+                    !matches!(string_at, Some(at) if at > index),
+                    program_env,
+                )?;
+                decls.push(TypedDecl::Data {
+                    name: name.clone(),
+                    type_params: type_params.clone(),
+                    param_kinds,
+                    constructors: constructors.clone(),
+                    doc: doc.clone(),
+                });
+                decls.extend(derived);
+            }
             Decl::TypeAlias { name, ty_expr, doc } => decls.push(TypedDecl::TypeAlias {
                 name: name.clone(),
                 ty_expr: ty_expr.clone(),
@@ -4655,10 +4777,14 @@ mod tests {
             "let flip = fun (o : Ordering) -> (match o with | LT -> GT | EQ -> EQ | GT -> LT);\nflip LT",
         );
         assert_eq!(flip.ty, ordering_type());
-        // TM-8a has no `Eq Ordering` instance; TM-8c (deriving) flips this.
+        // TM-8c seeds built-in `Eq Ordering` and `Ord Ordering` instances.
         assert_eq!(
             program_result("compare 1 2 == LT").map(|typed| typed.ty),
-            Err(TypeError::NoInstance("Eq Ordering".to_string()))
+            Ok(Type::Bool)
+        );
+        assert_eq!(
+            program_result("compare LT GT").map(|typed| typed.ty),
+            Ok(ordering_type())
         );
     }
 
@@ -4698,12 +4824,131 @@ mod tests {
         assert!(shadowed.method_uses.is_empty());
     }
 
+    #[test]
+    fn hidden_method_aliases_track_the_builtin_methods() {
+        let env = TypeEnv::new();
+        assert_eq!(
+            env.method_info(COMPARE_ALIAS).cloned(),
+            env.method_info("compare").cloned()
+        );
+        assert!(env.method_info(SHOW_ALIAS).is_none());
+        let mut with_strings = TypeEnv::new();
+        let program = crate::parser::parse_program(&format!("{STRING_LIST}0")).unwrap();
+        typecheck_program_typed_with_env(&program, &mut with_strings).unwrap();
+        assert!(with_strings.method_info(SHOW_ALIAS).is_some());
+        assert_eq!(
+            with_strings.method_info(SHOW_ALIAS).cloned(),
+            with_strings.method_info("show").cloned()
+        );
+        assert_eq!(method_field(SHOW_ALIAS), "show");
+        assert_eq!(method_field(COMPARE_ALIAS), "compare");
+        assert_eq!(method_field("eq"), "eq");
+    }
+
     /// Declares the `List` type string literals have.
     const STRING_LIST: &str = "data List a = Nil | Cons a (List a);\n";
 
     /// The string type of programs starting with `STRING_LIST`.
     fn list_char() -> Type {
         Type::SumType("List".to_string(), vec![Type::Char])
+    }
+
+    #[test]
+    fn deriving_checks_instances_in_canonical_order() {
+        let source = format!(
+            "{STRING_LIST}data T a = A | B a (T a) deriving (Show, Eq, Ord);\n(B 1 A == A, compare A (B 2 A), show (B 1 A))"
+        );
+        let program = check_program(&source);
+        let expected = Type::Tuple(vec![Type::Bool, ordering_type(), list_char()]);
+        assert_eq!(program.ty, expected);
+        let classes: Vec<&str> = program
+            .decls
+            .iter()
+            .filter_map(|decl| match decl {
+                TypedDecl::Instance { class, .. } => Some(class.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(classes, vec!["Eq", "Ord", "Show"]);
+        let no_strings = check_program("data C = R | G deriving (Eq, Show);\nR == G");
+        assert_eq!(no_strings.ty, Type::Bool);
+        let derived = no_strings
+            .decls
+            .iter()
+            .filter(|decl| matches!(decl, TypedDecl::Instance { .. }))
+            .count();
+        assert_eq!(derived, 1);
+        let ordering_field =
+            check_program("data Ev = Ev Ordering deriving (Eq, Ord);\nEv LT < Ev GT");
+        assert_eq!(ordering_field.ty, Type::Bool);
+    }
+
+    #[test]
+    fn deriving_rejects_what_it_cannot_derive() {
+        let cannot = |class: &str, ty: &str, reason: &str| TypeError::CannotDerive {
+            class: class.to_string(),
+            ty: ty.to_string(),
+            reason: reason.to_string(),
+        };
+        let cases = [
+            (
+                "data C = R deriving (Functor);\n0",
+                cannot("Functor", "C", "only Eq, Ord and Show can be derived"),
+            ),
+            (
+                "data C = R deriving (Eq, Ord, Eq);\n0",
+                cannot("Eq", "C", "the class is listed more than once"),
+            ),
+            (
+                "data C = R deriving (Show, Show);\n0",
+                cannot("Show", "C", "the class is listed more than once"),
+            ),
+            (
+                "data W f = MkW (f Int) deriving Functor;\n0",
+                cannot("Functor", "W", "only Eq, Ord and Show can be derived"),
+            ),
+            (
+                "data W f = MkW (f Int) deriving Eq;\n0",
+                cannot("Eq", "W", "type parameter f has kind * -> *, not *"),
+            ),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(
+                program_result(source).map(|typed| typed.ty),
+                Err(expected),
+                "{source}"
+            );
+        }
+        let text = cannot("Eq", "W", "a reason").to_string();
+        assert_eq!(text, "cannot derive Eq for W: a reason");
+        assert_eq!(
+            program_result("data C = R | G deriving Ord;\n0").map(|typed| typed.ty),
+            Err(TypeError::NoInstance("Eq C".to_string()))
+        );
+        assert_eq!(
+            program_result("data P = P Bool deriving (Eq, Ord);\n0").map(|typed| typed.ty),
+            Err(TypeError::NoInstance("Ord Bool".to_string()))
+        );
+        let function_field = program_result("data F = MkF (Int -> Int) deriving Eq;\n0");
+        assert!(
+            matches!(function_field, Err(TypeError::NoInstance(_))),
+            "{function_field:?}"
+        );
+    }
+
+    #[test]
+    fn deriving_show_waits_for_the_string_type() {
+        let instances = |source: &str| {
+            check_program(source)
+                .decls
+                .iter()
+                .filter(|decl| matches!(decl, TypedDecl::Instance { .. }))
+                .count()
+        };
+        let before = format!("data Opt a = No | So a deriving (Eq, Show);\n{STRING_LIST}0");
+        assert_eq!(instances(&before), 1);
+        let after = format!("{STRING_LIST}data Opt a = No | So a deriving (Eq, Show);\n0");
+        assert_eq!(instances(&after), 2);
     }
 
     #[test]

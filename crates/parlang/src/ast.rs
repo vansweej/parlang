@@ -203,11 +203,15 @@ pub enum Decl {
         doc: Option<String>,
     },
 
-    /// A top-level `data Name params = Ctor ... | ...;` declaration.
+    /// A top-level `data Name params = Ctor ... | ... [deriving (C, ...)];`
+    /// declaration.
     Data {
         name: String,
         type_params: Vec<String>,
         constructors: Vec<(String, Vec<TypeAnnotation>)>,
+        /// Classes named by the `deriving` clause in written order (linked
+        /// names after module linking); empty without a clause.
+        deriving: Vec<String>,
         /// Reserved landing pad for attached doc text. Always `None` this
         /// slice; populated when Haddock-style attachment lands.
         doc: Option<String>,
@@ -724,6 +728,7 @@ impl fmt::Display for Program {
                     name,
                     type_params,
                     constructors,
+                    deriving,
                     ..
                 } => {
                     write!(f, "data {name}")?;
@@ -739,6 +744,9 @@ impl fmt::Display for Program {
                         for ty in types {
                             fmt_payload_field(f, ty)?;
                         }
+                    }
+                    if !deriving.is_empty() {
+                        write!(f, " deriving ({})", deriving.join(", "))?;
                     }
                 }
                 Decl::TypeAlias { name, ty_expr, .. } => {

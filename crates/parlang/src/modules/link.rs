@@ -819,4 +819,13 @@ mod tests {
             Ok("Cons('R', Cons('e', Cons('d', Nil)))".to_string())
         );
     }
+
+    #[test]
+    fn a_derived_show_keeps_the_prelude_string_type() {
+        let expected = "Cons('S', Cons('o', Cons('m', Cons('e', Cons(' ', Cons('1', Nil))))))";
+        assert_eq!(
+            run_files(&[PRELUDE], "show (Some 1)"),
+            Ok(expected.to_string())
+        );
+    }
 }

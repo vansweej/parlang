@@ -1,0 +1,5 @@
+-- Deriving Eq, Ord and Show for user data types.
+data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving (Eq, Ord, Show);
+let t = Node Leaf 2 (Node Leaf 3 Leaf);
+(if Circle 1 == Circle 1 then 1 else 0) + (if Rect 1 2 < Rect 1 3 then 10 else 0) + (if Empty > Circle 9 then 100 else 0) + (if t == t then 1000 else 0) + length (show (Rect 1 (0 - 2))) * 10000

@@ -1276,6 +1276,17 @@ mod tests {
     }
 
     #[test]
+    fn prelude_types_derive_eq_ord_and_show() {
+        let src = "(if Some 1 == Some 1 then 1 else 0) + (if Cons 1 Nil < Cons 2 Nil then 10 else 0) + (if show (Some (Some (0 - 1))) == \"Some (Some (-1))\" then 100 else 0)";
+        assert_eq!(run_src("prelude_derive", src, &[]), Ok("111\n".to_string()));
+        let core = run_src("prelude_derive_core", src, &["--core"]);
+        assert_eq!(core, Ok("111\n".to_string()));
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            assert_eq!(state.eval_input(src).outcome, Ok("111".to_string()));
+        }
+    }
+
+    #[test]
     fn repls_use_prelude_monads_and_list_functions() {
         for mut state in [ReplState::new(), ReplState::new_core()] {
             let bound = state.eval_input("fromOption 0 (bind (Some 1) (fun x -> pure (x + 1)))");

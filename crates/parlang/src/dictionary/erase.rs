@@ -9,9 +9,10 @@
 //! dictionary record becomes `(rec $dict_X -> fun $unit -> record) ()`
 //! with every self-reference inside `record` rewritten to `$dict_X ()`.
 //! The builtin `Eq` dictionaries (`$dict_Eq_Int`, `$dict_Eq_Bool`,
-//! `$dict_Eq_Char`, `$dict_Eq_Float`) and `Ord` dictionaries
-//! (`$dict_Ord_Int`, `$dict_Ord_Char`, `$dict_Ord_Float`) are defined
-//! before all other declarations when the program references them.
+//! `$dict_Eq_Char`, `$dict_Eq_Float`, `$dict_Eq_Ordering`) and `Ord`
+//! dictionaries (`$dict_Ord_Int`, `$dict_Ord_Char`, `$dict_Ord_Float`,
+//! `$dict_Ord_Ordering`) are defined before all other declarations when
+//! the program references them.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -21,15 +22,20 @@ use crate::typed_ast::{TypedDecl, TypedExpr, TypedExprKind, TypedMatchArm, Typed
 
 /// Names of the builtin `Eq` and `Ord` dictionaries; no program
 /// declaration defines them.
-const BUILTIN_DICTIONARIES: [&str; 7] = [
+const BUILTIN_DICTIONARIES: [&str; 9] = [
     "$dict_Eq_Int",
     "$dict_Eq_Bool",
     "$dict_Eq_Char",
     "$dict_Eq_Float",
+    "$dict_Eq_Ordering",
     "$dict_Ord_Int",
     "$dict_Ord_Char",
     "$dict_Ord_Float",
+    "$dict_Ord_Ordering",
 ];
+
+/// Name suffix of the builtin `Ordering` dictionaries.
+const ORDERING_KEY: &str = "_Ordering";
 
 /// Name prefix of the builtin `Ord` dictionaries.
 const BUILTIN_ORD_PREFIX: &str = "$dict_Ord_";
@@ -93,15 +99,18 @@ pub fn erase_program(program: &TypedProgram) -> Result<Program, EraseError> {
 
 /// The builtin dictionary `name`: an `Eq` record whose `eq` is primitive
 /// `==`, or an `Ord` record holding that `Eq` record as `$super_Eq` and a
-/// `compare` built from primitive `<` and `==`.
+/// `compare` built from primitive `<` and `==`. The `Ordering`
+/// dictionaries apply the primitives to constructor indexes, because the
+/// surface evaluator compares only base values.
 fn builtin_dictionary(name: &str) -> Decl {
+    let ordering = name.ends_with(ORDERING_KEY);
     let value = if name.starts_with(BUILTIN_ORD_PREFIX) {
         Expr::Record(vec![
-            ("$super_Eq".to_string(), eq_record()),
-            ("compare".to_string(), compare_function()),
+            ("$super_Eq".to_string(), eq_record(ordering)),
+            ("compare".to_string(), compare_function(ordering)),
         ])
     } else {
-        eq_record()
+        eq_record(ordering)
     };
     Decl::Let {
         name: name.to_string(),
@@ -111,25 +120,27 @@ fn builtin_dictionary(name: &str) -> Decl {
     }
 }
 
-/// The record `{ eq = fun a -> fun b -> a == b }`.
-fn eq_record() -> Expr {
+/// The record `{ eq = fun a -> fun b -> a == b }`, on the constructor
+/// indexes of `a` and `b` when `ordering`.
+fn eq_record(ordering: bool) -> Expr {
     Expr::Record(vec![(
         "eq".to_string(),
-        binary_function(operands(BinOp::Eq)),
+        binary_function(operands(BinOp::Eq, ordering)),
     )])
 }
 
-/// `fun a -> fun b -> if a < b then LT else if a == b then EQ else GT`.
-fn compare_function() -> Expr {
-    let ordering = |ctor: &str| Expr::Constructor(ctor.to_string(), Vec::new());
+/// `fun a -> fun b -> if a < b then LT else if a == b then EQ else GT`, on
+/// the constructor indexes of `a` and `b` when `ordering`.
+fn compare_function(ordering: bool) -> Expr {
+    let result = |ctor: &str| Expr::Constructor(ctor.to_string(), Vec::new());
     let tail = Expr::If(
-        Box::new(operands(BinOp::Eq)),
-        Box::new(ordering("EQ")),
-        Box::new(ordering("GT")),
+        Box::new(operands(BinOp::Eq, ordering)),
+        Box::new(result("EQ")),
+        Box::new(result("GT")),
     );
     binary_function(Expr::If(
-        Box::new(operands(BinOp::Lt)),
-        Box::new(ordering("LT")),
+        Box::new(operands(BinOp::Lt, ordering)),
+        Box::new(result("LT")),
         Box::new(tail),
     ))
 }
@@ -143,13 +154,31 @@ fn binary_function(body: Expr) -> Expr {
     )
 }
 
-/// The primitive comparison `a op b`.
-fn operands(op: BinOp) -> Expr {
-    Expr::BinOp(
-        op,
-        Box::new(Expr::Var("a".to_string())),
-        Box::new(Expr::Var("b".to_string())),
-    )
+/// The primitive comparison `a op b`, on the constructor indexes of `a` and
+/// `b` when `ordering`.
+fn operands(op: BinOp, ordering: bool) -> Expr {
+    let operand = |name: &str| {
+        let value = Expr::Var(name.to_string());
+        if ordering {
+            ordering_index(value)
+        } else {
+            value
+        }
+    };
+    Expr::BinOp(op, Box::new(operand("a")), Box::new(operand("b")))
+}
+
+/// `match value with | LT -> 0 | EQ -> 1 | GT -> 2`.
+fn ordering_index(value: Expr) -> Expr {
+    let arms = ["LT", "EQ", "GT"]
+        .into_iter()
+        .zip(0_i64..)
+        .map(|(ctor, index)| {
+            let pattern = Pattern::Constructor(ctor.to_string(), Vec::new());
+            (pattern, Expr::Int(index))
+        })
+        .collect();
+    Expr::Match(Box::new(value), arms)
 }
 
 /// Erasure state.
@@ -194,6 +223,7 @@ impl Eraser {
                 name: name.clone(),
                 type_params: type_params.clone(),
                 constructors: constructors.clone(),
+                deriving: Vec::new(),
                 doc: doc.clone(),
             })),
             TypedDecl::TypeAlias { name, ty_expr, doc } => Ok(Some(Decl::TypeAlias {

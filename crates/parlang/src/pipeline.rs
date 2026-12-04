@@ -783,6 +783,100 @@ mod tests {
         assert_eq!(outputs[4].as_deref(), Some("\"\\\"hi\\\"\""));
     }
 
+    /// Data types deriving `Eq`, `Ord` and `Show`: a parametric recursive
+    /// type, an option-like type, a two-field type, a nullary enum used as
+    /// a field, and a type with an `Ordering` field.
+    const DERIVED: &str = "data T a = A | B a (T a) deriving (Eq, Ord, Show);\n\
+        data Opt a = No | So a deriving (Eq, Ord, Show);\n\
+        data P = P Int Bool deriving Show;\n\
+        data Color = Red | Green deriving (Eq, Ord, Show);\n\
+        data Pix = Pix Color Int deriving (Eq, Ord, Show);\n\
+        data Ev = Ev Ordering deriving (Eq, Ord, Show);\n";
+
+    #[test]
+    fn derived_instances_run_on_both_evaluators() {
+        let cases = [
+            ("show (So 1)", "So 1"),
+            ("show (So (So 1))", "So (So 1)"),
+            ("show (So (0 - 1))", "So (-1)"),
+            ("show (So (1, 2))", "So (1, 2)"),
+            ("show Red", "Red"),
+            ("show (So Red)", "So Red"),
+            ("show (So \"a\")", "So \"a\""),
+            ("show (So (Cons 1 (Cons 2 Nil)))", "So [1, 2]"),
+            ("show (So 1, 2)", "(So 1, 2)"),
+            ("show (Cons (So 1) Nil)", "[So 1]"),
+            ("show (P 1 true)", "P 1 true"),
+            ("show (B 1 (B 2 A))", "B 1 (B 2 A)"),
+            ("show (So (compare 2 1))", "So GT"),
+            ("show (Pix Green 3)", "Pix Green 3"),
+            ("show (B 1 (B 2 A) == B 1 (B 2 A))", "true"),
+            ("show (B 1 A == B 1 (B 2 A))", "false"),
+            ("show (So 1 != No)", "true"),
+            ("show (So (B 1 A) == So (B 1 A))", "true"),
+            ("show (compare (B 1 A) (B 2 A))", "LT"),
+            ("show (compare (B 2 A) (B 2 (B 1 A)))", "LT"),
+            ("show (compare (So 3) No)", "GT"),
+            ("show (compare (So 3) (So 3))", "EQ"),
+            ("show (So 1 < So 2)", "true"),
+            ("show (B 3 A > B 2 (B 9 A))", "true"),
+            ("show (compare (Pix Red 9) (Pix Green 0))", "LT"),
+            ("show (Pix Green 1 == Pix Green 1)", "true"),
+            ("show (Ev LT)", "Ev LT"),
+            ("show (Ev LT == Ev LT)", "true"),
+            ("show (compare (Ev GT) (Ev EQ))", "GT"),
+        ];
+        for (src, expected) in cases {
+            let translated = translated_show(&format!("{DERIVED}{src}"));
+            assert_eq!(string_result(&translated), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn ordering_compares_on_both_evaluators() {
+        let cases = [
+            ("show (compare 1 2 == LT)", "true"),
+            ("show (compare LT GT)", "LT"),
+            ("show (compare GT GT)", "EQ"),
+            ("show (GT > EQ)", "true"),
+            ("show (EQ != EQ)", "false"),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(string_result(&translated_show(src)), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn core_session_derives_across_inputs() {
+        let outputs = session_outputs(&[
+            "data List a = Nil | Cons a (List a);",
+            "data Opt a = No | So a deriving (Eq, Ord, Show);",
+            "show (So (So (0 - 1)))",
+            "show (So 1 == So 1, compare No (So 2))",
+        ]);
+        assert_eq!(outputs[1], None);
+        assert_eq!(outputs[2].as_deref(), Some("\"So (So (-1))\""));
+        assert_eq!(outputs[3].as_deref(), Some("\"(true, LT)\""));
+    }
+
+    #[test]
+    fn derived_instances_of_imported_types_run_on_core() {
+        let name = format!("parlang-pipeline-{}-deriving", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = "data Pt = Pt Int Int deriving (Eq, Ord, Show);";
+        std::fs::write(dir.join("lib.par"), lib).unwrap();
+        let text = "import qualified \"lib.par\" as L;\ndata Pt = Pt;\n(show (L.Pt 1 (0 - 2)), L.Pt 1 2 == L.Pt 1 2)";
+        let linked = link_imports(&dir, None, text)
+            .unwrap()
+            .expect("links with lib");
+        assert_eq!(
+            run_core(&linked.program),
+            Ok("(\"Pt 1 (-2)\", true)\n".to_string())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Runs `inputs` one after another on one Core session, committing
     /// each, and returns their outputs (`None` for declaration-only inputs).
     fn session_outputs(inputs: &[&str]) -> Vec<Option<String>> {

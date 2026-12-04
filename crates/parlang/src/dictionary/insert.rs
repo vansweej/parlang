@@ -270,7 +270,10 @@ impl<'a> Inserter<'a> {
                 return Ok(plain);
             };
             return Ok(TypedExpr {
-                kind: TypedExprKind::FieldAccess(Box::new(dict), name.to_string()),
+                kind: TypedExprKind::FieldAccess(
+                    Box::new(dict),
+                    crate::typechecker::method_field(name).to_string(),
+                ),
                 ty: ty.clone(),
             });
         }

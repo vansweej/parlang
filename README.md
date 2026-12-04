@@ -365,6 +365,23 @@ match x with
 # Result: 42
 ```
 
+**Deriving instances:** a top-level `data` declaration may end with a
+`deriving` clause naming any of `Eq`, `Ord` and `Show`, and the compiler
+generates those instances with one `C a` constraint per type parameter:
+```
+data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
+-- show gives the text: Rect 1 (-2)
+show (Rect 1 (0 - 2))
+```
+`Eq` compares constructors and then fields, `Ord` orders constructors by
+declaration order and then fields left to right, and `Show` prints like
+Haskell: a constructor argument is parenthesised when it is itself a
+constructor applied to arguments or a negative number. The prelude `List`
+derives `Eq` and `Ord`, and `Option` derives all three; `Ordering` has
+built-in `Eq` and `Ord` instances. Derived instances are checked where
+their `data` declaration appears, so they can only use instances declared
+before it. Without a string type `Show` is not derived.
+
 Sum types support:
 - Multiple constructors per type (separated by `|`)
 - Constructor arguments (payload data)
