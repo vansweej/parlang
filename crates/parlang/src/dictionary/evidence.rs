@@ -101,14 +101,16 @@ pub fn dictionary_type_name(class: &str) -> String {
 /// `UnsupportedInstanceHead` when `head` is not a base type, a data type,
 /// a tuple or a non-empty record. A tuple is keyed `(,)` (one comma fewer
 /// than its arity) and a record `{x,y}` (its sorted field names), like the
-/// synthetic Core types of tuples and records.
+/// synthetic Core types of tuples and records. The unit type is keyed
+/// `()`, which no data type can be named, so a user type `Unit` keeps its
+/// own dictionaries.
 pub fn dictionary_name(class: &str, head: &Type) -> Result<String, DictError> {
     let key = match head {
         Type::Int => "Int".to_string(),
         Type::Bool => "Bool".to_string(),
         Type::Char => "Char".to_string(),
         Type::Float => "Float".to_string(),
-        Type::Unit => "Unit".to_string(),
+        Type::Unit => "()".to_string(),
         Type::SumType(name, _) => name.clone(),
         Type::Tuple(items) if items.len() >= 2 => format!("({})", ",".repeat(items.len() - 1)),
         Type::Record(fields) if !fields.is_empty() => {
@@ -450,12 +452,17 @@ mod tests {
     fn unit_heads_name_the_builtin_show_dictionary() {
         assert_eq!(
             dictionary_name("Show", &Type::Unit),
+            Ok("$dict_Show_()".to_string())
+        );
+        let user_unit = Type::SumType("Unit".to_string(), Vec::new());
+        assert_eq!(
+            dictionary_name("Show", &user_unit),
             Ok("$dict_Show_Unit".to_string())
         );
         let env = TypeEnv::new();
         let evidence = solve(&env, &[], &on("Show", Type::Unit)).unwrap();
         assert!(
-            matches!(&evidence, Evidence::Instance { name, .. } if name == "$dict_Show_Unit"),
+            matches!(&evidence, Evidence::Instance { name, .. } if name == "$dict_Show_()"),
             "{evidence:?}"
         );
     }
