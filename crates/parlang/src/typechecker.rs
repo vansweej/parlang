@@ -3789,6 +3789,58 @@ mod tests {
     use super::*;
     use crate::parser::parse_expr as parse;
 
+    /// `src` parsed as a whole program.
+    fn parsed(src: &str) -> Program {
+        crate::parser::parse_program(src).expect("parses")
+    }
+
+    /// `src` after a string `List`, type checked for output.
+    fn output_of(src: &str) -> Result<(TypedProgram, Type), TypeError> {
+        let source = format!("data List a = Nil | Cons a (List a);\n{src}");
+        typecheck_program_output_with_env(&parsed(&source), &mut TypeEnv::new())
+    }
+
+    #[test]
+    fn output_checks_native_bodies_unwrapped() {
+        let (typed, shown) = output_of("(1, true)").expect("checks");
+        assert_eq!(shown, Type::Tuple(vec![Type::Int, Type::Bool]));
+        assert_eq!(typed.ty, shown);
+    }
+
+    #[test]
+    fn output_shows_other_bodies_with_unit_defaults() {
+        let string = Type::SumType("List".to_string(), vec![Type::Char]);
+        let units = Type::SumType("List".to_string(), vec![Type::Unit]);
+        let (typed, shown) = output_of("Nil").expect("checks");
+        assert_eq!(typed.ty, string);
+        let unwrapped = matches!(&shown, Type::SumType(name, args)
+            if name == "List" && matches!(args.as_slice(), [Type::Var(_)]));
+        assert!(unwrapped, "{shown}");
+        let body = typed.body.as_ref().map(|body| &body.kind);
+        let defaulted = matches!(body, Some(TypedExprKind::App(_, arg)) if arg.ty == units);
+        assert!(defaulted);
+    }
+
+    #[test]
+    fn output_keeps_show_ambiguity_and_rejects_unshowable_bodies() {
+        let ambiguous = output_of("show Nil");
+        assert!(matches!(ambiguous, Err(TypeError::AmbiguousConstraint(_))));
+        let function = output_of("fun x -> x");
+        assert!(matches!(function, Err(TypeError::NoInstance(_))));
+        let bare = parsed("fun x -> x");
+        let unshowable = typecheck_program_output_with_env(&bare, &mut TypeEnv::new());
+        let no_instance =
+            matches!(&unshowable, Err(TypeError::NoInstance(text)) if text.starts_with("Show"));
+        assert!(no_instance);
+        let int_list = "data IntList = Nil | Cons Int IntList;\n";
+        let structured = parsed(&format!("{int_list}Cons 1 Nil"));
+        let missing = typecheck_program_output_with_env(&structured, &mut TypeEnv::new());
+        assert!(matches!(missing, Err(TypeError::NoStringType { .. })));
+        let native = parsed(&format!("{int_list}1 + 2"));
+        let checked = typecheck_program_output_with_env(&native, &mut TypeEnv::new());
+        assert!(checked.is_ok());
+    }
+
     #[test]
     fn has_constrained_bindings_sees_constrained_top_level_lets() {
         let mut env = TypeEnv::new();
