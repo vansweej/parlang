@@ -3,9 +3,10 @@
 -- imports. An explicit import of "prelude.par" (selective, hiding or
 -- qualified) replaces the implicit one.
 
-data List a = Nil | Cons a (List a);
+-- List derives Eq and Ord; its Show instance is built in.
+data List a = Nil | Cons a (List a) deriving (Eq, Ord);
 
-data Option a = None | Some a;
+data Option a = None | Some a deriving (Eq, Ord, Show);
 
 -- append : List a -> List a -> List a
 let append = rec app -> fun xs -> fun ys -> (match xs with | Nil -> ys | Cons h t -> Cons h (app t ys));
