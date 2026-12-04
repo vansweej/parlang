@@ -365,8 +365,9 @@ mod tests {
             solve(&env, &[], &free),
             Err(DictError::NoEvidence(_))
         ));
+        let function = Type::Fun(Box::new(Type::Int), Box::new(Type::Int));
         assert!(matches!(
-            solve(&env, &[], &eq_on(Type::Unit)),
+            solve(&env, &[], &eq_on(function)),
             Err(DictError::NoEvidence(_))
         ));
     }
@@ -509,7 +510,7 @@ mod tests {
             [Evidence::Instance { name, .. }, _] if name == "$dict_Show_Int"
         ));
         assert!(matches!(
-            solve(&env, &[], &eq_on(pair)),
+            solve(&env, &[], &eq_on(empty)),
             Err(DictError::NoEvidence(_))
         ));
     }
