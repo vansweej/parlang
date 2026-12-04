@@ -20,7 +20,7 @@ contexts:
       scope: constant.numeric.float.parlang
     - match: '(?<![\w.])-?\d+'
       scope: constant.numeric.integer.parlang
-    - match: '\b(let|in|if|then|else|fun|import|module|qualified|hiding|as|rec|match|with|type|data|class|instance|where|do|infixl|infixr|infix)\b'
+    - match: '\b(let|in|if|then|else|fun|import|module|qualified|hiding|as|rec|match|with|type|data|deriving|class|instance|where|do|infixl|infixr|infix)\b'
       scope: keyword.control.parlang
     - match: '\b(true|false)\b'
       scope: constant.language.boolean.parlang

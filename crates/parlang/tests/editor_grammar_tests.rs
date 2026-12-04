@@ -369,6 +369,7 @@ fn tree_sitter_highlight_captures() {
         ("step", "variable.parameter"),
         ("qualified", "keyword.import"),
         ("hiding", "keyword.import"),
+        ("deriving", "keyword"),
         ("S.area", "variable"),
     ];
 
@@ -497,6 +498,7 @@ fn sublime_bat_colors() {
         ("|>", "#FF0909"),
         ("`max`", "#FF0909"),
         ("hiding", "#FF0101"),
+        ("deriving", "#FF0101"),
         ("S.", "#FF0808"),
     ];
 

@@ -40,6 +40,7 @@ module.exports = grammar({
       'qualified',
       'hiding',
       'as',
+      'deriving',
       '..',
       '(',
       ')',

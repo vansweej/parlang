@@ -4,7 +4,7 @@
 {- outer {- inner -} outer -}
 module (area, Shape(..), (|>));
 import qualified "shapes.par" as S hiding (unit);
-data Shape a = Circle a | Square a a | Empty;
+data Shape a = Circle a | Square a a | Empty deriving (Eq, Show);
 type IntFn = Int -> Int;
 let answer : Int = 42;
 let ratio = 2.5;
