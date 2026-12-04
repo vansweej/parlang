@@ -9,11 +9,11 @@ use clap::{Parser, Subcommand};
 use parlang::fixity::FixityTable;
 use parlang::modules::{FsSource, ModuleError, Session, ROOT_KEY};
 use parlang::pipeline::CoreSession;
+use parlang::typechecker::typecheck_program_output_with_env;
 use parlang::Program;
 use parlang::{
     eval_program, eval_program_with_env, parse_program, parse_program_with_fixities,
-    program_to_dot, run_on_evaluator_stack, typecheck_program_typed_with_env, Environment, TypeEnv,
-    EVALUATOR_STACK_SIZE,
+    program_to_dot, run_on_evaluator_stack, Environment, TypeEnv, EVALUATOR_STACK_SIZE,
 };
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
@@ -273,21 +273,17 @@ fn run_program(cli: &Cli, program: &Program) -> Result<String, String> {
         return parlang::pipeline::run_core(program);
     }
 
-    // Type check, then run the erased dictionary translation when there is
-    // one.
-    let mut type_env = TypeEnv::new();
-    let typed = typecheck_program_typed_with_env(program, &mut type_env)
-        .map_err(|e| format!("type error: {e}"))?;
-    let program = parlang::pipeline::surface_program(program, &typed, &type_env)?;
+    // Type check for output, then run the erased dictionary translation when
+    // there is one and print the `show` text of the result.
+    let (program, shown) = parlang::pipeline::prepare_surface(program)?;
 
-    let value = run_on_evaluator_stack(move || {
+    let text = run_on_evaluator_stack(move || {
         let env = Environment::new();
-        eval_program(&program, &env)
-            .map(|value| format!("{value}"))
-            .map_err(|error| format!("Error: {error}"))
+        let value = eval_program(&program, &env).map_err(|error| format!("Error: {error}"))?;
+        parlang::output::surface_output(&value, &shown).map_err(|error| format!("Error: {error}"))
     })
     .map_err(|error| format!("Error: {error}"))??;
-    Ok(format!("{value}\n"))
+    Ok(format!("{text}\n"))
 }
 
 /// Run the non-interactive CLI (trace subcommand or file mode).
@@ -515,8 +511,8 @@ fn evaluate_repl_input(
     type_env: &mut TypeEnv,
 ) -> ReplResponse {
     let mut next_type_env = type_env.clone();
-    let typed = match typecheck_program_typed_with_env(program, &mut next_type_env) {
-        Ok(typed) => typed,
+    let (typed, shown) = match typecheck_program_output_with_env(program, &mut next_type_env) {
+        Ok(checked) => checked,
         Err(error) => {
             return ReplResponse {
                 type_line: None,
@@ -535,8 +531,8 @@ fn evaluate_repl_input(
             };
         }
     };
-    let ty = typed.ty;
-    let type_line = program.body.is_some().then(|| format!("Type: {ty}"));
+    // The type line shows the type of the body itself, not of its `show`.
+    let type_line = program.body.is_some().then(|| format!("Type: {shown}"));
     let (value, new_env) = match eval_program_with_env(&runnable, env) {
         Ok(result) => result,
         Err(error) => {
@@ -550,7 +546,7 @@ fn evaluate_repl_input(
     *env = new_env;
     *type_env = next_type_env;
     let outcome = if program.body.is_some() {
-        Ok(format!("{value}"))
+        parlang::output::surface_output(&value, &shown)
     } else {
         Ok("Declarations added.".to_string())
     };
