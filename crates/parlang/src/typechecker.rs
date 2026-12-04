@@ -578,19 +578,25 @@ fn nullary_instances(heads: Vec<Type>) -> Vec<InstanceInfo> {
 }
 
 /// Built-in class instances, each with a nullary head and an empty
-/// context: `Eq` for `Int`, `Bool`, `Char` and `Float`, exactly the types
-/// the surface evaluator compares with `==` at run time, `Ord` for `Int`,
-/// `Char` and `Float`, exactly the types it orders with `<`, and `Show`
-/// for `Int`, `Float`, `Char`, `Bool`, `Ordering` and `Unit`.
+/// context: `Eq` for `Int`, `Bool`, `Char`, `Float` and `Ordering`, `Ord`
+/// for `Int`, `Char`, `Float` and `Ordering` (the `Ordering` dictionaries
+/// compare constructor indexes), and `Show` for `Int`, `Float`, `Char`,
+/// `Bool`, `Ordering` and `Unit`.
 fn builtin_instances() -> HashMap<String, Vec<InstanceInfo>> {
     HashMap::from([
         (
             "Eq".to_string(),
-            nullary_instances(vec![Type::Int, Type::Bool, Type::Char, Type::Float]),
+            nullary_instances(vec![
+                Type::Int,
+                Type::Bool,
+                Type::Char,
+                Type::Float,
+                ordering_type(),
+            ]),
         ),
         (
             "Ord".to_string(),
-            nullary_instances(vec![Type::Int, Type::Char, Type::Float]),
+            nullary_instances(vec![Type::Int, Type::Char, Type::Float, ordering_type()]),
         ),
         (
             SHOW_CLASS.to_string(),
@@ -4760,10 +4766,14 @@ mod tests {
             "let flip = fun (o : Ordering) -> (match o with | LT -> GT | EQ -> EQ | GT -> LT);\nflip LT",
         );
         assert_eq!(flip.ty, ordering_type());
-        // TM-8a has no `Eq Ordering` instance; TM-8c (deriving) flips this.
+        // TM-8c seeds built-in `Eq Ordering` and `Ord Ordering` instances.
         assert_eq!(
             program_result("compare 1 2 == LT").map(|typed| typed.ty),
-            Err(TypeError::NoInstance("Eq Ordering".to_string()))
+            Ok(Type::Bool)
+        );
+        assert_eq!(
+            program_result("compare LT GT").map(|typed| typed.ty),
+            Ok(ordering_type())
         );
     }
 
