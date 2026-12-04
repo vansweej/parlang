@@ -372,6 +372,22 @@ fn classes_example_runs_on_core() {
     );
 }
 
+#[test]
+fn executes_deriving_example() {
+    assert_eq!(
+        run_example("examples/deriving.par"),
+        Ok("Int(111111)".to_string())
+    );
+}
+
+#[test]
+fn deriving_example_runs_on_core() {
+    assert_eq!(
+        example_core_output("examples/deriving.par"),
+        Ok("111111\n".to_string())
+    );
+}
+
 /// The parsed `relative_path` example and the program
 /// `parlang::pipeline::surface_program` selects for it.
 fn example_surface_programs(
