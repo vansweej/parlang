@@ -1060,6 +1060,28 @@ mod tests {
     }
 
     #[test]
+    fn output_defaults_and_derived_show_run_on_both_evaluators() {
+        let decls = "data List a = Nil | Cons a (List a);\n\
+            data Option a = None | Some a deriving (Show);\n\
+            data C = R | G deriving (Show);\n";
+        let cases = [
+            ("Nil", "[]"),
+            ("None", "None"),
+            ("(Nil, None)", "([], None)"),
+            ("G", "G"),
+        ];
+        for (body, expected) in cases {
+            let src = format!("{decls}{body}");
+            assert_eq!(run_core(&prog(&src)), Ok(format!("{expected}\n")), "{src}");
+            let (runnable, shown) = prepare_surface(&prog(&src)).expect("surface program");
+            let value = crate::eval_program(&runnable, &crate::Environment::new())
+                .expect("surface evaluates");
+            let surface = crate::output::surface_output(&value, &shown);
+            assert_eq!(surface, Ok(expected.to_string()), "{src}");
+        }
+    }
+
+    #[test]
     fn run_core_type_error() {
         let result = run_core(&prog("1 + true"));
         assert!(matches!(result, Err(ref e) if e.starts_with("type error: ")));
