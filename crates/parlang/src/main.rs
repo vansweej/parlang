@@ -1218,6 +1218,35 @@ mod tests {
     }
 
     #[test]
+    fn show_renders_tuples_and_records_in_file_mode_and_both_repls() {
+        let src = "show (1, 2)";
+        let surface = run_src("show_tuple_file", src, &[]);
+        let chain = "Cons('(', Cons('1', Cons(',', Cons(' ', Cons('2', Cons(')', Nil))))))";
+        assert_eq!(surface, Ok(format!("{chain}\n")));
+        let core = run_src("show_tuple_file_core", src, &["--core"]);
+        assert_eq!(core, Ok("\"(1, 2)\"\n".to_string()));
+        let record = "show { b: true, a: 1 }";
+        let mut core_repl = ReplState::new_core();
+        assert_eq!(
+            core_repl.eval_input(record).outcome,
+            Ok("\"{a: 1, b: true}\"".to_string())
+        );
+        let mut surface_repl = ReplState::new();
+        let shown = surface_repl.eval_input(record).outcome.unwrap_or_default();
+        assert!(
+            shown.starts_with("Cons('{'") && !shown.contains('#'),
+            "{shown}"
+        );
+        let rejected = run_src("show_tuple_fun", "show (1, fun x -> x)", &[]);
+        assert!(
+            rejected
+                .as_ref()
+                .is_err_and(|e| e.contains("no instance for Show")),
+            "{rejected:?}"
+        );
+    }
+
+    #[test]
     fn repls_use_the_prelude_and_may_redefine_it() {
         let mut surface = ReplState::new();
         let shown = surface.eval_input("\"hi\"").outcome.unwrap_or_default();

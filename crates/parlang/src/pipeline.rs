@@ -720,6 +720,55 @@ mod tests {
     }
 
     #[test]
+    fn tuples_and_records_show_on_both_evaluators() {
+        let cases = [
+            ("show (1, true)", "(1, true)"),
+            ("show (1, \"a\", 'c')", "(1, \"a\", 'c')"),
+            ("show { y: false, x: 1 }", "{x: 1, y: false}"),
+            (
+                "show (Cons (1, true) (Cons (2, false) Nil))",
+                "[(1, true), (2, false)]",
+            ),
+            ("show ((1, 2), { a: (Cons 1 Nil) })", "((1, 2), {a: [1]})"),
+            ("show { name: \"ab\", age: 3 }", "{age: 3, name: \"ab\"}"),
+            (
+                "let f = fun a -> fun b -> show (a, b);\nf 'x' ()",
+                "('x', ())",
+            ),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(string_result(&translated_show(src)), expected, "{src}");
+        }
+        let pair = run_core(&prog(&format!("{STRING_LIST}show (1, true)")));
+        assert_eq!(pair, Ok("\"(1, true)\"\n".to_string()));
+        let function = run_core(&prog(&format!("{STRING_LIST}show (1, fun x -> x)")));
+        assert!(
+            function
+                .as_ref()
+                .is_err_and(|e| e.starts_with("type error: no instance for Show")),
+            "{function:?}"
+        );
+    }
+
+    #[test]
+    fn core_session_shows_tuples_and_records_across_inputs() {
+        let outputs = session_outputs(&[
+            "data List a = Nil | Cons a (List a);",
+            "show (1, 'a')",
+            "let f = fun x -> show { b: x, a: (x, x) };",
+            "f true",
+            "show (Cons (1, 2) Nil)",
+        ]);
+        assert_eq!(outputs[1].as_deref(), Some("\"(1, 'a')\""));
+        assert_eq!(outputs[2], None);
+        assert_eq!(
+            outputs[3].as_deref(),
+            Some("\"{a: (true, true), b: true}\"")
+        );
+        assert_eq!(outputs[4].as_deref(), Some("\"[(1, 2)]\""));
+    }
+
+    #[test]
     fn core_session_shows_lists_across_inputs() {
         let outputs = session_outputs(&[
             "data List a = Nil | Cons a (List a);",
