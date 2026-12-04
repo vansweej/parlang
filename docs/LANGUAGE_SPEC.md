@@ -943,6 +943,47 @@ import "prelude.par" hiding (Functor, Applicative, Monad, (>>=), (<$>), (<*>));
 
 See `docs/PRELUDE.md` and `examples/monad_from_scratch.par`.
 
+#### 5.2.7.8 Built-in Classes: Eq, Ord and Show
+
+```
+class Eq a        where { eq : a -> a -> Bool }
+class Eq a => Ord a where { compare : a -> a -> Ordering }
+class Show a      where { show : a -> String }
+data Ordering = LT | EQ | GT
+```
+
+These declarations are built in. Declaring any of them again is an
+error. `==` and `!=` add an `Eq` constraint, and `<`, `<=`, `>` and
+`>=` add an `Ord` constraint. Both operands must have the same type,
+the result is `Bool`, and the type does not default to `Int`.
+
+- `Eq`: `Int`, `Bool`, `Char`, `Float`, `Ordering`, `()`.
+- `Ord`: `Int`, `Char`, `Float`, `Ordering`, `()`. `Bool` has no
+  `Ord`, so `true < false` is `no instance for Ord Bool`.
+- `Show`: `Int`, `Float`, `Char`, `Bool`, `Ordering`, `()`, and
+  lists of any `Show` type.
+- Tuples and non-empty records are structural: they have `Eq`, `Ord`
+  and `Show` when all their parts do. Tuples compare element by
+  element. Records compare field by field in field-name order. `{}`
+  and functions have none of these instances.
+
+```parlang
+{ x: 1, y: 2 } == { y: 2, x: 1 }
+```
+
+This is `true`. `compare (1, 2, 3) (1, 2, 0)` is `GT`, and
+`compare { b: 1, a: 2 } { b: 0, a: 3 }` is `LT`.
+
+`String` is the program's string type, normally the prelude's `List`
+applied to `Char`. Show texts: `-5`, `2.5`, `'a'`, `'\n'`, `"hi"`,
+`[1, 2]`, `(1, true)`, `{x: 1, y: false}`, `()` and `LT`. A list of
+`Char` shows as a string literal. User instances such as
+`instance Show T where { show = fun t -> ... }` are allowed. A user
+class that declares its own method named `show` is a different case:
+it replaces the built-in `show` (see ADR 0019).
+
+See `docs/adr/0019-built-in-ord-show-and-deriving.md`.
+
 #### 5.2.8 Function Definition
 
 ```
