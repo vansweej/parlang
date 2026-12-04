@@ -16,6 +16,7 @@ Welcome to the comprehensive documentation for ParLang, a small ML-alike functio
 - [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md) - Pattern-match checking (partial: sum types and Bool only)
 - [Generic Types](GENERIC_TYPES.md) - Parameterized types and type inference
 - [Records](RECORDS.md) - Product types with named fields
+- [The Implicit Prelude](PRELUDE.md) - List, Option, Functor/Applicative/Monad and list functions available in every program
 - [API Reference](API_REFERENCE.md) - API documentation for library users (partial coverage; see the reference for scope)
 - [Editor Support](EDITOR_SUPPORT.md) - Neovim (tree-sitter) and bat syntax highlighting
 
@@ -25,6 +26,7 @@ Welcome to the comprehensive documentation for ParLang, a small ML-alike functio
 - [Evaluator Module](MODULE_EVAL.md) - Expression evaluation and runtime
 - [Main Module](MODULE_MAIN.md) - CLI and REPL interface
 - [Elaboration Module](MODULE_ELABORATE.md) - Surface-to-Core elaboration from the typed AST
+- [Module System](MODULE_MODULES.md) - Import graph loading, interfaces, name resolution and linking
 
 ### Architecture Decision Records
 - [ADR 0009: Surface to Core Elaboration](adr/0009-surface-to-core-elaboration.md) - Typed AST to explicitly typed Core, tuple and closed-record encodings, hard rejections, differential oracle
@@ -36,6 +38,8 @@ Welcome to the comprehensive documentation for ParLang, a small ML-alike functio
 - [ADR 0015: Do-Notation](adr/0015-do-notation.md) - Parser desugar of do blocks to bind and let
 - [ADR 0016: Superclasses](adr/0016-superclasses.md) - Class contexts, superclass entailment and superclass dictionary fields
 - [ADR 0017: User-Defined Operators, Sections and Fixity](adr/0017-operators.md) - Operator lexing, sections, backtick infix and whole-file fixity declarations
+- [ADR 0018: Typed Modules and the Implicit Prelude](adr/0018-typed-modules-and-prelude.md) - Imports, exports, collision-only linking, REPL sessions and the fallback prelude
+- [ADR 0019: Built-in Ord, Show and Deriving](adr/0019-built-in-ord-show-and-deriving.md) - Ord and Ordering, Show with String = List Char, deriving, structural instances and output via show
 
 ## 📖 Documentation Overview
 
