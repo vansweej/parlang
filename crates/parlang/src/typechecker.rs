@@ -678,6 +678,7 @@ fn builtin_classes() -> (HashMap<String, ClassInfo>, HashMap<String, MethodInfo>
         ]),
         HashMap::from([
             ("eq".to_string(), eq_method),
+            (COMPARE_ALIAS.to_string(), compare_method.clone()),
             ("compare".to_string(), compare_method),
         ]),
     )
@@ -688,6 +689,24 @@ const SHOW_CLASS: &str = "Show";
 
 /// Name of the built-in `show` method of `Show`.
 const SHOW_METHOD: &str = "show";
+
+/// Hidden alias of the built-in `show` method for derived code. No program
+/// can write a `$` name, so no binding shadows it. Registered exactly while
+/// `show` is the built-in method.
+pub(crate) const SHOW_ALIAS: &str = "$show";
+
+/// Hidden alias of the built-in `compare` method for derived code.
+pub(crate) const COMPARE_ALIAS: &str = "$compare";
+
+/// The dictionary field of the method named `name`: the real method for a
+/// hidden alias, `name` itself otherwise.
+pub(crate) fn method_field(name: &str) -> &str {
+    match name {
+        SHOW_ALIAS => SHOW_METHOD,
+        COMPARE_ALIAS => "compare",
+        other => other,
+    }
+}
 
 /// The scheme `forall a. Show a => a -> string` of the built-in `show`
 /// method, at the program's `string` type, class parameter first.
@@ -713,6 +732,7 @@ fn refresh_show_method(env: &mut TypeEnv) {
     let owner = if user_show { None } else { string_owner(env) };
     refresh_show_list_instance(env, owner);
     if user_show {
+        env.methods.remove(SHOW_ALIAS);
         return;
     }
     let methods = if let Some(scheme) = env.string_type().map(show_method_scheme) {
@@ -720,10 +740,12 @@ fn refresh_show_method(env: &mut TypeEnv) {
             class: SHOW_CLASS.to_string(),
             scheme: scheme.clone(),
         };
+        env.methods.insert(SHOW_ALIAS.to_string(), info.clone());
         env.methods.insert(SHOW_METHOD.to_string(), info);
         vec![(SHOW_METHOD.to_string(), scheme)]
     } else {
         env.methods.remove(SHOW_METHOD);
+        env.methods.remove(SHOW_ALIAS);
         Vec::new()
     };
     if let Some(class) = env.classes.get_mut(SHOW_CLASS) {
@@ -4708,6 +4730,27 @@ mod tests {
         let shadowed = check_program("let compare = fun x -> x + 1;\ncompare 2");
         assert_eq!(shadowed.ty, Type::Int);
         assert!(shadowed.method_uses.is_empty());
+    }
+
+    #[test]
+    fn hidden_method_aliases_track_the_builtin_methods() {
+        let env = TypeEnv::new();
+        assert_eq!(
+            env.method_info(COMPARE_ALIAS).cloned(),
+            env.method_info("compare").cloned()
+        );
+        assert!(env.method_info(SHOW_ALIAS).is_none());
+        let mut with_strings = TypeEnv::new();
+        let program = crate::parser::parse_program(&format!("{STRING_LIST}0")).unwrap();
+        typecheck_program_typed_with_env(&program, &mut with_strings).unwrap();
+        assert!(with_strings.method_info(SHOW_ALIAS).is_some());
+        assert_eq!(
+            with_strings.method_info(SHOW_ALIAS).cloned(),
+            with_strings.method_info("show").cloned()
+        );
+        assert_eq!(method_field(SHOW_ALIAS), "show");
+        assert_eq!(method_field(COMPARE_ALIAS), "compare");
+        assert_eq!(method_field("eq"), "eq");
     }
 
     /// Declares the `List` type string literals have.
