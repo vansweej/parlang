@@ -3273,13 +3273,17 @@ fn check_instance_decl(
 /// Every type parameter must then have kind `*` (`param_kinds`). `Show` is
 /// skipped while `SHOW_ALIAS` is absent (no string type, or a user class
 /// owns `show`): nothing could call it then, and the prelude `Option` must
-/// stay usable when the prelude `List` is shaken away.
+/// stay usable when the prelude `List` is shaken away. It is also skipped
+/// when `show_allowed` is false: the string type is declared later in the
+/// same program, so the synthetic `Show` class and the string constructors
+/// would come after this declaration's dictionary.
 fn check_derived_instances(
     name: &str,
     type_params: &[String],
     constructors: &[(String, Vec<crate::ast::TypeAnnotation>)],
     deriving: &[String],
     param_kinds: &[parlang_core::Kind],
+    show_allowed: bool,
     program_env: &mut TypeEnv,
 ) -> Result<Vec<TypedDecl>, TypeError> {
     if deriving.is_empty() {
@@ -3297,7 +3301,7 @@ fn check_derived_instances(
             reason: format!("type parameter {param} has kind {kind}, not *"),
         });
     }
-    let show_ready = program_env.methods.contains_key(SHOW_ALIAS);
+    let show_ready = show_allowed && program_env.methods.contains_key(SHOW_ALIAS);
     let classes: Vec<String> = deriving
         .iter()
         .filter(|class| show_ready || class.as_str() != SHOW_CLASS)
@@ -3337,7 +3341,13 @@ fn collect_typed_decls(
     data_kinds: &HashMap<String, Vec<parlang_core::Kind>>,
 ) -> Result<Vec<TypedDecl>, TypeError> {
     let mut decls = Vec::with_capacity(program.decls.len());
-    for decl in &program.decls {
+    // Position of the string type's declaration in this program, if any:
+    // a data declaration before it cannot derive `Show`.
+    let string_at = program.decls.iter().position(|decl| {
+        matches!(decl, Decl::Data { constructors, .. }
+            if constructors.iter().any(|(ctor, _)| *ctor == program_env.strings.cons))
+    });
+    for (index, decl) in program.decls.iter().enumerate() {
         match decl {
             Decl::Let {
                 name,
@@ -3368,6 +3378,7 @@ fn collect_typed_decls(
                     constructors,
                     deriving,
                     &param_kinds,
+                    !matches!(string_at, Some(at) if at > index),
                     program_env,
                 )?;
                 decls.push(TypedDecl::Data {
@@ -4923,6 +4934,21 @@ mod tests {
             matches!(function_field, Err(TypeError::NoInstance(_))),
             "{function_field:?}"
         );
+    }
+
+    #[test]
+    fn deriving_show_waits_for_the_string_type() {
+        let instances = |source: &str| {
+            check_program(source)
+                .decls
+                .iter()
+                .filter(|decl| matches!(decl, TypedDecl::Instance { .. }))
+                .count()
+        };
+        let before = format!("data Opt a = No | So a deriving (Eq, Show);\n{STRING_LIST}0");
+        assert_eq!(instances(&before), 1);
+        let after = format!("{STRING_LIST}data Opt a = No | So a deriving (Eq, Show);\n0");
+        assert_eq!(instances(&after), 2);
     }
 
     #[test]
