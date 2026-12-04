@@ -104,23 +104,55 @@ pub fn core_of_program(program: &Program) -> Result<Elaborated, String> {
     elaborate_and_lint(program).map(|(elab, _)| elab)
 }
 
+/// Type checks `program` for output (see
+/// [`crate::typechecker::typecheck_program_output_with_env`]) in a fresh
+/// environment, returning the typed program, its environment and the type
+/// of the body itself.
+fn typecheck_output(
+    program: &Program,
+) -> Result<(TypedProgram, TypeEnv, crate::types::Type), String> {
+    let mut env = TypeEnv::new();
+    let (typed, shown) = crate::typechecker::typecheck_program_output_with_env(program, &mut env)
+        .map_err(|e| format!("type error: {e}"))?;
+    Ok((typed, env, shown))
+}
+
+/// Type checks `program` for output in a fresh environment and returns the
+/// program the surface evaluator runs for it (see [`surface_program`])
+/// together with the type of the body itself, which
+/// [`crate::output::surface_output`] needs to print the result.
+///
+/// # Errors
+///
+/// `type error: <e>` when type checking fails, else the errors of
+/// [`surface_program`].
+pub fn prepare_surface(program: &Program) -> Result<(Program, crate::types::Type), String> {
+    let (typed, env, shown) = typecheck_output(program)?;
+    let runnable = surface_program(program, &typed, &env)?;
+    Ok((runnable, shown))
+}
+
 /// Elaborates, lints, and evaluates `program` on the Core VM, returning the
-/// rendered result value.
+/// program output: the `show` text of the result (see [`crate::output`])
+/// with a trailing newline.
 ///
 /// Elaborated programs never reference prelude bindings such as `not`, so no
 /// prelude environment is threaded in here. Core `eval` runs on the CEK
 /// machine, which has no native recursion, so this call runs directly on the
-/// calling thread rather than via `run_on_evaluator_stack`; the renderer
-/// likewise walks list spines iteratively.
+/// calling thread rather than via `run_on_evaluator_stack`; the output
+/// decoder likewise walks string spines iteratively.
 ///
 /// # Errors
 ///
-/// Returns an error string if `program` fails to type-check, fails to
-/// elaborate into Core, fails Core Lint, or fails to evaluate.
+/// Returns an error string if `program` fails to type-check (including a
+/// result without a `Show` instance), fails to elaborate into Core, fails
+/// Core Lint, or fails to evaluate.
 pub fn run_core(program: &Program) -> Result<String, String> {
-    let elab = core_of_program(program)?;
+    let (typed, env, shown) = typecheck_output(program)?;
+    let elab = elaborate_translated(&typed, &env)?;
+    check_elaborated(&elab).map_err(|e| format!("lint error: {e}"))?;
     let value = eval(&elab.term, &Environment::new()).map_err(|e| format!("eval error: {e}"))?;
-    Ok(with_newline(render_value(&value, &elab.ty, &elab.env)))
+    crate::output::core_output(&value, &shown).map(with_newline)
 }
 
 /// Core REPL state kept across inputs: the type environment, the
@@ -184,8 +216,9 @@ impl CoreSession {
     pub fn run_input(&self, program: &Program) -> Result<(Option<String>, CoreSession), String> {
         let mut next = self.clone();
         next.declare_types(program)?;
-        let typed = typecheck_program_typed_with_env(program, &mut next.type_env)
-            .map_err(|e| format!("type error: {e}"))?;
+        let (typed, shown) =
+            crate::typechecker::typecheck_program_output_with_env(program, &mut next.type_env)
+                .map_err(|e| format!("type error: {e}"))?;
         let translated = insert_dictionaries(&typed, &next.type_env)
             .map_err(|e| format!("dictionary insertion error: {e}"))?;
         let input = next
@@ -214,7 +247,7 @@ impl CoreSession {
             return Err(format!("lint error: {mismatch}"));
         }
         let value = eval(body, &next.values).map_err(|e| format!("eval error: {e}"))?;
-        let text = render_value(&value, &input.ty, next.elab.env());
+        let text = crate::output::core_output(&value, &shown)?;
         Ok((Some(text), next))
     }
 }
@@ -1518,9 +1551,13 @@ mod tests {
         assert!(value.is_ok(), "{value:?}");
         let core = run_core(&prog(&src));
         assert!(
-            core.as_ref()
-                .is_err_and(|e| e.contains("residual higher-kinded type variable")),
+            core.as_ref().is_err_and(|e| e.starts_with("type error: ")),
             "{core:?}"
+        );
+        let lint = core_of_program(&prog(&src)).err().unwrap_or_default();
+        assert!(
+            lint.contains("residual higher-kinded type variable"),
+            "{lint}"
         );
     }
 
