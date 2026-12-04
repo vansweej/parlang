@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::typechecker::TypeEnv;
+use crate::typechecker::{structural_parts, TypeEnv};
 use crate::typed_ast::{TypedExpr, TypedExprKind};
 use crate::types::{Constraint, Type};
 
@@ -98,15 +98,24 @@ pub fn dictionary_type_name(class: &str) -> String {
 ///
 /// # Errors
 ///
-/// `UnsupportedInstanceHead` when `head` is not a base type or a data type.
+/// `UnsupportedInstanceHead` when `head` is not a base type, a data type,
+/// a tuple or a non-empty record. A tuple is keyed `(,)` (one comma fewer
+/// than its arity) and a record `{x,y}` (its sorted field names), like the
+/// synthetic Core types of tuples and records.
 pub fn dictionary_name(class: &str, head: &Type) -> Result<String, DictError> {
     let key = match head {
-        Type::Int => "Int",
-        Type::Bool => "Bool",
-        Type::Char => "Char",
-        Type::Float => "Float",
-        Type::Unit => "Unit",
-        Type::SumType(name, _) => name.as_str(),
+        Type::Int => "Int".to_string(),
+        Type::Bool => "Bool".to_string(),
+        Type::Char => "Char".to_string(),
+        Type::Float => "Float".to_string(),
+        Type::Unit => "Unit".to_string(),
+        Type::SumType(name, _) => name.clone(),
+        Type::Tuple(items) if items.len() >= 2 => format!("({})", ",".repeat(items.len() - 1)),
+        Type::Record(fields) if !fields.is_empty() => {
+            let mut names: Vec<&str> = fields.keys().map(String::as_str).collect();
+            names.sort_unstable();
+            format!("{{{}}}", names.join(","))
+        }
         other => return Err(DictError::UnsupportedInstanceHead(other.to_string())),
     };
     Ok(format!("$dict_{class}_{key}"))
@@ -163,6 +172,7 @@ pub fn solve(
     let name = dictionary_name(&constraint.class, &head)?;
     let args = match constraint.args.as_slice() {
         [Type::SumType(_, args)] => args.clone(),
+        [other] => structural_parts(other).unwrap_or_default(),
         _ => Vec::new(),
     };
     let context = context
@@ -448,5 +458,52 @@ mod tests {
             matches!(&evidence, Evidence::Instance { name, .. } if name == "$dict_Show_Unit"),
             "{evidence:?}"
         );
+    }
+
+    #[test]
+    fn structural_show_heads_name_tuple_and_record_dictionaries() {
+        let pair = Type::Tuple(vec![Type::Int, Type::Bool]);
+        assert_eq!(
+            dictionary_name("Show", &pair),
+            Ok("$dict_Show_(,)".to_string())
+        );
+        let triple = Type::Tuple(vec![Type::Int; 3]);
+        assert_eq!(
+            dictionary_name("Show", &triple),
+            Ok("$dict_Show_(,,)".to_string())
+        );
+        let record = Type::Record(std::collections::HashMap::from([
+            ("y".to_string(), Type::Bool),
+            ("x".to_string(), Type::Int),
+        ]));
+        assert_eq!(
+            dictionary_name("Show", &record),
+            Ok("$dict_Show_{x,y}".to_string())
+        );
+        let empty = Type::Record(std::collections::HashMap::new());
+        assert!(matches!(
+            dictionary_name("Show", &empty),
+            Err(DictError::UnsupportedInstanceHead(_))
+        ));
+        let env = TypeEnv::new();
+        let Evidence::Instance {
+            name,
+            args,
+            context,
+            ..
+        } = solve(&env, &[], &on("Show", record)).unwrap()
+        else {
+            panic!("expected an instance");
+        };
+        assert_eq!(name, "$dict_Show_{x,y}");
+        assert_eq!(args, vec![Type::Int, Type::Bool]);
+        assert!(matches!(
+            context.as_slice(),
+            [Evidence::Instance { name, .. }, _] if name == "$dict_Show_Int"
+        ));
+        assert!(matches!(
+            solve(&env, &[], &eq_on(pair)),
+            Err(DictError::NoEvidence(_))
+        ));
     }
 }
