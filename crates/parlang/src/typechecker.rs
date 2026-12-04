@@ -2749,6 +2749,137 @@ fn infer_program_body(
     Ok((Some(resolved), ty, body_constraints))
 }
 
+/// What `infer_output_body` returns: the typed body, its type, its accepted
+/// residual constraints, and the type of the body itself (before any output
+/// wrapping or defaulting).
+type OutputBody = (Option<TypedExpr>, Type, Vec<Constraint>, Type);
+
+/// The body check of [`typecheck_program_output_with_env`]. A missing body,
+/// or one whose type prints natively (see
+/// [`crate::output::prints_natively`]), is checked as by
+/// `infer_program_body`. A body whose type mentions a function has no
+/// `Show` instance. Any other body is checked as `$show body`, with the
+/// type variables of its type defaulted by `output_defaults`.
+///
+/// The body is first inferred on a scratch copy of `program_env` to learn
+/// its type, so the reported body type is exactly the one the unwrapped
+/// check gives.
+fn infer_output_body(
+    body: Option<&Expr>,
+    program_env: &mut TypeEnv,
+) -> Result<OutputBody, TypeError> {
+    let Some(expr) = body else {
+        let (typed, ty, constraints) = infer_program_body(None, program_env)?;
+        let shown = ty.clone();
+        return Ok((typed, ty, constraints, shown));
+    };
+    let mut scratch = program_env.clone();
+    scratch.wanted = Rc::default();
+    scratch.method_uses = Rc::default();
+    let (guess, guess_subst) = infer_typed(expr, &mut scratch)?;
+    let shown = apply_subst(&guess_subst, &guess.ty);
+    if crate::output::prints_natively(&shown) {
+        let (typed, ty, constraints) = infer_program_body(body, program_env)?;
+        return Ok((typed, ty, constraints, shown));
+    }
+    if mentions_function(&shown) {
+        let constraint = Constraint {
+            class: SHOW_CLASS.to_string(),
+            args: vec![shown],
+        };
+        return Err(TypeError::NoInstance(constraint.to_string()));
+    }
+    if !program_env.methods.contains_key(SHOW_ALIAS) {
+        return Err(program_env.unbound_variable(SHOW_METHOD));
+    }
+    let wrapped = Expr::App(
+        Box::new(Expr::Var(SHOW_ALIAS.to_string())),
+        Box::new(expr.clone()),
+    );
+    let (typed, mut subst) = infer_typed(&wrapped, program_env)?;
+    // Invariant: `wrapped` is an application, and inference keeps the shape
+    // of its expression, so this branch is unreachable.
+    let TypedExprKind::App(_, arg) = &typed.kind else {
+        return Err(TypeError::UnboundVariable(SHOW_ALIAS.to_string()));
+    };
+    let arg_ty = apply_subst(&subst, &arg.ty);
+    let pending = program_env.take_wanted_since(0);
+    let residual = program_env.reduce_constraints(pending.clone(), &subst)?;
+    subst.extend(output_defaults(&residual, &arg_ty)?);
+    let body_constraints = program_env.reduce_constraints(pending, &subst)?;
+    let resolved = resolve_typed(&subst, &typed);
+    let ty = resolved.ty.clone();
+    Ok((Some(resolved), ty, body_constraints, shown))
+}
+
+/// Whether `ty` mentions a function type anywhere.
+fn mentions_function(ty: &Type) -> bool {
+    match ty {
+        Type::Fun(..) => true,
+        Type::Record(fields) => fields.values().any(mentions_function),
+        Type::SumType(_, args) | Type::Tuple(args) | Type::VarApp(_, args) => {
+            args.iter().any(mentions_function)
+        }
+        Type::Int | Type::Bool | Type::Char | Type::Float | Type::Unit | Type::Var(_) => false,
+    }
+}
+
+/// Adds every type variable of `ty` that heads a type application (a
+/// higher-kinded variable) to `heads`.
+fn var_app_heads(ty: &Type, heads: &mut HashSet<TypeVar>) {
+    match ty {
+        Type::VarApp(head, args) => {
+            heads.insert(head.clone());
+            for arg in args {
+                var_app_heads(arg, heads);
+            }
+        }
+        Type::Fun(param, result) => {
+            var_app_heads(param, heads);
+            var_app_heads(result, heads);
+        }
+        Type::Record(fields) => {
+            for field in fields.values() {
+                var_app_heads(field, heads);
+            }
+        }
+        Type::SumType(_, args) | Type::Tuple(args) => {
+            for arg in args {
+                var_app_heads(arg, heads);
+            }
+        }
+        Type::Int | Type::Bool | Type::Char | Type::Float | Type::Unit | Type::Var(_) => {}
+    }
+}
+
+/// The output defaults (TM-8d) for a body of type `shown` checked as
+/// `$show body`: `Unit` for every first-order type variable of `shown`
+/// (one that never heads a type application), provided every residual
+/// constraint in `residual` is `Show`, `Eq` or `Ord` at one of those
+/// variables.
+///
+/// # Errors
+///
+/// `AmbiguousConstraint` for the first residual constraint of any other form.
+fn output_defaults(residual: &[Constraint], shown: &Type) -> Result<Substitution, TypeError> {
+    let mut heads = HashSet::new();
+    var_app_heads(shown, &mut heads);
+    let vars: HashSet<TypeVar> = free_type_vars(shown).difference(&heads).cloned().collect();
+    if let Some(blocking) = residual
+        .iter()
+        .find(|constraint| !defaultable(constraint, &vars))
+    {
+        return Err(TypeError::AmbiguousConstraint(blocking.to_string()));
+    }
+    Ok(vars.into_iter().map(|var| (var, Type::Unit)).collect())
+}
+
+/// Whether `constraint` is `Show`, `Eq` or `Ord` at a bare type variable in `vars`.
+fn defaultable(constraint: &Constraint, vars: &HashSet<TypeVar>) -> bool {
+    let builtin = matches!(constraint.class.as_str(), SHOW_CLASS | "Eq" | "Ord");
+    builtin && matches!(constraint.args.as_slice(), [Type::Var(var)] if vars.contains(var))
+}
+
 /// Public API for type checking
 ///
 /// # Errors
@@ -3518,6 +3649,42 @@ pub fn typecheck_program_typed_with_env(
     program: &Program,
     env: &mut TypeEnv,
 ) -> Result<TypedProgram, TypeError> {
+    check_top_level_program(program, env, false).map(|(typed, _)| typed)
+}
+
+/// Type check a top-level program for program and REPL output (TM-8d) and
+/// persist its declarations in `env` on success, like
+/// [`typecheck_program_typed_with_env`]. A body whose type prints natively
+/// (see [`crate::output::prints_natively`]) is checked as is; any other body
+/// is checked as `$show body`, so the program's result is the `show` string
+/// of the body. First-order type variables of such a body's type default to
+/// `Unit` when every residual constraint on them is `Show`, `Eq` or `Ord`
+/// (extended defaulting as in the GHC interpreter, applied to the output
+/// only). Also returns the type of the body itself, before any defaulting
+/// (`Int` without a body).
+///
+/// # Errors
+///
+/// The errors of [`typecheck_program_typed_with_env`]; `NoInstance` for a
+/// body type without a `Show` instance (any type mentioning a function),
+/// `NoStringType` when the program has no string type, and
+/// `AmbiguousConstraint` for a residual constraint that blocks defaulting.
+/// The supplied environment is unchanged on error.
+pub fn typecheck_program_output_with_env(
+    program: &Program,
+    env: &mut TypeEnv,
+) -> Result<(TypedProgram, Type), TypeError> {
+    check_top_level_program(program, env, true)
+}
+
+/// The shared body of [`typecheck_program_typed_with_env`] and, when
+/// `output` is set, [`typecheck_program_output_with_env`]; also returns the
+/// type of the body itself.
+fn check_top_level_program(
+    program: &Program,
+    env: &mut TypeEnv,
+    output: bool,
+) -> Result<(TypedProgram, Type), TypeError> {
     let mut program_env = env.clone();
     program_env.wanted = Rc::default();
     program_env.method_uses = Rc::default();
@@ -3596,18 +3763,25 @@ pub fn typecheck_program_typed_with_env(
     refresh_show_method(&mut program_env);
     let decls = collect_typed_decls(program, &mut program_env, &data_kinds)?;
 
-    let (typed_body, ty, body_constraints) =
-        infer_program_body(program.body.as_ref(), &mut program_env)?;
+    let (typed_body, ty, body_constraints, shown) = if output {
+        infer_output_body(program.body.as_ref(), &mut program_env)?
+    } else {
+        let (body, body_ty, constraints) =
+            infer_program_body(program.body.as_ref(), &mut program_env)?;
+        let shown = body_ty.clone();
+        (body, body_ty, constraints, shown)
+    };
 
     let method_uses = RefCell::take(&program_env.method_uses);
     *env = program_env;
-    Ok(TypedProgram {
+    let typed = TypedProgram {
         decls,
         body: typed_body,
         ty,
         method_uses,
         body_constraints,
-    })
+    };
+    Ok((typed, shown))
 }
 
 #[cfg(test)]
