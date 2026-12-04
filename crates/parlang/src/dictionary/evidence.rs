@@ -101,14 +101,16 @@ pub fn dictionary_type_name(class: &str) -> String {
 /// `UnsupportedInstanceHead` when `head` is not a base type, a data type,
 /// a tuple or a non-empty record. A tuple is keyed `(,)` (one comma fewer
 /// than its arity) and a record `{x,y}` (its sorted field names), like the
-/// synthetic Core types of tuples and records.
+/// synthetic Core types of tuples and records. The unit type is keyed
+/// `()`, which no data type can be named, so a user type `Unit` keeps its
+/// own dictionaries.
 pub fn dictionary_name(class: &str, head: &Type) -> Result<String, DictError> {
     let key = match head {
         Type::Int => "Int".to_string(),
         Type::Bool => "Bool".to_string(),
         Type::Char => "Char".to_string(),
         Type::Float => "Float".to_string(),
-        Type::Unit => "Unit".to_string(),
+        Type::Unit => "()".to_string(),
         Type::SumType(name, _) => name.clone(),
         Type::Tuple(items) if items.len() >= 2 => format!("({})", ",".repeat(items.len() - 1)),
         Type::Record(fields) if !fields.is_empty() => {
@@ -363,8 +365,9 @@ mod tests {
             solve(&env, &[], &free),
             Err(DictError::NoEvidence(_))
         ));
+        let function = Type::Fun(Box::new(Type::Int), Box::new(Type::Int));
         assert!(matches!(
-            solve(&env, &[], &eq_on(Type::Unit)),
+            solve(&env, &[], &eq_on(function)),
             Err(DictError::NoEvidence(_))
         ));
     }
@@ -450,12 +453,17 @@ mod tests {
     fn unit_heads_name_the_builtin_show_dictionary() {
         assert_eq!(
             dictionary_name("Show", &Type::Unit),
+            Ok("$dict_Show_()".to_string())
+        );
+        let user_unit = Type::SumType("Unit".to_string(), Vec::new());
+        assert_eq!(
+            dictionary_name("Show", &user_unit),
             Ok("$dict_Show_Unit".to_string())
         );
         let env = TypeEnv::new();
         let evidence = solve(&env, &[], &on("Show", Type::Unit)).unwrap();
         assert!(
-            matches!(&evidence, Evidence::Instance { name, .. } if name == "$dict_Show_Unit"),
+            matches!(&evidence, Evidence::Instance { name, .. } if name == "$dict_Show_()"),
             "{evidence:?}"
         );
     }
@@ -502,7 +510,43 @@ mod tests {
             [Evidence::Instance { name, .. }, _] if name == "$dict_Show_Int"
         ));
         assert!(matches!(
-            solve(&env, &[], &eq_on(pair)),
+            solve(&env, &[], &eq_on(empty)),
+            Err(DictError::NoEvidence(_))
+        ));
+    }
+
+    #[test]
+    fn structural_eq_and_ord_heads_solve_through_their_parts() {
+        let env = TypeEnv::new();
+        let pair = Type::Tuple(vec![Type::Int, Type::Char]);
+        let Evidence::Instance {
+            name,
+            args,
+            context,
+            ..
+        } = solve(&env, &[], &eq_on(pair.clone())).unwrap()
+        else {
+            panic!("expected an instance");
+        };
+        assert_eq!(name, "$dict_Eq_(,)");
+        assert_eq!(args, vec![Type::Int, Type::Char]);
+        assert!(matches!(
+            context.as_slice(),
+            [Evidence::Instance { name, .. }, _] if name == "$dict_Eq_Int"
+        ));
+        let ord = solve(&env, &[], &on("Ord", pair)).unwrap();
+        assert!(
+            matches!(&ord, Evidence::Instance { name, .. } if name == "$dict_Ord_(,)"),
+            "{ord:?}"
+        );
+        let unit = solve(&env, &[], &on("Ord", Type::Unit)).unwrap();
+        assert!(
+            matches!(&unit, Evidence::Instance { name, .. } if name == "$dict_Ord_()"),
+            "{unit:?}"
+        );
+        let with_bool = Type::Tuple(vec![Type::Bool, Type::Int]);
+        assert!(matches!(
+            solve(&env, &[], &on("Ord", with_bool)),
             Err(DictError::NoEvidence(_))
         ));
     }

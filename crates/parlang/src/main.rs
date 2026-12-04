@@ -1287,6 +1287,29 @@ mod tests {
     }
 
     #[test]
+    fn prelude_compares_tuples_records_and_unit() {
+        let src = "(if Cons (1, true) Nil == Cons (1, true) Nil then 1 else 0) + (if Some ({ x: 1 }) < Some ({ x: 2 }) then 10 else 0) + (if (1, ()) == (1, ()) then 100 else 0)";
+        let surface = run_src("prelude_structural", src, &[]);
+        assert_eq!(surface, Ok("111\n".to_string()));
+        let core = run_src("prelude_structural_core", src, &["--core"]);
+        assert_eq!(core, Ok("111\n".to_string()));
+        let added = Ok("Declarations added.".to_string());
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            assert_eq!(state.eval_input(src).outcome, Ok("111".to_string()));
+            let declared = state.eval_input("data Tag = TagA | TagB deriving Eq;");
+            assert_eq!(declared.outcome, added);
+            let compared = state.eval_input("(TagA, 1) == (TagA, 1)");
+            assert_eq!(compared.outcome, Ok("true".to_string()));
+            let ordered = state.eval_input("if compare ((), 'a') ((), 'b') == LT then 1 else 0");
+            assert_eq!(ordered.outcome, Ok("1".to_string()));
+            let user_unit = state.eval_input("data Unit = U deriving (Eq, Ord);");
+            assert_eq!(user_unit.outcome, added);
+            let both = state.eval_input("(if U == U then 1 else 0) + (if () == () then 10 else 0)");
+            assert_eq!(both.outcome, Ok("11".to_string()));
+        }
+    }
+
+    #[test]
     fn repls_use_prelude_monads_and_list_functions() {
         for mut state in [ReplState::new(), ReplState::new_core()] {
             let bound = state.eval_input("fromOption 0 (bind (Some 1) (fun x -> pure (x + 1)))");

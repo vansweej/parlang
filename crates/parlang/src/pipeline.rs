@@ -847,6 +847,75 @@ mod tests {
     }
 
     #[test]
+    fn structural_eq_and_ord_run_on_both_evaluators() {
+        let cases = [
+            ("show ((1, 2) == (1, 2))", "true"),
+            ("show ((1, 'a') != (1, 'b'))", "true"),
+            ("show ({ x: 1, y: 2 } == { y: 2, x: 1 })", "true"),
+            ("show ({ x: 1, y: 2 } == { x: 1, y: 3 })", "false"),
+            ("show (compare (1, 2) (1, 3))", "LT"),
+            ("show (compare { b: 1, a: 2 } { b: 0, a: 3 })", "LT"),
+            ("show (compare (2, 'a') (2, 'a'))", "EQ"),
+            ("show (compare (1, 2, 3) (1, 2, 0))", "GT"),
+            ("show ((2, 1) > (1, 5))", "true"),
+            ("show (((1, 2), 3) <= ((1, 2), 3))", "true"),
+            ("show ((1, { p: 'x' }) < (1, { p: 'y' }))", "true"),
+            ("show (() == ())", "true"),
+            ("show (compare () ())", "EQ"),
+            ("show ((1, ()) < (2, ()))", "true"),
+            ("show ((true, 1) == (true, 1))", "true"),
+            ("show ((1.5, LT) >= (1.5, GT))", "false"),
+            (
+                "let swapped = fun a -> fun b -> (a, b) == (b, a);\nshow (swapped 1 2)",
+                "false",
+            ),
+            (
+                "let swapped = fun a -> fun b -> (a, b) == (b, a);\nshow (swapped 'c' 'c')",
+                "true",
+            ),
+            (
+                "data W a = W a deriving (Eq, Ord);\nshow (W (1, 2) < W (1, 3))",
+                "true",
+            ),
+            (
+                "data W a = W a deriving (Eq, Ord);\nshow (compare (W ({ k: () })) (W ({ k: () })))",
+                "EQ",
+            ),
+            (
+                "data Unit = U deriving (Eq, Ord, Show);\nshow (U == U, () == (), compare U U, compare () ())",
+                "(true, true, EQ, EQ)",
+            ),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(string_result(&translated_show(src)), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn core_session_compares_structurally_across_inputs() {
+        let outputs = session_outputs(&[
+            "data List a = Nil | Cons a (List a);",
+            "let samePair = fun a -> fun b -> (a, b) == (b, a);",
+            "show (samePair 3 3, samePair 'x' 'y')",
+            "show (compare (1, ()) (1, ()), { k: 'a' } < { k: 'b' })",
+        ]);
+        assert_eq!(outputs[1], None);
+        assert_eq!(outputs[2].as_deref(), Some("\"(true, false)\""));
+        assert_eq!(outputs[3].as_deref(), Some("\"(EQ, true)\""));
+    }
+
+    #[test]
+    fn core_session_keeps_a_user_unit_apart_from_the_unit_type() {
+        let outputs = session_outputs(&[
+            "data List a = Nil | Cons a (List a);",
+            "data Unit = U deriving (Eq);",
+            "show (U == U, () == ())",
+        ]);
+        assert_eq!(outputs[1], None);
+        assert_eq!(outputs[2].as_deref(), Some("\"(true, true)\""));
+    }
+
+    #[test]
     fn core_session_derives_across_inputs() {
         let outputs = session_outputs(&[
             "data List a = Nil | Cons a (List a);",

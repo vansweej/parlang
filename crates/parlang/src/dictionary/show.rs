@@ -48,7 +48,7 @@ const BUILTIN_SHOW: [&str; 6] = [
     "$dict_Show_Char",
     "$dict_Show_Bool",
     "$dict_Show_Ordering",
-    "$dict_Show_Unit",
+    "$dict_Show_()",
 ];
 
 /// The head type of the built-in `Show` dictionary `name`.
@@ -59,7 +59,7 @@ fn builtin_head(name: &str) -> Option<Type> {
         "$dict_Show_Char" => Some(Type::Char),
         "$dict_Show_Bool" => Some(Type::Bool),
         "$dict_Show_Ordering" => Some(Type::SumType(ORDERING.to_string(), Vec::new())),
-        "$dict_Show_Unit" => Some(Type::Unit),
+        "$dict_Show_()" => Some(Type::Unit),
         _ => None,
     }
 }
@@ -682,7 +682,7 @@ impl Strings {
 }
 
 /// Every variable name `expr` mentions, added to `out`.
-fn collect_vars(expr: &TypedExpr, out: &mut BTreeSet<String>) {
+pub(super) fn collect_vars(expr: &TypedExpr, out: &mut BTreeSet<String>) {
     match &expr.kind {
         TypedExprKind::Var(name, _) => {
             out.insert(name.clone());

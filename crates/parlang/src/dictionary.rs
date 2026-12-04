@@ -47,6 +47,7 @@ mod evidence;
 mod insert;
 mod program;
 mod show;
+mod structural;
 
 pub use erase::{erase_program, EraseError};
 pub use program::insert_dictionaries;
