@@ -15,8 +15,7 @@ use crate::{
     Program,
 };
 use parlang_core::{
-    check_function, core_to_dot, eval, reduction_terms, render_value, trace, Environment,
-    EvalError, Report, Type,
+    check_function, core_to_dot, eval, reduction_terms, trace, Environment, EvalError, Report, Type,
 };
 
 /// Elaborates `program` to Core without running Core Lint: type checks it,
@@ -315,13 +314,16 @@ pub fn trace_core(program: &Program, fuel: usize, raw: bool) -> Result<String, S
         }
     }
 
-    // The final `Halt` entry holds `Return(value)`; reuse it instead of re-running.
+    // The final `Halt` entry must hold `Return(value)`. The result line is the
+    // program output, computed untraced (TM-8d), so `show` reductions neither
+    // appear in the listing nor spend `fuel`.
     let halted = steps.last().map(|step| &step.state.control);
-    let Some(parlang_core::machine::Control::Return(value)) = halted else {
+    let Some(parlang_core::machine::Control::Return(_)) = halted else {
         return Err("trace error: trace did not halt with a value".to_string());
     };
-    let rendered = render_value(value, &elab.ty, &elab.env);
-    let _ = writeln!(out, "result: {rendered}");
+    let output = run_core(program)?;
+    let shown = output.trim_end_matches('\n');
+    let _ = writeln!(out, "result: {shown}");
 
     Ok(out)
 }
@@ -1277,17 +1279,19 @@ mod tests {
         elab
     }
 
-    /// The rendered Core value of `src`, checked against the surface
-    /// evaluator running the erased translation.
+    /// The Core output of `src` (see `run_core`) without its newline,
+    /// checked against the surface output of the erased translation; `src`
+    /// must also elaborate and lint without the output wrapper.
     fn class_value(src: &str) -> String {
-        let elab = translated_core(src);
-        let value = eval(&elab.term, &Environment::new()).expect("Core evaluates");
-        let core = render_value(&value, &elab.ty, &elab.env);
-        let (_, runnable) = surface(src);
-        let expected =
+        translated_core(src);
+        let core = run_core(&prog(src)).expect("Core runs");
+        let (runnable, shown) = prepare_surface(&prog(src)).expect("surface program");
+        let value =
             crate::eval_program(&runnable, &crate::Environment::new()).expect("surface evaluates");
-        assert_eq!(core, expected.to_string(), "{src}");
-        core
+        let printed = crate::output::surface_output(&value, &shown);
+        let surface = printed.expect("surface output");
+        assert_eq!(core, format!("{surface}\n"), "{src}");
+        surface
     }
 
     #[test]
