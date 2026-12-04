@@ -226,20 +226,22 @@ impl TypeEnv {
 
     /// The head and the instantiated context of the instance whose head
     /// matches the single argument of `constraint`, or `None` when no
-    /// instance of its class (built-ins included) matches. `Show` also
-    /// matches every tuple and non-empty record structurally: the head is
-    /// the argument itself and the context is `Show p` for each of its
-    /// `structural_parts`.
+    /// instance of its class (built-ins included) matches. `Show`, `Eq`
+    /// and `Ord` also match every tuple and non-empty record
+    /// structurally: the head is the argument itself and the context is
+    /// the same class at each of its `structural_parts`.
     pub fn matching_instance(&self, constraint: &Constraint) -> Option<(Type, Vec<Constraint>)> {
         let [arg] = constraint.args.as_slice() else {
             return None;
         };
-        let structural = structural_parts(arg).filter(|_| constraint.class == SHOW_CLASS);
+        let class = constraint.class.as_str();
+        let structural_class = class == SHOW_CLASS || class == "Eq" || class == "Ord";
+        let structural = structural_parts(arg).filter(|_| structural_class);
         if let Some(parts) = structural {
             let context = parts
                 .into_iter()
                 .map(|part| Constraint {
-                    class: SHOW_CLASS.to_string(),
+                    class: constraint.class.clone(),
                     args: vec![part],
                 })
                 .collect();
@@ -578,10 +580,12 @@ fn nullary_instances(heads: Vec<Type>) -> Vec<InstanceInfo> {
 }
 
 /// Built-in class instances, each with a nullary head and an empty
-/// context: `Eq` for `Int`, `Bool`, `Char`, `Float` and `Ordering`, `Ord`
-/// for `Int`, `Char`, `Float` and `Ordering` (the `Ordering` dictionaries
-/// compare constructor indexes), and `Show` for `Int`, `Float`, `Char`,
-/// `Bool`, `Ordering` and `Unit`.
+/// context: `Eq` for `Int`, `Bool`, `Char`, `Float`, `Ordering` and
+/// `Unit`, `Ord` for `Int`, `Char`, `Float`, `Ordering` and `Unit` (the
+/// `Ordering` dictionaries compare constructor indexes, and every two
+/// units are equal), and `Show` for `Int`, `Float`, `Char`, `Bool`,
+/// `Ordering` and `Unit`. Tuples and non-empty records get `Eq`, `Ord`
+/// and `Show` structurally (see `TypeEnv::matching_instance`).
 fn builtin_instances() -> HashMap<String, Vec<InstanceInfo>> {
     HashMap::from([
         (
@@ -592,11 +596,18 @@ fn builtin_instances() -> HashMap<String, Vec<InstanceInfo>> {
                 Type::Char,
                 Type::Float,
                 ordering_type(),
+                Type::Unit,
             ]),
         ),
         (
             "Ord".to_string(),
-            nullary_instances(vec![Type::Int, Type::Char, Type::Float, ordering_type()]),
+            nullary_instances(vec![
+                Type::Int,
+                Type::Char,
+                Type::Float,
+                ordering_type(),
+                Type::Unit,
+            ]),
         ),
         (
             SHOW_CLASS.to_string(),
@@ -838,8 +849,9 @@ fn match_instance_head(head: &Type, ty: &Type) -> Option<Substitution> {
 
 /// The part types of a tuple (arity >= 2) or non-empty record type: the
 /// elements in order, or the field types sorted by field name. They form
-/// the context of the built-in structural `Show` instance at `ty` and the
-/// type arguments of its dictionary. `None` for any other type.
+/// the contexts of the built-in structural `Show`, `Eq` and `Ord` instances
+/// at `ty` and the type arguments of their dictionaries. `None` for any
+/// other type.
 pub fn structural_parts(ty: &Type) -> Option<Vec<Type>> {
     match ty {
         Type::Tuple(items) if items.len() >= 2 => Some(items.clone()),
@@ -4560,14 +4572,19 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, TypeError::NoInstance("Eq (List Int)".to_string()));
         assert_eq!(err.to_string(), "no instance for Eq (List Int)");
+        let function = Type::Fun(Box::new(Type::Int), Box::new(Type::Int));
         let others = [
-            Type::Unit,
-            Type::Tuple(vec![Type::Int, Type::Int]),
-            Type::Fun(Box::new(Type::Int), Box::new(Type::Int)),
+            Type::Record(HashMap::new()),
+            Type::Tuple(vec![Type::Int, function.clone()]),
+            function,
         ];
         for ty in others {
             let result = env.reduce_constraints(vec![eq_constraint(ty)], &HashMap::new());
             assert!(matches!(result, Err(TypeError::NoInstance(_))));
+        }
+        for ty in [Type::Unit, Type::Tuple(vec![Type::Int, Type::Int])] {
+            let result = env.reduce_constraints(vec![eq_constraint(ty)], &HashMap::new());
+            assert_eq!(result, Ok(vec![]));
         }
     }
 
@@ -4690,9 +4707,10 @@ mod tests {
             env.reduce_constraints(open, &HashMap::new()),
             Ok(vec![eq_of(Type::Var(TypeVar(7)))])
         );
-        let unit = vec![eq_of(list_of(Type::Unit))];
+        let function = Type::Fun(Box::new(Type::Int), Box::new(Type::Int));
+        let unsolvable = vec![eq_of(list_of(function))];
         assert!(matches!(
-            env.reduce_constraints(unit, &HashMap::new()),
+            env.reduce_constraints(unsolvable, &HashMap::new()),
             Err(TypeError::NoInstance(_))
         ));
     }
@@ -5153,8 +5171,8 @@ mod tests {
             matches!(&ambiguous, Err(TypeError::AmbiguousConstraint(text)) if text.starts_with("Show ")),
             "{ambiguous:?}"
         );
-        let ord = program_result("compare (1, 2) (1, 2)");
-        assert!(matches!(ord, Err(TypeError::NoInstance(_))), "{ord:?}");
+        let ord = program_result("compare (1, 2) (1, 2)").map(|typed| typed.ty);
+        assert_eq!(ord, Ok(ordering_type()), "{ord:?}");
         let poly_src = format!("{STRING_LIST}let f = fun a -> fun b -> show (a, b);\n0");
         let poly = check_program(&poly_src);
         let constraints = poly
@@ -5172,6 +5190,54 @@ mod tests {
     }
 
     #[test]
+    fn eq_and_ord_have_structural_instances_for_tuples_records_and_unit() {
+        for source in [
+            "(1, 2) == (1, 2)",
+            "{ y: 'a', x: 1 } != { x: 1, y: 'b' }",
+            "() == ()",
+            "(true, 1) == (false, 1)",
+            "(1, 'a') < (1, 'b')",
+            "((1, 2), { a: () }) >= ((1, 2), { a: () })",
+            "data W a = W a deriving (Eq, Ord);\nW (1, 2) < W (1, 3)",
+        ] {
+            assert_eq!(check_program(source).ty, Type::Bool, "{source}");
+        }
+        for source in [
+            "compare (1, 2) (1, 3)",
+            "compare { a: 1 } { a: 2 }",
+            "compare () ()",
+        ] {
+            assert_eq!(check_program(source).ty, ordering_type(), "{source}");
+        }
+        assert_eq!(
+            program_result("(true, 1) < (false, 2)").map(|typed| typed.ty),
+            Err(TypeError::NoInstance("Ord Bool".to_string()))
+        );
+        assert_eq!(
+            program_result("{} == {}").map(|typed| typed.ty),
+            Err(TypeError::NoInstance("Eq {}".to_string()))
+        );
+        let function_part = program_result("let inc = fun x -> x + 1;\n(1, inc) == (1, inc)");
+        assert!(
+            matches!(function_part, Err(TypeError::NoInstance(_))),
+            "{function_part:?}"
+        );
+        let poly = check_program("let f = fun a -> fun b -> (a, b) == (a, b);\n0");
+        let constraints = poly
+            .decls
+            .iter()
+            .find_map(|decl| match decl {
+                TypedDecl::Let { scheme, .. } => Some(scheme.constraints.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert_eq!(constraints.len(), 2, "{constraints:?}");
+        assert!(constraints.iter().all(|constraint| {
+            constraint.class == "Eq" && matches!(constraint.args.as_slice(), [Type::Var(_)])
+        }));
+    }
+
+    #[test]
     fn eq_method_typechecks_on_builtin_instances() {
         for source in ["eq 1 2", "eq 'a' 'b'", "eq true false"] {
             let program = check_program(source);
@@ -5182,7 +5248,7 @@ mod tests {
 
     #[test]
     fn eq_method_without_instance_is_rejected() {
-        let result = program_result("eq (1, 2) (1, 2)");
+        let result = program_result("let inc = fun x -> x + 1;\neq (1, inc) (1, inc)");
         assert!(
             matches!(result, Err(TypeError::NoInstance(_))),
             "{result:?}"
