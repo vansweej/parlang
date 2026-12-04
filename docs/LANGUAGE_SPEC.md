@@ -1016,6 +1016,29 @@ show (Rect 1 (0 - 2))
 This prints `"Rect 1 (-2)"`. See `examples/deriving.par` and
 `docs/adr/0019-built-in-ord-show-and-deriving.md`.
 
+#### 5.2.7.10 Program Output
+
+A file run and both REPLs print the `show` text of the result. The
+surface evaluator and `--core` print the same bytes. Results of type
+`Int`, `Bool`, `Char`, `Float`, `()` or `Ordering`, and tuples or
+non-empty records of these types, print without needing a string
+type. Every other result prints as `show body`.
+
+- `1 == 2` prints `false`.
+- `(-1, 2.0, '\n', ())` prints `(-1, 2.0, '\n', ())`.
+- `{b: true, a: 1}` prints `{a: 1, b: true}`.
+- A program whose result is `"hi"` prints `"hi"`, with the quotes.
+- A program that ends in `show 42` prints `"42"`.
+
+For output only, a result type variable that is constrained only by
+`Show`, `Eq` or `Ord` defaults to `()`. So `Nil` prints `[]`, and
+`(Nil, None)` prints `([], None)`. A function-valued result is a type
+error (`no instance for Show ...`). The REPL prints `Type: <type>`
+before the value, and `Declarations added.` when the input has no
+expression. `trace` ends with `result: <show text>`.
+
+See `docs/adr/0019-built-in-ord-show-and-deriving.md`.
+
 #### 5.2.8 Function Definition
 
 ```
