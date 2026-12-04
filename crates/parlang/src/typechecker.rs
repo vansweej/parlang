@@ -3259,6 +3259,65 @@ fn check_instance_decl(
     })
 }
 
+/// Check the instances the `deriving` list of the data declaration `name`
+/// asks for, built by `crate::derive::derive_instances` in the order `Eq`,
+/// `Ord`, `Show`, and return their typed declarations.
+///
+/// The written list is validated first (`crate::derive::validate_deriving`).
+/// Every type parameter must then have kind `*` (`param_kinds`). `Show` is
+/// skipped while `SHOW_ALIAS` is absent (no string type, or a user class
+/// owns `show`): nothing could call it then, and the prelude `Option` must
+/// stay usable when the prelude `List` is shaken away.
+fn check_derived_instances(
+    name: &str,
+    type_params: &[String],
+    constructors: &[(String, Vec<crate::ast::TypeAnnotation>)],
+    deriving: &[String],
+    param_kinds: &[parlang_core::Kind],
+    program_env: &mut TypeEnv,
+) -> Result<Vec<TypedDecl>, TypeError> {
+    if deriving.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::derive::validate_deriving(name, deriving)?;
+    let higher = type_params
+        .iter()
+        .zip(param_kinds)
+        .find(|(_, kind)| !kind.is_star());
+    if let Some((param, kind)) = higher {
+        return Err(TypeError::CannotDerive {
+            class: deriving.join(", "),
+            ty: name.to_string(),
+            reason: format!("type parameter {param} has kind {kind}, not *"),
+        });
+    }
+    let show_ready = program_env.methods.contains_key(SHOW_ALIAS);
+    let classes: Vec<String> = deriving
+        .iter()
+        .filter(|class| show_ready || class.as_str() != SHOW_CLASS)
+        .cloned()
+        .collect();
+    let instances = crate::derive::derive_instances(
+        name,
+        type_params,
+        constructors,
+        &classes,
+        &program_env.strings,
+    );
+    let mut typed = Vec::with_capacity(instances.len());
+    for instance in &instances {
+        typed.push(check_instance_decl(
+            &instance.class,
+            &instance.context,
+            &instance.head,
+            &instance.methods,
+            None,
+            program_env,
+        )?);
+    }
+    Ok(typed)
+}
+
 /// Run the final declaration pass, binding each top-level `let` and collecting
 /// the typed declarations in source order.
 ///
@@ -3293,15 +3352,27 @@ fn collect_typed_decls(
                 name,
                 type_params,
                 constructors,
-                deriving: _,
+                deriving,
                 doc,
-            } => decls.push(TypedDecl::Data {
-                name: name.clone(),
-                type_params: type_params.clone(),
-                param_kinds: data_kinds.get(name).cloned().unwrap_or_default(),
-                constructors: constructors.clone(),
-                doc: doc.clone(),
-            }),
+            } => {
+                let param_kinds = data_kinds.get(name).cloned().unwrap_or_default();
+                let derived = check_derived_instances(
+                    name,
+                    type_params,
+                    constructors,
+                    deriving,
+                    &param_kinds,
+                    program_env,
+                )?;
+                decls.push(TypedDecl::Data {
+                    name: name.clone(),
+                    type_params: type_params.clone(),
+                    param_kinds,
+                    constructors: constructors.clone(),
+                    doc: doc.clone(),
+                });
+                decls.extend(derived);
+            }
             Decl::TypeAlias { name, ty_expr, doc } => decls.push(TypedDecl::TypeAlias {
                 name: name.clone(),
                 ty_expr: ty_expr.clone(),
