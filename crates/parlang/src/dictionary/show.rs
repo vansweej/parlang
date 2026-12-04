@@ -64,6 +64,103 @@ fn builtin_head(name: &str) -> Option<Type> {
     }
 }
 
+/// The dictionary parameter of part `index` of a structural dictionary:
+/// `$d0`, `$d1`, and so on.
+fn dict_param(index: usize) -> String {
+    format!("$d{index}")
+}
+
+/// The scheme variable `t<index>` of part `index` of a structural
+/// dictionary.
+fn part_var(index: usize) -> Type {
+    Type::Var(TypeVar(index))
+}
+
+/// The dictionary type `$Dict_Show ty`.
+fn show_dict_ty(ty: Type) -> Type {
+    Type::SumType(dictionary_type_name(SHOW_CLASS), vec![ty])
+}
+
+/// The shape of a built-in structural `Show` dictionary.
+enum Structure {
+    /// A tuple of this arity.
+    Tuple(usize),
+    /// A record with these field names, sorted.
+    Record(Vec<String>),
+}
+
+impl Structure {
+    /// The shape the dictionary `name` is built for, read back from its
+    /// key (see `dictionary_name`): `(,)` for pairs, `{x,y}` for records
+    /// with fields `x` and `y`. `None` for any other name.
+    fn of_name(name: &str) -> Option<Self> {
+        let key = name.strip_prefix(SHOW_DICT_PREFIX)?;
+        if let Some(commas) = key
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            let tuple = !commas.is_empty() && commas.chars().all(|c| c == ',');
+            return tuple.then_some(Self::Tuple(commas.len() + 1));
+        }
+        let names = key.strip_prefix('{')?.strip_suffix('}')?;
+        let record = !names.is_empty();
+        record.then(|| Self::Record(names.split(',').map(str::to_string).collect()))
+    }
+
+    /// The number of parts.
+    fn arity(&self) -> usize {
+        match self {
+            Self::Tuple(arity) => *arity,
+            Self::Record(names) => names.len(),
+        }
+    }
+
+    /// The head type, part `i` at the variable `t<i>`.
+    fn head(&self) -> Type {
+        match self {
+            Self::Tuple(arity) => Type::Tuple((0..*arity).map(part_var).collect()),
+            Self::Record(names) => Type::Record(
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| (name.clone(), part_var(index)))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The closing text.
+    fn close(&self) -> &'static str {
+        match self {
+            Self::Tuple(_) => ")",
+            Self::Record(_) => "}",
+        }
+    }
+
+    /// Each part of `subject` with the text written before it: the
+    /// opening text or a comma, and a record field label.
+    fn parts(&self, subject: &TypedExpr) -> Vec<(String, TypedExpr)> {
+        match self {
+            Self::Tuple(arity) => (0..*arity)
+                .map(|index| {
+                    let open = if index == 0 { "(" } else { ", " };
+                    let proj = TypedExprKind::TupleProj(Box::new(subject.clone()), index);
+                    (open.to_string(), node(proj, part_var(index)))
+                })
+                .collect(),
+            Self::Record(names) => names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let open = if index == 0 { "{" } else { ", " };
+                    let field = TypedExprKind::FieldAccess(Box::new(subject.clone()), name.clone());
+                    (format!("{open}{name}: "), node(field, part_var(index)))
+                })
+                .collect(),
+        }
+    }
+}
+
 /// A typed node of `kind` at `ty`.
 fn node(kind: TypedExprKind, ty: Type) -> TypedExpr {
     TypedExpr { kind, ty }
@@ -515,6 +612,73 @@ impl Strings {
             doc: None,
         }
     }
+
+    /// The `show` function of the structural dictionary for `shape` at
+    /// `head`: the opening text, each part shown by the `show` of its
+    /// dictionary parameter `$d<i>` after its separator and label, then
+    /// the closing text, joined with a local `$append`.
+    fn structural_show(&self, shape: &Structure, head: &Type) -> TypedExpr {
+        let string_ty = self.string();
+        let append_ty = fun_ty(
+            string_ty.clone(),
+            fun_ty(string_ty.clone(), string_ty.clone()),
+        );
+        let subject = var("$v", head.clone());
+        let body = shape.parts(&subject).into_iter().enumerate().rev().fold(
+            self.text(shape.close()),
+            |tail, (index, (label, part))| {
+                let part_ty = part.ty.clone();
+                let dict = var(&dict_param(index), show_dict_ty(part_ty.clone()));
+                let part_show = node(
+                    TypedExprKind::FieldAccess(Box::new(dict), SHOW_METHOD.to_string()),
+                    fun_ty(part_ty, string_ty.clone()),
+                );
+                let shown = app(part_show, part);
+                let joined = app(app(var("$append", append_ty.clone()), shown), tail);
+                self.literal(&label, joined)
+            },
+        );
+        fun(
+            "$v",
+            head.clone(),
+            let_in("$append", self.append_function(), body),
+        )
+    }
+
+    /// The `let` of the built-in structural `Show` dictionary `name` for
+    /// `shape`: `fun $d0 -> .. -> let $own_show = show in` the record of
+    /// `show` and `$showList`, one dictionary parameter per part at the
+    /// scheme variables `t0`, `t1`, ... in part order. The let-bound
+    /// `show` serves both fields, so the dictionary never references
+    /// itself.
+    fn structural_dictionary(&self, name: &str, shape: &Structure) -> TypedDecl {
+        let head = shape.head();
+        let show = self.structural_show(shape, &head);
+        let own_show = || var("$own_show", show.ty.clone());
+        let fields = vec![
+            (SHOW_METHOD.to_string(), own_show()),
+            (
+                SHOW_LIST_FIELD.to_string(),
+                self.bracket_list(&head, own_show()),
+            ),
+        ];
+        let record = node(TypedExprKind::Record(fields), show_dict_ty(head.clone()));
+        let body = let_in("$own_show", show, record);
+        let value = (0..shape.arity()).rev().fold(body, |inner, index| {
+            fun(&dict_param(index), show_dict_ty(part_var(index)), inner)
+        });
+        TypedDecl::Let {
+            name: name.to_string(),
+            ty_ann: None,
+            scheme: TypeScheme {
+                vars: (0..shape.arity()).map(TypeVar).collect(),
+                ty: value.ty.clone(),
+                constraints: Vec::new(),
+            },
+            value: Box::new(value),
+            doc: None,
+        }
+    }
 }
 
 /// Every variable name `expr` mentions, added to `out`.
@@ -598,6 +762,10 @@ pub(super) fn with_builtin_show(
     if list_seeded && used.contains(&list_name) {
         builtins.push(strings.list_dictionary());
     }
+    builtins.extend(used.iter().filter_map(|name| {
+        let shape = Structure::of_name(name)?;
+        Some(strings.structural_dictionary(name, &shape))
+    }));
     let instance = decls.iter().any(
         |decl| matches!(decl, TypedDecl::Let { name, .. } if name.starts_with(SHOW_DICT_PREFIX)),
     );
@@ -843,5 +1011,49 @@ mod tests {
             )
         });
         assert!(shaped);
+    }
+
+    #[test]
+    fn tuples_and_records_show_their_parts() {
+        let cases = [
+            ("show (1, true)", "(1, true)"),
+            ("show (1, \"a\", 'c')", "(1, \"a\", 'c')"),
+            ("show { y: false, x: 1 }", "{x: 1, y: false}"),
+            (
+                "show (Cons (1, true) (Cons (2, false) Nil))",
+                "[(1, true), (2, false)]",
+            ),
+            ("show ((1, 2), { a: (Cons 1 Nil) })", "((1, 2), {a: [1]})"),
+            ("show { name: \"ab\", age: 3 }", "{age: 3, name: \"ab\"}"),
+            (
+                "let f = fun a -> fun b -> show (a, b);\nf 'x' ()",
+                "('x', ())",
+            ),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(shown(source), expected, "{source}");
+        }
+        assert_eq!(
+            shown(&format!("{COLOR_SHOW}show {{ c: Red, n: (1, Green) }}")),
+            "{c: Red, n: (1, Green)}"
+        );
+        let used = translate("show (Cons (1, true) Nil)");
+        let names: Vec<&str> = used
+            .decls
+            .iter()
+            .filter_map(|decl| match decl {
+                TypedDecl::Let { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "$dict_Show_Int",
+                "$dict_Show_Bool",
+                "$dict_Show_List",
+                "$dict_Show_(,)"
+            ]
+        );
     }
 }
