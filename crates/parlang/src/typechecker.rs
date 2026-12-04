@@ -1176,6 +1176,13 @@ pub enum TypeError {
         cons: String,
         nil: String,
     },
+    /// A `deriving` clause that cannot be honoured: the class (the whole
+    /// list for a kind error), the data type and why.
+    CannotDerive {
+        class: String,
+        ty: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for TypeError {
@@ -1272,7 +1279,8 @@ impl fmt::Display for TypeError {
             | TypeError::UnknownInstanceMethod { .. }
             | TypeError::DuplicateInstanceMethod { .. }
             | TypeError::MissingInstanceMethod { .. }
-            | TypeError::InstanceMethodTooSpecific { .. } => self.fmt_class_error(f),
+            | TypeError::InstanceMethodTooSpecific { .. }
+            | TypeError::CannotDerive { .. } => self.fmt_class_error(f),
         }
     }
 }
@@ -1324,6 +1332,9 @@ impl TypeError {
                 f,
                 "Method '{method}' of instance {instance} is less polymorphic than its class signature"
             ),
+            TypeError::CannotDerive { class, ty, reason } => {
+                write!(f, "cannot derive {class} for {ty}: {reason}")
+            }
             other => write!(f, "{other:?}"),
         }
     }
