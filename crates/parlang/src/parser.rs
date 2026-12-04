@@ -691,6 +691,27 @@ where
     .skip(spaces())
 }
 
+/// Parse the optional `deriving` clause of a top-level `data` declaration:
+/// `deriving C` or `deriving (C1, C2)`, returning the class names as
+/// written; no clause is an empty list. `deriving` is a contextual word,
+/// not a keyword, so it stays usable as a value name.
+fn deriving_clause<Input>() -> impl Parser<Input, Output = Vec<String>>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    let class_name = || qualified_upper().or(constructor_name()).skip(spaces());
+    optional(word("deriving").with(choice((
+        between(
+            token('(').skip(spaces()),
+            token(')').skip(spaces()),
+            combine::sep_by1::<Vec<String>, _, _, _>(class_name(), token(',').skip(spaces())),
+        ),
+        class_name().map(|name| vec![name]),
+    ))))
+    .map(Option::unwrap_or_default)
+}
+
 /// Parse the member list after a type or class name in an import or export
 /// item: `(..)` for all members, or `(A, m, (<+>))` for the named ones. An
 /// empty list `()` means the bare name.
@@ -1250,7 +1271,7 @@ parser! {
             // consumes a keyword before rejecting it.
             attempt((
                 qualified_upper().or(raw_identifier().then(|name| {
-                    if matches!(name.as_str(), "in" | "data" | "type" | "class" | "instance" | "where") {
+                    if matches!(name.as_str(), "in" | "data" | "type" | "class" | "instance" | "where" | "deriving") {
                         combine::unexpected("type constructor")
                             .map(|()| String::new())
                             .right()
@@ -1289,7 +1310,7 @@ parser! {
             // Simple identifier: Int, Bool, a, b
             raw_identifier().then(|name| {
                 // Reject declaration keywords that delimit a containing parser.
-                if matches!(name.as_str(), "in" | "data" | "type" | "class" | "instance" | "where") {
+                if matches!(name.as_str(), "in" | "data" | "type" | "class" | "instance" | "where" | "deriving") {
                     combine::unexpected("keyword").map(|()| TypeAnnotation::Var(String::new())).right()
                 } else {
                     // Check if first character is uppercase to distinguish concrete types from type variables
@@ -2006,12 +2027,12 @@ parser! {
                         value,
                         doc: None,
                     }),
-                data_header().skip(token(';').skip(spaces())).map(|(name, type_params, constructors)| {
+                (data_header(), deriving_clause()).skip(token(';').skip(spaces())).map(|((name, type_params, constructors), deriving)| {
                     Decl::Data {
                         name,
                         type_params,
                         constructors,
-                        deriving: Vec::new(),
+                        deriving,
                         doc: None,
                     }
                 }),
@@ -3714,6 +3735,45 @@ mod tests {
         let src = "let modulo = 1;\nlet importance = 2;\nmodulo + importance";
         let program = parse_program(src).unwrap();
         assert_eq!(program.decls.len(), 2);
+    }
+
+    #[test]
+    fn data_deriving_clause_parses_in_both_forms() {
+        let src = "data T a = A | B a (T a) deriving (Eq, Ord, Show);\n0";
+        let program = parse_program(src).unwrap();
+        let Decl::Data {
+            constructors,
+            deriving,
+            ..
+        } = &program.decls[0]
+        else {
+            panic!("expected a data declaration");
+        };
+        assert_eq!(constructors.len(), 2);
+        assert_eq!(constructors[1].1.len(), 2);
+        assert_eq!(deriving.join(","), "Eq,Ord,Show");
+        let expected = "(data T a = A | B a (T a) deriving (Eq, Ord, Show); 0)";
+        assert_eq!(program.to_string(), expected);
+        let single = parse_program("data C = R | G deriving Eq;\n0").unwrap();
+        let Decl::Data { deriving, .. } = &single.decls[0] else {
+            panic!("expected a data declaration");
+        };
+        assert_eq!(deriving.join(","), "Eq");
+        let plain = parse_program("data C = R | G;\n0").unwrap();
+        let Decl::Data { deriving, .. } = &plain.decls[0] else {
+            panic!("expected a data declaration");
+        };
+        assert!(deriving.is_empty());
+        assert_eq!(plain.to_string(), "(data C = R | G; 0)");
+    }
+
+    #[test]
+    fn deriving_is_a_contextual_word() {
+        assert!(parse_program("data T a = A deriving;\n0").is_err());
+        assert!(parse_program("data T = A deriving ();\n0").is_err());
+        assert!(parse("data T = A deriving Eq in 0").is_err());
+        let program = parse_program("let deriving = 1;\nderiving + 1").unwrap();
+        assert_eq!(program.decls.len(), 1);
     }
 
     #[test]
