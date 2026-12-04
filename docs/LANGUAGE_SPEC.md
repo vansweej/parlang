@@ -915,6 +915,34 @@ S.max answer (compose S.abs S.triple (0 - 1))
 See `examples/qualified.par`, `docs/MODULE_MODULES.md` and
 `docs/adr/0018-typed-modules-and-prelude.md`.
 
+#### 5.2.7.7 The Implicit Prelude
+
+Every module outside the standard library imports `prelude.par`
+implicitly. The prelude provides:
+
+- `List` and `Option`;
+- the classes `Functor` (`map`), `Applicative` (`pure`, `ap`) and
+  `Monad` (`bind`), with instances for `Option` and `List`;
+- the operators `>>=`, `<$>` and `<*>`;
+- `append`, `foldr`, `foldl`, `length`, `reverse`, `filter`,
+  `concat`, `head`, `tail` and `fromOption`.
+
+The prelude is a fallback tier. Own declarations and explicit imports
+win silently, so a program may declare its own `List`. String
+literals are `Cons`/`Nil` chains of `Char`.
+
+```parlang
+length (filter (fun x -> x > 1) (Cons 1 (Cons 2 (Cons 3 Nil))))
+```
+
+An explicit import of `prelude.par` replaces the implicit one:
+
+```parlang
+import "prelude.par" hiding (Functor, Applicative, Monad, (>>=), (<$>), (<*>));
+```
+
+See `docs/PRELUDE.md` and `examples/monad_from_scratch.par`.
+
 #### 5.2.8 Function Definition
 
 ```
