@@ -4843,6 +4843,89 @@ mod tests {
     }
 
     #[test]
+    fn deriving_checks_instances_in_canonical_order() {
+        let source = format!(
+            "{STRING_LIST}data T a = A | B a (T a) deriving (Show, Eq, Ord);\n(B 1 A == A, compare A (B 2 A), show (B 1 A))"
+        );
+        let program = check_program(&source);
+        let expected = Type::Tuple(vec![Type::Bool, ordering_type(), list_char()]);
+        assert_eq!(program.ty, expected);
+        let classes: Vec<&str> = program
+            .decls
+            .iter()
+            .filter_map(|decl| match decl {
+                TypedDecl::Instance { class, .. } => Some(class.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(classes, vec!["Eq", "Ord", "Show"]);
+        let no_strings = check_program("data C = R | G deriving (Eq, Show);\nR == G");
+        assert_eq!(no_strings.ty, Type::Bool);
+        let derived = no_strings
+            .decls
+            .iter()
+            .filter(|decl| matches!(decl, TypedDecl::Instance { .. }))
+            .count();
+        assert_eq!(derived, 1);
+        let ordering_field =
+            check_program("data Ev = Ev Ordering deriving (Eq, Ord);\nEv LT < Ev GT");
+        assert_eq!(ordering_field.ty, Type::Bool);
+    }
+
+    #[test]
+    fn deriving_rejects_what_it_cannot_derive() {
+        let cannot = |class: &str, ty: &str, reason: &str| TypeError::CannotDerive {
+            class: class.to_string(),
+            ty: ty.to_string(),
+            reason: reason.to_string(),
+        };
+        let cases = [
+            (
+                "data C = R deriving (Functor);\n0",
+                cannot("Functor", "C", "only Eq, Ord and Show can be derived"),
+            ),
+            (
+                "data C = R deriving (Eq, Ord, Eq);\n0",
+                cannot("Eq", "C", "the class is listed more than once"),
+            ),
+            (
+                "data C = R deriving (Show, Show);\n0",
+                cannot("Show", "C", "the class is listed more than once"),
+            ),
+            (
+                "data W f = MkW (f Int) deriving Functor;\n0",
+                cannot("Functor", "W", "only Eq, Ord and Show can be derived"),
+            ),
+            (
+                "data W f = MkW (f Int) deriving Eq;\n0",
+                cannot("Eq", "W", "type parameter f has kind * -> *, not *"),
+            ),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(
+                program_result(source).map(|typed| typed.ty),
+                Err(expected),
+                "{source}"
+            );
+        }
+        let text = cannot("Eq", "W", "a reason").to_string();
+        assert_eq!(text, "cannot derive Eq for W: a reason");
+        assert_eq!(
+            program_result("data C = R | G deriving Ord;\n0").map(|typed| typed.ty),
+            Err(TypeError::NoInstance("Eq C".to_string()))
+        );
+        assert_eq!(
+            program_result("data P = P Bool deriving (Eq, Ord);\n0").map(|typed| typed.ty),
+            Err(TypeError::NoInstance("Ord Bool".to_string()))
+        );
+        let function_field = program_result("data F = MkF (Int -> Int) deriving Eq;\n0");
+        assert!(
+            matches!(function_field, Err(TypeError::NoInstance(_))),
+            "{function_field:?}"
+        );
+    }
+
+    #[test]
     fn builtin_show_is_typed_at_the_string_type() {
         let sources = [
             "show 42",
