@@ -223,6 +223,46 @@ fn builtin_ord_dict(eq_name: &str, base: BaseType) -> Result<Term, ElabError> {
     Ok(builder::con_at(ORD_DICT, vec![ty], vec![super_eq, method])?)
 }
 
+/// Name of the built-in `Eq` dictionary of `Ordering`.
+const EQ_ORDERING_DICT: &str = "$dict_Eq_Ordering";
+
+/// Name of the built-in `Ord` dictionary of `Ordering`.
+const ORD_ORDERING_DICT: &str = "$dict_Ord_Ordering";
+
+/// The constructor index of the `Ordering` variable `name`:
+/// `case name of LT -> 0 | EQ -> 1 | GT -> 2`.
+fn ordering_index(name: &str) -> Result<Term, ElabError> {
+    let alts = vec![
+        builder::alt("LT", &[], builder::int(0))?,
+        builder::alt("EQ", &[], builder::int(1))?,
+        builder::alt("GT", &[], builder::int(2))?,
+    ];
+    Ok(builder::case_(builder::var(name)?, alts))
+}
+
+/// The built-in `Eq` dictionary at `Ordering`: `eq` on the constructor
+/// indexes of its operands.
+fn ordering_eq_dict() -> Result<Term, ElabError> {
+    let ty = CoreType::Con(ORDERING.to_string());
+    let eq = builder::con("eq", vec![ordering_index("$x")?, ordering_index("$y")?])?;
+    let method = builder::lam("$x", ty.clone(), builder::lam("$y", ty.clone(), eq)?)?;
+    Ok(builder::con_at(EQ_DICT, vec![ty], vec![method])?)
+}
+
+/// The built-in `Ord` dictionary at `Ordering`: the `Eq` dictionary
+/// `EQ_ORDERING_DICT` and a `compare` on the constructor indexes.
+fn ordering_ord_dict() -> Result<Term, ElabError> {
+    let ty = CoreType::Con(ORDERING.to_string());
+    let result = |ctor: &str| builder::con_at(ctor, Vec::new(), Vec::new());
+    let less = builder::con("<", vec![ordering_index("$x")?, ordering_index("$y")?])?;
+    let same = builder::con("eq", vec![ordering_index("$x")?, ordering_index("$y")?])?;
+    let tail = builder::con("if", vec![same, result("EQ")?, result("GT")?])?;
+    let body = builder::con("if", vec![less, result("LT")?, tail])?;
+    let method = builder::lam("$x", ty.clone(), builder::lam("$y", ty.clone(), body)?)?;
+    let super_eq = builder::var(EQ_ORDERING_DICT)?;
+    Ok(builder::con_at(ORD_DICT, vec![ty], vec![super_eq, method])?)
+}
+
 impl Elab {
     /// The Core name of surface type variable `n`: an override from
     /// `var_names` first, else `t<n>` when an enclosing `TyLam` binds it.
@@ -429,11 +469,18 @@ impl Elab {
             }
             return Ok(Some(reference));
         }
-        if builtin_eq_base(name).is_some() {
+        let ordering_eq = name == EQ_ORDERING_DICT;
+        if builtin_eq_base(name).is_some() || ordering_eq {
             self.ensure_dict_type(EQ_DICT)?;
+            if ordering_eq {
+                self.ensure_dict_type(ORDERING)?;
+            }
             self.builtin_dicts.insert(name.to_string());
         }
-        if let Some(eq_name) = ord_eq_dict_name(name).filter(|_| builtin_ord_base(name).is_some()) {
+        let ordering_ord = name == ORD_ORDERING_DICT;
+        if let Some(eq_name) =
+            ord_eq_dict_name(name).filter(|_| builtin_ord_base(name).is_some() || ordering_ord)
+        {
             self.ensure_dict_type(ORD_DICT)?;
             self.builtin_dicts.insert(eq_name);
             self.builtin_dicts.insert(name.to_string());
@@ -454,6 +501,10 @@ impl Elab {
                     continue;
                 };
                 builtin_ord_dict(&eq_name, base)?
+            } else if name == EQ_ORDERING_DICT {
+                ordering_eq_dict()?
+            } else if name == ORD_ORDERING_DICT {
+                ordering_ord_dict()?
             } else {
                 continue;
             };
