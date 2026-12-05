@@ -183,6 +183,95 @@ The surface REPL spells the prefix `Type error: `.
 [Type Checker Module](MODULE_TYPECHECKER.md) for the full table, and
 [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md) for match coverage.
 
+## Run-Time Errors
+
+A well-typed program can still fail while it runs. On the surface evaluator
+(file mode prefix `Error: `, REPL prefix `Evaluation error: `) these errors
+can happen:
+
+- `Division by zero`: an Int divided by 0, or a Float divided by 0.0.
+- Integer overflow in addition, subtraction, multiplication or division.
+  Division overflows when the minimum Int is divided by -1. The message
+  carries an inner prefix of its own.
+- `recursion limit exceeded`: evaluation nested more than 4000 levels
+  deep, usually from deep non-tail recursion.
+
+```parlang
+-- Int addition that overflows
+9223372036854775807 + 1
+```
+
+```text
+Error: Type error: Integer overflow in addition
+```
+
+Evaluation runs on a worker thread with a 256 MiB stack. If the worker
+cannot start or panics, the message is `failed to spawn evaluator worker: ...`
+or `evaluator worker panicked`.
+
+With `--core`, the Core evaluator reports `eval error: ` followed by
+`integer division by zero` or `integer arithmetic overflow`; it runs
+without a step limit.
+`trace` reports `trace error: step limit of N exceeded` when it runs out
+of fuel.
+
+## Internal Errors
+
+Some error variants only guard invariants: once a program has passed type
+checking, they should never appear. They include the evaluator's
+`UnboundVariable`, `FieldNotFound`, `IndexOutOfBounds`,
+`PatternMatchNonExhaustive` and type mismatch variants, all `DictError` and `EraseError` values, and on the Core
+path most `ElabError` and `LintError` values. Reaching one of these is a
+bug in ParLang. Please report it with the program that triggers it.
+
+## The REPL After an Error
+
+The REPL commits an input only if every stage succeeds. Type checking runs
+on a copy of the session, and the environments are updated only after
+evaluation succeeds. A failed definition therefore leaves no trace:
+
+```text
+> let x = 1 / 0;
+eval error: integer division by zero
+> x
+type error: Unbound variable: x
+```
+
+This transcript is from the Core REPL. There is one exception: until an
+input has imported a module, fixity declarations are kept even if the input
+fails. Ctrl+C at the prompt prints ^C and submits the pending lines. It
+cannot interrupt an evaluation that is already running.
+
+## Handling Errors from Rust
+
+The pipeline functions in `crates/parlang/src/pipeline.rs` return
+`Result<_, String>`. The string already carries the stage prefix, so
+embedders can print it as is:
+
+- `link_file_imports` links the imports and the implicit prelude. It
+  returns `Ok(None)` only when the source has no imports and does not
+  parse; call `parse_program` on it to get the parse error.
+- `prepare_surface` type checks and inserts dictionaries. Then run
+  `eval_program` through `run_on_evaluator_stack`.
+- `run_core` runs a program end to end on Core.
+- `CoreSession::run_input` evaluates input incrementally.
+
+For typed errors, `TypeError`, `EvalError`, `EvaluatorStackError` and
+`ElabError` are re-exported from the `parlang` crate root. `ModuleError`,
+`FixityError`, `DictError` and `EraseError` live in their modules. The Core
+errors come from `parlang_core`.
+
+## Testing
+
+Error behaviour is tested in these places:
+
+- `crates/parlang/tests/cli_tests.rs`: prefixes and exit status.
+- `crates/parlang/tests/overflow_tests.rs`: checked arithmetic.
+- `crates/parlang/tests/type_inference_tests.rs`: type errors.
+- `crates/parlang/tests/exhaustiveness_tests.rs`: match coverage.
+- Unit tests in `main.rs` and `pipeline.rs`: REPL rollback and modules.
+- `crates/parlang-driver/tests/golden.rs`: driver output.
+
 ## See Also
 
 - [CLI and REPL](CLI_AND_REPL.md)
