@@ -1,8 +1,8 @@
 # ParLang Language Specification
 
-**Version:** 1.0  
-**Last Updated:** 2026-02-13  
-**Author:** ParLang Project
+- **Version:** 2.0
+- **Last Updated:** 2026-12-05
+- **Author:** ParLang Project
 
 ---
 
@@ -10,870 +10,994 @@
 
 1. [Language Overview](#1-language-overview)
 2. [Lexical Structure](#2-lexical-structure)
-3. [Syntax in EBNF Notation](#3-syntax-in-ebnf-notation)
-4. [Type System](#4-type-system)
-5. [Semantics](#5-semantics)
-6. [Operator Precedence and Associativity](#6-operator-precedence-and-associativity)
-7. [Scoping Rules](#7-scoping-rules)
-8. [Evaluation Order](#8-evaluation-order)
-9. [Formal Grammar](#9-formal-grammar)
-10. [Visual Specifications](#10-visual-specifications)
-
----
+3. [Grammar](#3-grammar)
+4. [Types](#4-types)
+5. [Declarations](#5-declarations)
+6. [Modules and the Prelude](#6-modules-and-the-prelude)
+7. [Evaluation](#7-evaluation)
+8. [Operators and Fixity](#8-operators-and-fixity)
+9. [Scoping and Evaluation Order](#9-scoping-and-evaluation-order)
+10. [Program Output](#10-program-output)
+11. [Errors](#11-errors)
+12. [Diagrams](#12-diagrams)
+- [Appendix A: Examples](#appendix-a-examples)
+- [Appendix B: Comparison with Similar Languages](#appendix-b-comparison-with-similar-languages)
+- [Appendix C: Revision History](#appendix-c-revision-history)
 
 ## 1. Language Overview
 
-ParLang is a minimalist functional programming language in the ML family, featuring:
+ParLang is a small, strict, statically typed functional language in
+the ML family. A program is one expression. Before it, the program may
+declare imports, data types, type aliases, type classes, instances,
+fixities and top-level bindings. This document defines the surface
+language as the reference implementation accepts it.
 
-- **Pure functional semantics** with immutable bindings
-- **First-class functions** with full closure support
-- **Lexical scoping** with environment-based variable resolution
-- **Static typing** via mandatory Hindley-Milner (Algorithm W) inference run before evaluation
-- **Expression-oriented** syntax (no statements)
-- **Eager evaluation** (call-by-value semantics)
+### 1.1 Design goals
 
-### 1.1 Design Philosophy
+- **Small core.** A few expression forms (bindings, functions,
+  conditionals, pattern matching and application) cover the whole
+  language. Most other features are sugar for them.
+- **Static safety.** Every program is type checked with Hindley-Milner
+  inference before it runs. Type annotations are optional. A program
+  that does not type check never runs.
+- **Predictable evaluation.** Evaluation is call-by-value and runs left
+  to right. Self tail calls in `rec` functions run in constant
+  evaluator depth (§7.5).
+- **Explainability.** The implementation can dump each stage: the
+  syntax tree, the typed tree and the elaborated Core term. This lets
+  readers follow a program from text to value.
 
-ParLang emphasizes simplicity and clarity:
-- Single-parameter functions encourage currying
-- Immutable environments ensure referential transparency
-- Minimal syntax reduces cognitive overhead
-- Explicit control flow without implicit coercions
+### 1.2 A first program
 
-### 1.2 Intended Use Cases
+This program is `crates/parlang/examples/factorial.par`:
 
-- Educational tool for teaching functional programming concepts
-- Prototyping functional algorithms
-- Exploring closure and scoping semantics
-- Embedding as a configuration/scripting language
+```parlang
+let factorial = rec f -> fun n ->
+    if n == 0
+    then 1
+    else n * f (n - 1)
+in factorial 10
+```
 
----
+Running it prints:
+
+```
+3628800
+```
+
+### 1.3 How a program runs
+
+A program goes through these stages in order:
+
+1. **Parse.** The source text becomes a syntax tree (§2, §3). Operator
+   chains are resolved by fixity during parsing (§8).
+2. **Link.** The `import` declarations are resolved and loaded. The
+   implicit prelude is added as the lowest-priority scope (§6).
+3. **Type check.** Hindley-Milner inference infers a type for every
+   binding and for the body. Instances are resolved, and every `match`
+   is checked for exhaustiveness (§4). A type error stops the program.
+4. **Evaluate.** By default, the surface tree-walking evaluator runs
+   the program (§7). With `--core`, the program is first elaborated
+   into the Core IR, and the Core machine evaluates it. Both paths
+   give the same result.
+5. **Print.** The value of the body is printed as its `show` text
+   (§10).
+
+### 1.4 Feature summary
+
+- First-class functions, currying and closures
+- `let` bindings, `rec` for recursive functions, and top-level
+  declarations
+- Integers (`Int`, 64-bit, overflow-checked), `Float`, `Bool`, `Char`,
+  unit `()`, and strings as `List Char`
+- Tuples with positional projection, and records with field access
+- Algebraic data types with type parameters, plus type aliases
+- Pattern matching with a static exhaustiveness check
+- Hindley-Milner type inference with optional annotations
+- Single-parameter type classes with superclasses and constructor
+  classes, and `deriving (Eq, Ord, Show)`
+- `do` notation over any `Monad` instance
+- User-defined infix operators with fixity declarations, operator
+  sections and backtick infix
+- A module system with selective, hiding, aliased and qualified
+  imports, export lists and an implicit prelude
 
 ## 2. Lexical Structure
 
-### 2.1 Character Set
+### 2.1 Character set and encoding
 
-ParLang source files are encoded in UTF-8. The language uses ASCII characters for all syntactic elements.
+Source files are UTF-8 text. Keywords, operators and punctuation are
+ASCII. Identifiers start with a letter. Character and string literals
+may contain any Unicode scalar value.
 
-### 2.2 Tokens
+### 2.2 Comments
 
-The lexical structure consists of the following token categories:
-
-#### 2.2.1 Keywords
-
-Keywords are reserved identifiers with special syntactic meaning:
-
-```
-let     in      if      then    else    fun     true    false   load
-rec     match   with    type    data    class   instance        where   do
-infix   infixl  infixr
-```
-
-**Formal Definition:**
-```
-keyword ::= "let" | "in" | "if" | "then" | "else" | "fun" | "true" | "false" | "load"
-          | "rec" | "match" | "with" | "type" | "data" | "class" | "instance" | "where"
-          | "do" | "infix" | "infixl" | "infixr"
-```
-
-#### 2.2.2 Identifiers
-
-Identifiers name variables and function parameters.
-
-**Syntax Rules:**
-- Must start with a letter (a-z, A-Z)
-- May contain letters, digits (0-9), and underscores (_)
-- Must not be a keyword
-- Case-sensitive
-
-**Formal Definition:**
-```
-identifier ::= letter (letter | digit | '_')*
-letter     ::= 'a'..'z' | 'A'..'Z'
-digit      ::= '0'..'9'
-```
-
-**Valid Examples:**
-```
-x
-foo
-myVariable
-var_name
-test123
-camelCase
-snake_case
-```
-
-**Invalid Examples:**
-```
-123abc      # starts with digit
-let         # keyword
-_private    # starts with underscore
-my-var      # contains hyphen
-```
-
-#### 2.2.3 Integer Literals
-
-Integer literals represent signed 64-bit integers.
-
-**Syntax:**
-```
-integer ::= '-'? digit+
-```
-
-**Range:** -9,223,372,036,854,775,808 to 9,223,372,036,854,775,807 (i64)
-
-**Examples:**
-```
-0
-42
--10
-1234567890
--999
-```
-
-**Note:** No support for hexadecimal, octal, binary, or floating-point literals.
-
-#### 2.2.4 Boolean Literals
-
-Two boolean constants:
-
-```
-boolean ::= "true" | "false"
-```
-
-#### 2.2.5 Character Literals
-
-Character literals represent single Unicode characters enclosed in single quotes.
-
-**Syntax:**
-```
-character ::= "'" (char | escape_sequence) "'"
-```
-
-**Escape Sequences:**
-- `\n` - newline (U+000A)
-- `\t` - tab (U+0009)
-- `\r` - carriage return (U+000D)
-- `\\` - backslash
-- `\'` - single quote
-- `\"` - double quote
-
-**Examples:**
-```parlang
-'a'
-'Z'
-'0'
-'\n'
-'\t'
-'世'
-'🎉'
-```
-
-**Type:** All character literals have type `Char`.
-
-#### 2.2.6 String Literals
-
-String literals represent sequences of characters (List Char) and are enclosed in double quotes.
-
-**Syntax:**
-```
-string ::= '"' (string_char | escape_sequence)* '"'
-string_char ::= [^"\\]
-```
-
-**Escape Sequences:**
-- `\n` - newline (U+000A)
-- `\t` - tab (U+0009)
-- `\r` - carriage return (U+000D)
-- `\\` - backslash
-- `\"` - double quote
-- `\'` - single quote
-- `\0` - null character (U+0000)
-
-**Examples:**
-```parlang
-"hello"
-"world"
-""
-"hello\nworld"
-"tab\there"
-"quote\"inside"
-```
-
-**Type:** All string literals have type `List Char`.
-
-**Desugaring:**
-
-String literals are syntactic sugar and desugar to `List Char` construction at parse time:
+A line comment starts with `--` and runs to the end of the line. A
+block comment starts with `{-` and ends with `-}`. Block comments nest,
+so every `{-` needs its own matching `-}`. An unterminated block
+comment is a parse error. The parser treats comments as whitespace.
 
 ```parlang
-"abc"
-# Desugars to:
-Cons('a', Cons('b', Cons('c', Nil)))
-
-""
-# Desugars to:
-Nil
+-- a line comment
+{- a block comment {- nested -} still a comment -}
+1 + 2
 ```
 
-**Operations:**
-- All list operations work on strings
-- String-specific operations available in `examples/string.par`
-- Pattern matching works as with any list
+The sequence `--` always starts a comment. It is never an operator or
+part of one.
 
-**Unicode Support:**
-String literals support full Unicode (UTF-8 encoding).
+### 2.3 Whitespace and layout
 
-#### 2.2.7 Operators
+Spaces, tabs and newlines only separate tokens. Indentation has no
+meaning: ParLang has no layout rule. Every top-level declaration ends
+with `;` (§5). Inside `do { ... }`, statements are separated by `;`
+(§3).
 
-**Arithmetic Operators:**
-```
-+    Addition
--    Subtraction (binary), Negation (unary, in integer literals)
-*    Multiplication
-/    Integer division (truncates toward zero)
-```
-
-**Comparison Operators:**
-```
-==   Equality
-!=   Inequality
-<    Less than
-<=   Less than or equal
->    Greater than
->=   Greater than or equal
-```
-
-`<-` is not an operator: it only separates the name from the expression
-in a do-block bind statement (see 5.2.7.4).
-
-**User-Defined Operators:** any other run of the characters
-`!#$%&*+/<=>?@\^|~:` and `-` is a user-defined operator (for example
-`<+>`, `>>=`, `|>` or `++`), and an identifier between backticks
-(`` `div` ``) is used infix. The spellings `=`, `->`, `<-`, `=>`, `|`, `:`,
-`\`, `@` and `~`, and every spelling that starts with `:`, are
-reserved. `.` never occurs in an operator, and a `-` directly followed by
-a digit belongs to the number literal. The built-in operators above
-cannot be redefined. See 5.2.7.5 and Section 6.
-
-**Function Operators:**
-```
-->   Function arrow (separates parameter from body)
-```
-
-#### 2.2.8 Delimiters
-
-```
-(    Left parenthesis
-)    Right parenthesis
-=    Assignment (in let bindings)
-;    Semicolon (separates sequential let bindings)
-"    String delimiter (for string literals and file paths in load expressions)
-```
-
-#### 2.2.9 Whitespace
-
-Whitespace characters (space, tab, newline, carriage return) separate tokens but are otherwise ignored.
-
-```
-whitespace ::= ' ' | '\t' | '\n' | '\r'
-```
-
-Whitespace is **not** significant for expression structure, except to separate keywords and identifiers.
-
-#### 2.2.8 Comments
-
-`--` begins a greedy line comment that runs to the end of the line, so `1--2`
-is `1` followed by a comment. `{- ... -}` introduces a block comment; block
-comments may nest. `-- |` and `-- ^` are currently ordinary line comments,
-with Haddock-style attachment deferred to a later language slice.
-
----
-
-## 3. Syntax in EBNF Notation
-
-### 3.1 Complete EBNF Grammar
-
-```ebnf
-(* Programs *)
-program ::= (let_binding | fixity_decl)* [expression]
-
-(* Top-level declarations *)
-let_binding ::= "let" binder [':' type_expr] '=' expression ';'
-
-binder ::= identifier | '(' operator ')'
-
-fixity_decl ::= ("infixl" | "infixr" | "infix") digit infix_op (',' infix_op)* ';'
-
-(* Expressions *)
-(* An operator chain is read flat and resolved by fixity, see 6.1 *)
-expression ::= application_expr (infix_op application_expr)*
-
-infix_op ::= operator | '`' identifier '`'
-
-application_expr ::= projection_expr+
-
-projection_expr ::= primary_expr ('.' digit+)*
-
-primary_expr ::= atom
-              | let_expr
-              | load_expr
-              | if_expr
-              | match_expr
-              | rec_expr
-              | fun_expr
-              | type_alias_expr
-              | data_decl_expr
-              | do_expr
-
-do_expr ::= "do" '{' stmt (';' stmt)* [';'] '}'
-
-stmt ::= identifier "<-" expression
-       | "let" identifier [':' type_expr] '=' expression
-       | expression
-
-(* Atomic expressions *)
-atom ::= integer
-       | boolean
-       | identifier
-       | tuple_expr
-
-tuple_expr ::= '(' ')'                                    (* empty tuple *)
-             | '(' expression ')'                         (* parenthesized expr *)
-             | '(' expression (',' expression)+ ')'       (* tuple with 2+ elements *)
-             | '(' operator ')'                           (* operator as a value *)
-             | '(' infix_op expression ')'                (* right section *)
-             | '(' expression infix_op ')'                (* left section *)
-
-(* Compound expressions *)
-let_expr ::= "let" identifier '=' expression "in" expression
-
-load_expr ::= "load" string_literal "in" expression
-
-if_expr ::= "if" expression "then" expression "else" expression
-
-match_expr ::= "match" expression "with" match_arm+
-
-match_arm ::= '|' pattern "->" expression
-
-pattern ::= integer
-          | boolean
-          | identifier
-          | '_'
-          | tuple_pattern
-
-tuple_pattern ::= '(' ')'                                 (* empty tuple pattern *)
-                | '(' pattern (',' pattern)* ')'          (* tuple pattern *)
-
-rec_expr ::= "rec" identifier "->" expression
-
-fun_expr ::= "fun" ( identifier | '(' identifier ':' type_expr ')' ) "->" expression
-
-type_alias_expr ::= "type" identifier '=' type_expr "in" expression
-
-data_decl_expr ::= "data" identifier {identifier} '=' constructor {'|' constructor} "in" expression
-constructor ::= identifier {type_expr}
-
-(* Type expressions *)
-type_expr ::= type_app ("->" type_expr)?
-
-(* Application is left-associative: F a b = (F a) b *)
-type_app  ::= identifier type_atom {type_atom}
-            | type_atom
-
-type_atom ::= "Int"
-            | "Bool"
-            | identifier                (* data type, alias, or variable *)
-            | '(' type_expr ')'         (* parenthesized type *)
-
-(* Operators *)
-operator ::= op_char+          (* not a reserved spelling, see 2.2.7 *)
-
-op_char ::= '!' | '#' | '$' | '%' | '&' | '*' | '+' | '-' | '/' | '<' | '='
-          | '>' | '?' | '@' | '\' | '^' | '|' | '~' | ':'
-
-(* Literals *)
-integer ::= '-'? digit+
-boolean ::= "true" | "false"
-character ::= "'" (char | escape_sequence) "'"
-string ::= '"' (string_char | escape_sequence)* '"'
-identifier ::= letter (letter | digit | '_')*
-
-(* Escape sequences *)
-escape_sequence ::= '\\' ('n' | 't' | 'r' | '\\' | '"' | "'" | '0')
-
-(* Character classes *)
-string_char ::= [^"\\]
-char ::= [^'\\]
-letter ::= 'a'..'z' | 'A'..'Z'
-digit ::= '0'..'9'
-```
-
-### 3.2 Expression Categories
-
-| Category | Productions | Associativity |
-|----------|-------------|---------------|
-| Comparison | `==`, `!=`, `<`, `<=`, `>`, `>=` | Non-associative |
-| Additive | `+`, `-` | Left |
-| Multiplicative | `*`, `/` | Left |
-| Application | juxtaposition | Left |
-| Primary | atoms, let, if, fun | N/A |
-
----
-
-## 4. Type System
-
-### 4.1 Type Categories
-
-ParLang employs **static typing** via mandatory Hindley-Milner inference run before evaluation. Variables may carry explicit type annotations, and all types are inferred and checked ahead of execution.
-
-#### 4.1.1 Value Types
-
-```
-τ ::= Int | Bool | (τ → τ)
-```
-
-| Type | Description | Runtime Representation |
-|------|-------------|------------------------|
-| `Int` | 64-bit signed integers | `Value::Int(i64)` |
-| `Bool` | Boolean values | `Value::Bool(bool)` |
-| `τ₁ → τ₂` | Function from τ₁ to τ₂ | `Value::Closure(param, body, env)` |
-
-#### 4.1.2 Type Judgments
+### 2.4 Identifiers
 
-Type checking occurs at runtime. The following operations have implicit type requirements:
+An identifier is a letter followed by any number of letters, digits
+and underscores.
 
-**Arithmetic Operations:**
-```
-⊢ e₁ : Int    ⊢ e₂ : Int
-─────────────────────────  [T-ARITH]
-⊢ e₁ op e₂ : Int
-
-where op ∈ {+, -, *, /}
-```
-
-**Comparison Operations (Integers):**
-```
-⊢ e₁ : Int    ⊢ e₂ : Int
-─────────────────────────  [T-CMP-INT]
-⊢ e₁ op e₂ : Bool
-
-where op ∈ {==, !=, <, <=, >, >=}
-```
-
-**Comparison Operations (Booleans):**
-```
-⊢ e₁ : Bool    ⊢ e₂ : Bool
-───────────────────────────  [T-CMP-BOOL]
-⊢ e₁ op e₂ : Bool
-
-where op ∈ {==, !=}
-```
-
-**Conditional:**
-```
-⊢ e₁ : Bool    ⊢ e₂ : τ    ⊢ e₃ : τ
-──────────────────────────────────────  [T-IF]
-⊢ if e₁ then e₂ else e₃ : τ
-```
-
-**Function Application:**
-```
-⊢ e₁ : τ₁ → τ₂    ⊢ e₂ : τ₁
-──────────────────────────────  [T-APP]
-⊢ e₁ e₂ : τ₂
-```
-
-### 4.2 Type Errors
-
-Type mismatches are detected at runtime and raise `TypeError` exceptions:
-
-| Operation | Required Types | Error Example |
-|-----------|---------------|---------------|
-| Arithmetic | Both Int | `true + 5` |
-| Comparison | Both Int or both Bool | `5 < true` |
-| If condition | Bool | `if 5 then 1 else 2` |
-| Application | Function | `42 100` |
-| Division by zero | Denominator ≠ 0 | `10 / 0` |
-
-### 4.3 Type Inference
-
-ParLang performs mandatory static type inference (Algorithm W) before evaluation; type checking is **static**, not runtime.
-
----
-
-## 5. Semantics
-
-### 5.1 Evaluation Model
-
-ParLang uses **big-step operational semantics** (natural semantics) with an environment-based interpreter.
-
-#### 5.1.1 Runtime Values
-
-```rust
-Value ::= Int(i64)
-        | Bool(bool)
-        | Closure(param: String, body: Expr, env: Environment)
-        | RecClosure(name: String, param: String, body: Expr, env: Environment)
-```
-
-#### 5.1.2 Environments
-
-An environment Γ is a finite mapping from identifiers to values:
-
-```
-Γ ::= ∅                          (empty environment)
-    | Γ[x ↦ v]                   (extended environment)
-```
-
-**Operations:**
-- `lookup(Γ, x)` → `v` if `x ↦ v ∈ Γ`, else error
-- `extend(Γ, x, v)` → `Γ' = Γ[x ↦ v]` (shadowing if x exists)
-
-### 5.2 Evaluation Rules
-
-The judgment `Γ ⊢ e ⇓ v` means "expression e evaluates to value v in environment Γ".
+- **Value names** start with a lowercase letter and name variables,
+  functions, record fields and class methods (`x`, `fold_left`,
+  `map2`).
+- **Constructor, type and class names** start with an uppercase letter
+  (`Cons`, `Option`, `Functor`).
+- **Qualified names** have the form `M.x` or `M.C`. `M` is a module
+  alias introduced by an import (§6).
 
-#### 5.2.1 Literals
+The parser makes internal names that start with `$`. Source programs
+cannot write such names, because `$` cannot start an identifier.
 
-```
-────────────────  [E-INT]
-Γ ⊢ n ⇓ Int(n)
-
-────────────────  [E-BOOL]
-Γ ⊢ b ⇓ Bool(b)
-```
-
-**Example:**
-```
-∅ ⊢ 42 ⇓ Int(42)
-∅ ⊢ true ⇓ Bool(true)
-```
-
-#### 5.2.2 Variables
+### 2.5 Keywords and contextual words
 
-```
-x ↦ v ∈ Γ
-─────────  [E-VAR]
-Γ ⊢ x ⇓ v
-```
+These keywords are reserved and can never be identifiers:
 
-**Example:**
 ```
-[x ↦ Int(10)] ⊢ x ⇓ Int(10)
+let      in       if       then     else     fun
+true     false    rec      match    with     type
+data     class    instance where    do       infix
+infixl   infixr   import   module
 ```
 
-**Error Case:**
-If `x ∉ Γ`, evaluation raises `UnboundVariable(x)`.
+The words `qualified`, `hiding`, `as` and `deriving` are special only
+in imports (§6) and in `data` declarations (§5). Everywhere else they
+are ordinary identifiers.
 
-#### 5.2.3 Binary Operations
+### 2.6 Literals
 
-```
-Γ ⊢ e₁ ⇓ v₁    Γ ⊢ e₂ ⇓ v₂    v₁ ⊕ v₂ = v
-──────────────────────────────────────────  [E-BINOP]
-Γ ⊢ e₁ op e₂ ⇓ v
-```
-
-**Arithmetic Operations:**
-- `Int(a) + Int(b) = Int(a + b)`
-- `Int(a) - Int(b) = Int(a - b)`
-- `Int(a) * Int(b) = Int(a * b)`
-- `Int(a) / Int(b) = Int(a / b)` if `b ≠ 0`, else `DivisionByZero`
-
-**Comparison Operations:**
-- `Int(a) == Int(b) = Bool(a == b)`
-- `Int(a) < Int(b) = Bool(a < b)`
-- Similar for `!=`, `<=`, `>`, `>=`
-- `Bool(a) == Bool(b) = Bool(a == b)`
-- `Bool(a) != Bool(b) = Bool(a != b)`
-
-**Example:**
-```
-∅ ⊢ 3 + 4 ⇓ Int(7)
-∅ ⊢ 10 > 5 ⇓ Bool(true)
-```
+| Literal | Examples | Type |
+|---------|----------|------|
+| Integer | `0`, `42`, `-7` | `Int` |
+| Float | `3.14`, `-0.5` | `Float` |
+| Boolean | `true`, `false` | `Bool` |
+| Character | `'a'`, `'\n'` | `Char` |
+| String | `"hi"`, `""` | `List Char` |
+| Unit | `()` | `()` |
 
-#### 5.2.4 Conditionals
+- **Integers** are one or more decimal digits. They must fit in a
+  signed 64-bit integer. A literal that is too large is a parse error.
+  The most negative `Int` cannot be written as a literal, because the
+  magnitude is read before the sign.
+- **Floats** are digits, then `.`, then at least one more digit. Both
+  parts are required, so `1.` and `.5` are not floats. Exponents are
+  not supported.
+- **Signs.** A `-` placed directly before a digit belongs to the
+  numeric literal. ParLang has no unary minus operator. So `x-1` is
+  `x` applied to the literal `-1`, and a subtraction must be written
+  `x - 1`.
+- **Character literals** are one character or one escape between
+  single quotes. Allowed escapes: `\n`, `\t`, `\r`, `\\`, `\'` and
+  `\"`.
+- **String literals** are characters or escapes between double
+  quotes. They allow the same escapes as character literals, plus
+  `\0`. A string is sugar for a list of characters, built with the
+  prelude constructors: `"ab"` means `Cons 'a' (Cons 'b' Nil)`, and
+  `""` means `Nil`.
+- **Import paths** in `import "path"` are written in double quotes.
+  They are raw text: escape sequences are not processed.
 
-```
-Γ ⊢ e₁ ⇓ Bool(true)    Γ ⊢ e₂ ⇓ v
-──────────────────────────────────  [E-IF-TRUE]
-Γ ⊢ if e₁ then e₂ else e₃ ⇓ v
-
-Γ ⊢ e₁ ⇓ Bool(false)    Γ ⊢ e₃ ⇓ v
-───────────────────────────────────  [E-IF-FALSE]
-Γ ⊢ if e₁ then e₂ else e₃ ⇓ v
-```
+### 2.7 Operators
 
-**Properties:**
-- Both branches must be present (no dangling else)
-- Condition must evaluate to a boolean
-- Only the taken branch is evaluated (short-circuit)
+These built-in operators are written as:
 
-**Example:**
 ```
-∅ ⊢ if 5 > 3 then 100 else 0 ⇓ Int(100)
-∅ ⊢ if false then 1 else 2 ⇓ Int(2)
++   -   *   /   ==  !=  <   <=  >   >=
 ```
 
-#### 5.2.5 Pattern Matching
+A user-defined operator is one or more of these characters:
 
-Pattern matching provides structured branching based on value inspection. Patterns are matched sequentially from top to bottom.
-
 ```
-Γ ⊢ e ⇓ v    match(p₁, v) = Some(Γ')    Γ' ⊢ e₁ ⇓ v₁
-─────────────────────────────────────────────────────  [E-MATCH-FIRST]
-Γ ⊢ match e with | p₁ -> e₁ | ... ⇓ v₁
-
-Γ ⊢ e ⇓ v    match(p₁, v) = None    
-Γ ⊢ match e with | p₂ -> e₂ | ... ⇓ v'
-──────────────────────────────────────────────────  [E-MATCH-NEXT]
-Γ ⊢ match e with | p₁ -> e₁ | p₂ -> e₂ | ... ⇓ v'
+! # $ % & * + / < = > ? @ \ ^ | ~ : -
 ```
-
-**Pattern Matching Rules:**
 
-```
-match(n, Int(n)) = Some(Γ)                    [MATCH-INT-LIT]
+The longest possible run of these characters forms one operator
+(maximal munch), with two exceptions for `-`:
 
-match(b, Bool(b)) = Some(Γ)                   [MATCH-BOOL-LIT]
+- A `-` followed by a digit starts a numeric literal instead: `x <-1`
+  lexes as `<` followed by `-1`.
+- A `-` followed by another `-` starts a comment.
 
-match(x, v) = Some(Γ[x ↦ v])                  [MATCH-VAR]
+The character `.` is never part of an operator, because it introduces
+qualified names and projections.
 
-match(_, v) = Some(Γ)                         [MATCH-WILDCARD]
-```
+These spellings are reserved for the syntax itself. They are never
+operators, operator values or binding names:
 
-**Properties:**
-- Patterns are tried in order from top to bottom
-- First matching pattern determines the result
-- Variable patterns bind the matched value to a name
-- Wildcard pattern `_` matches any value without binding
-- Literal patterns match exact values (integers and booleans)
-- If no pattern matches, a runtime error occurs
-
-**Examples:**
 ```
-∅ ⊢ match 0 with | 0 -> 1 | n -> n ⇓ Int(1)
-∅ ⊢ match 42 with | 0 -> 1 | n -> n ⇓ Int(42)
-∅ ⊢ match true with | true -> 1 | false -> 0 ⇓ Int(1)
-∅ ⊢ match 5 with | 0 -> 10 | _ -> 20 ⇓ Int(20)
+=   ->   <-   =>   |   :   \   @   ~
 ```
 
-#### 5.2.6 Let Bindings
-
-```
-Γ ⊢ e₁ ⇓ v₁    Γ[x ↦ v₁] ⊢ e₂ ⇓ v₂
-────────────────────────────────────  [E-LET]
-Γ ⊢ let x = e₁ in e₂ ⇓ v₂
-```
+Every spelling that starts with `:` is also reserved, kept for future
+constructor operators.
 
-**Semantics:**
-1. Evaluate the value expression `e₁` in the current environment
-2. Extend the environment with the binding `x ↦ v₁`
-3. Evaluate the body `e₂` in the extended environment
-4. Return the result of `e₂`
+Writing a name in backticks turns it into an infix operator:
+``a `f` b`` means `f a b`. Writing an operator in parentheses turns it
+into an ordinary value: `(+)` is a function of two arguments. Sections
+fix one operand: `(+ 1)` and `(10 -)`. Section 8 defines fixities and
+sections.
 
-**Scoping:** The binding `x` is visible only in `e₂`, not in `e₁`.
+### 2.8 Delimiters and punctuation
 
-**Example:**
-```
-∅ ⊢ let x = 10 in x + 5 ⇓ Int(15)
+| Token | Use |
+|-------|-----|
+| `(` `)` | grouping, tuples, unit, operator values, sections |
+| `{` `}` | records, record patterns, `do` blocks, class and instance bodies |
+| `,` | separates tuple, record, import/export and context items |
+| `;` | ends declarations; separates `do` statements and class methods |
+| `.` | qualified names, field access, tuple projection |
+| `` ` `` | backtick infix application |
+| `_` | wildcard pattern |
+| `=` `->` `<-` `=>` `\|` `:` | reserved syntax (§3) |
 
-∅ ⊢ let x = 3 in let y = 4 in x + y ⇓ Int(7)
+## 3. Grammar
 
-∅ ⊢ let x = 5 in let x = 10 in x ⇓ Int(10)  (shadowing)
-```
+This section gives the concrete syntax of ParLang. It follows the
+combinator parser in `crates/parlang/src/parser.rs`. Lexical tokens
+(identifiers, literals, operator spellings, comments) are defined in
+§2. Whitespace and comments may appear between any two tokens.
 
-#### 5.2.7 Top-Level Let Declarations
+### 3.1 Notation
 
-```
-Γ ⊢ e₁ ⇓ v₁    Γ[x₁ ↦ v₁] ⊢ e₂ ⇓ v₂    ...    Γ[x₁ ↦ v₁, ..., xₙ ↦ vₙ] ⊢ e ⇓ v
-──────────────────────────────────────────────────────────────────────────────  [E-PROGRAM]
-Γ ⊢ program { let x₁ = e₁; ...; let xₙ = eₙ; e } ⇓ v
-```
+The grammar uses a compact EBNF:
 
-**Semantics:**
-1. A program contains zero or more semicolon-terminated top-level declarations and an optional trailing expression.
-2. Each `let` declaration is evaluated left to right and extends the environment before the next declaration.
-3. During mandatory Hindley-Milner inference, each declaration is inferred and generalized before the next declaration is checked.
-4. The optional trailing expression is evaluated in the fully extended environment; when absent, the program evaluates to `0`.
-
-**Syntax:**
-```parlang
-let x = 10;
-let y = x + 5;
-x * y
 ```
-
-**Example:**
+name ::= ...        production
+"text"              terminal, written literally
+A B                 sequence
+A | B               alternative
+[ A ]               optional (zero or one)
+{ A }               repetition (zero or more)
+{ A }+              repetition (one or more)
+( A )               grouping
 ```
-∅ ⊢ let x = 10; let y = x + 5; y ⇓ Int(15)
 
-∅ ⊢ let double = fun x -> x * 2; double 21 ⇓ Int(42)
-```
+The nonterminals `ident` (an identifier that is not a keyword; value
+names start with a lower-case letter by convention),
+`Upper` (identifier starting with an upper-case letter), `op` (a
+symbolic operator that is not reserved), `int`, `float`, `char`,
+`string` and `digit` are lexical classes from §2. Where the parser
+tries alternatives in a fixed order, the grammar lists them in that
+order.
 
-**Note:** These are direct `Program` declarations, not syntactic sugar for nested `let ... in` expressions. Expression-form `let ... in` remains available wherever an expression is expected.
+### 3.2 Programs and Declarations
 
-#### 5.2.7.1 Type Aliases
+A program is an optional module header, then imports, then top-level
+declarations, then an optional body expression. Every header, import
+and declaration ends with `;`.
 
-```
-Γ ⊢ e ⇓ v
-────────────────────────────────────  [E-TYPE-ALIAS]
-Γ ⊢ type T = τ in e ⇓ v
 ```
+program     ::= [ module_hdr ] { import } { top_decl } [ expr ]
 
-**Semantics:**
-1. Type aliases are transparent at runtime - they don't affect evaluation
-2. The type `τ` is recorded for type checking purposes only
-3. The body expression `e` is evaluated in the current environment
-4. Type aliases have **no runtime overhead** - they are purely a type-level construct
+module_hdr  ::= "module" "(" [ export { "," export } ] ")" ";"
+export      ::= "module" Upper
+              | qual_item
+              | item
+qual_item   ::= Upper "." Upper [ members ]
+              | Upper "." ident
+              | "(" Upper "." op ")"
+item        ::= Upper [ members ]
+              | binder
+members     ::= "(" ".." ")"
+              | "(" [ member { "," member } ] ")"
+member      ::= Upper | binder
 
-**Scoping:** The type alias `T` is visible only in the expression `e`.
+import      ::= "import" import_head [ import_list ] ";"
+import_head ::= "qualified" string "as" Upper
+              | string [ "as" Upper ]
+import_list ::= "hiding" "(" [ item { "," item } ] ")"
+              | "(" [ item { "," item } ] ")"
 
-**Example:**
+binder      ::= ident | "(" op ")"
+qualifier   ::= Upper "."          -- no space before or after "."
 ```
-∅ ⊢ type MyInt = Int in 42 ⇓ Int(42)
 
-∅ ⊢ type IntFunc = Int -> Int in fun x -> x + 1 ⇓ Closure(...)
+A qualified import must have an alias. An empty member list `T()`
+means the same as the bare name `T`. `qualified`, `hiding`, `as` and
+`deriving` are contextual words (§2), not keywords.
 
-∅ ⊢ type A = Int in type B = Bool in 10 ⇓ Int(10)
 ```
+top_decl    ::= let_decl | data_decl | alias_decl
+              | class_decl | instance_decl | fixity_decl
 
-**Type-Level Behavior:**
-While type aliases don't affect runtime evaluation, they are used during type checking:
-- `type MyInt = Int` defines `MyInt` as an alias for `Int`
-- References to `MyInt` in type expressions resolve to `Int`
-- Type aliases can be nested and shadowed like let bindings
-
-**Transparency:**
-```parlang
-# These two expressions are semantically identical:
-42                          # evaluates to Int(42)
-type MyInt = Int in 42      # evaluates to Int(42)
-
-# The type alias is stripped during evaluation
-```
-
-#### 5.2.7.2 Algebraic Data Types (data)
-
-Algebraic data types (sum types) are declared using the `data` keyword,
-distinct from `type` aliases. A `data` declaration introduces a new type
-name, optionally parameterised by type variables, together with one or more
-constructors separated by `|`. Each constructor may take zero or more
-payload types. Every type name in a payload must be a base type (`Int`,
-`Bool`, `Char`, `Float`; `Unit` is not a payload type name) or a declared
-`data` type (top-level declarations may refer to later ones; the
-`data ... in` form may not); unknown names and type aliases are rejected
-when the declaration is checked. The `type` keyword remains reserved for non-parameterised,
-non-alternative aliases (i.e. `type Name = TypeExpr`), while `data` is used
-whenever a declaration introduces multiple alternative constructors and/or
-type parameters. At runtime and in `Display` output, ADT definitions are
-rendered using the `data` keyword (e.g. `(data Color = Red | Green in ...)`),
-not `type`.
-
-#### 5.2.7.3 Type Classes (class, instance)
-
-A top-level `class` declares a single-parameter type class and its method
-signatures. A top-level `instance` gives the methods for one type:
-
-```
-class [ctx =>] C a where { m : ty; ... };
-instance [ctx =>] C head where { m = expr; ... };
-```
+let_decl    ::= "let" binder [ ":" type ] "=" expr ";"
 
-Items are separated by `;`. A trailing `;` is optional and the body may be
-empty. A context is `C a =>` or `(C a, D b) =>`. An instance head is a
-base type (`Int`), a bare data type such as `Option` (for a class whose
-parameter has kind `* -> *`), or a parenthesised applied type `(T a b)`
-with distinct variables. `==` and `!=` mean the built-in class `Eq` with
-method `eq`, which has instances for `Int`, `Bool`, `Char` and `Float`.
+data_decl   ::= data_head [ deriving ] ";"
+data_head   ::= "data" Upper { tyvar } "=" ctor_def { "|" ctor_def }
+ctor_def    ::= Upper { field_type }
+deriving    ::= "deriving" class_name
+              | "deriving" "(" class_name { "," class_name } ")"
+class_name  ::= [ qualifier ] Upper
+
+alias_decl  ::= "type" ident "=" alias_type ";"
+
+class_decl  ::= "class" [ context "=>" ] Upper tyvar "where"
+                "{" [ sig { ";" sig } [ ";" ] ] "}" ";"
+sig         ::= binder ":" type
+
+instance_decl
+            ::= "instance" [ context "=>" ] class_name field_type
+                "where" "{" [ meth { ";" meth } [ ";" ] ] "}" ";"
+meth        ::= binder "=" expr
+
+context     ::= constraint
+              | "(" constraint { "," constraint } ")"
+constraint  ::= class_name tyvar
+
+fixity_decl ::= ( "infixl" | "infixr" | "infix" ) digit
+                fix_op { "," fix_op } ";"
+fix_op      ::= op | "`" ident "`"
+```
+
+Notes:
+
+- `tyvar` is a lower-case identifier that is not a keyword.
+- A `deriving` clause is allowed only on a top-level `data`
+  declaration. The expression form of `data` (§3.3) has none.
+- Only user-defined operators can be bound by `binder` or named in a
+  fixity declaration. The ten built-in operators (§8) cannot be
+  rebound.
+- The fixity precedence is exactly one digit, 0 to 9. An operator may
+  appear only once in one fixity declaration.
+- The instance head is a single `field_type` (§3.5). The type checker
+  restricts its shape (§5).
+
+### 3.3 Expressions
+
+```
+expr       ::= app_expr { infix_op app_expr }
+
+infix_op   ::= op
+             | Upper "." op
+             | "`" [ qualifier ] ident "`"
+
+app_expr   ::= proj_expr { proj_expr }
+proj_expr  ::= primary { "." ( { digit }+ | ident ) }
+
+primary    ::= data_head "in" expr
+             | "type" ident "=" alias_type "in" expr
+             | "let" binder [ ":" type ] "=" expr "in" expr
+             | "if" expr "then" expr "else" expr
+             | "match" expr "with" { "|" pattern "->" expr }+
+             | "rec" ident "->" expr
+             | "fun" fun_param "->" expr
+             | "do" "{" do_stmt { ";" do_stmt } [ ";" ] "}"
+             | atom
+
+fun_param  ::= ident
+             | "(" ident ":" type ")"
+
+do_stmt    ::= ident "<-" expr
+             | "let" ident [ ":" type ] "=" expr
+             | expr
+
+atom       ::= "true" | "false" | string | char | float | int
+             | "{" [ field { "," field } ] "}"
+             | qualifier ident
+             | qualifier Upper
+             | Upper
+             | ident
+             | "(" ( op | Upper "." op ) ")"
+             | paren
+
+field      ::= ident ":" expr
+
+paren      ::= "(" ")"
+             | "(" expr ")"
+             | "(" expr { "," expr }+ ")"
+             | "(" app_expr { infix_op app_expr } infix_op ")"
+             | "(" infix_op app_expr { infix_op app_expr } ")"
+```
+
+The expression forms are:
+
+- **Infix chains.** The parser reads `expr` as a flat sequence of
+  operands and operators. It then resolves the sequence into a tree
+  from the fixity table in force (§8). Mixing two non-associative
+  operators of the same precedence, as in `1 < 2 < 3`, is a parse
+  error.
+- **Application** is juxtaposition and associates to the left. It
+  binds tighter than every infix operator. If the head of an
+  application is a constructor, the arguments become the
+  constructor's payload (`Some 1`, `Cons 1 Nil`).
+- **Projection.** `e.0`, `e.1`, ... select a tuple component and
+  `e.x` selects a record field. Projection binds tighter than
+  application, so `f r.x` means `f (r.x)`.
+- **Operator values.** `(op)` is the operator as a curried
+  function. For a built-in operator such as `(+)` this is
+  `fun a -> fun b -> a + b`.
+- **Sections.** `(e op)` means `fun y -> e op y` and `(op e)` means
+  `fun y -> y op e`. The section operator must end up at the root of
+  the resolved chain. Otherwise the section is a parse error, and you
+  must add parentheses. `(- e)` is rejected with an error that
+  suggests `(fun x -> x - e)`; `(-1)` is the literal minus one. A
+  section cannot be a tuple element.
+- **Parentheses.** `()` is the unit value, `(e)` groups, and
+  `(e1, ..., en)` with n >= 2 builds a tuple.
+- **Records.** `{x: 1, y: true}` builds a closed record. `{}` is the
+  empty record.
+- **Qualified names.** `M.f`, `M.Cons` and `M.++` refer to names that
+  an import aliased as `M` provides (§6). No space is allowed around
+  the dot.
+- **`do` blocks.** A `do` block desugars from right to left.
+  `x <- e; rest` becomes `bind e (fun x -> rest)`, a bare `e; rest`
+  binds an anonymous name in the same way, and `let x = e; rest`
+  becomes `let x = e in rest`. The last statement must be an
+  expression. An empty block is a parse error.
+- **Local types.** `data ... in e` and `type ... in e` declare a type
+  whose scope is `e`.
+
+`let`, `if`, `match`, `fun`, `rec` and `do` have no terminator, so
+their final sub-expression extends as far to the right as possible.
+
+### 3.4 Patterns
+
+```
+pattern  ::= "{" [ ident ":" pattern { "," ident ":" pattern } ] "}"
+           | "(" [ pattern { "," pattern } ] ")"
+           | "_"
+           | "true" | "false"
+           | char
+           | [ "-" ] { digit }+
+           | ctor { pat_atom }
+           | ident
+
+pat_atom ::= "_" | "true" | "false" | char | [ "-" ] { digit }+
+           | "(" [ pattern { "," pattern } ] ")"
+           | ctor
+           | ident
+
+ctor     ::= [ qualifier ] Upper
+```
+
+A constructor pattern takes its arguments in curried form, for
+example `Cons x xs`. A nested constructor that has arguments must be
+put in parentheses: `Cons x (Cons y rest)`. Inside a constructor
+argument, `(p)` only groups. In an arm's top-level pattern, and in
+tuple and record pattern elements, `(p)` is a one-element tuple
+pattern, not grouping: write `p` without parentheses there. A
+literal pattern can be an integer, a
+Boolean or a character. Float and string literals cannot be patterns.
+
+### 3.5 Types and Annotations
+
+Type annotations appear on `let` bindings, on parenthesised `fun`
+parameters, on `do` lets, in class method signatures, in constructor
+fields and as instance heads.
+
+```
+type       ::= type_app [ "->" type ]
+type_app   ::= ( [ qualifier ] Upper | tyvar ) { field_type }+
+             | field_type
+field_type ::= "(" type ")"
+             | [ qualifier ] Upper
+             | tyvar
+```
+
+- `->` associates to the right: `Int -> Int -> Bool` is
+  `Int -> (Int -> Bool)`.
+- Type application associates to the left. Its head can be a type
+  constructor (`List Int`) or a type variable (`f a`, higher-kinded,
+  see §4.1).
+- In a constructor definition each field is a `field_type`. An
+  applied field type must be put in parentheses:
+  `Cons a (List a)`.
+- A type alias right-hand side has the restricted form below. It
+  covers `Int`, `Bool`, parenthesised types, arrows and other alias
+  names:
+
+```
+alias_type ::= alias_atom [ "->" alias_type ]
+alias_atom ::= "Int" | "Bool" | "(" alias_type ")" | ident
+```
+
+Class constraints are written only in class and instance contexts
+(§3.2) as `C a` or `(C a, D b)` followed by `=>`. An annotation
+cannot contain a constraint. Constraints are inferred (§4).
+
+## 4. Types
+
+### 4.1 Types and Type Schemes
+
+```
+τ ::= Int | Bool | Char | Float | ()
+    | (τ1, ..., τn)                 n >= 2, tuple
+    | {l1: τ1, ..., ln: τn}         closed record
+    | T τ1 ... τn                   data type application
+    | α                             type variable
+    | α τ1 ... τn                   applied type variable
+    | τ1 -> τ2                      function
+σ ::= ∀α1 ... αn. C1 β1, ..., Ck βk => τ
+```
+
+- Records are closed. Two record types are equal only when they have
+  the same field names and the same field types. Field order does not
+  matter.
+- There is no `String` type name: strings have type `List Char`
+  (§6).
+- A data type parameter can have a higher kind such as `* -> *`.
+  This lets a class range over type constructors, as `Functor` does.
+  Kinds are inferred and checked, and a mismatch is a kind error
+  (see docs/adr/0012).
+- A type scheme quantifies type variables and can carry class
+  constraints. For example, an equality-based function gets the
+  scheme `∀a. Eq a => a -> a -> Bool`.
+
+### 4.2 Static Checking
+
+Every program is type checked before it is evaluated. This holds in
+file mode, in the REPL and for `--core`. The checker uses
+Hindley-Milner inference (Algorithm W) extended with
+single-parameter type classes. A program with a type error is never
+run.
+
+- **Let-polymorphism.** The checker generalises the type of a `let`
+  (or top-level `let`) binding over the variables that are not free
+  in the environment. Each use of the name gets a fresh instance.
+  There is no value restriction.
+- **Recursion.** `rec f -> e` gives `f` one fresh monomorphic type
+  inside `e` and unifies that type with the type of `e`. Recursive
+  uses therefore share one type. The `let` that binds the `rec`
+  expression can generalise it afterwards.
+- **Constraints.** When a class method or a comparison is used, the
+  checker records a wanted constraint. At a `let` it generalises
+  constraints over quantified variables into the scheme. A constraint
+  on a variable that is neither quantified nor fixed by the
+  environment is ambiguous. Class constraints are never defaulted.
+  The one exception is program output (§10).
+
+### 4.3 Typing Rules
+
+The rules below cover the core of the system. Γ is the typing
+environment, and `inst` and `gen` instantiate and generalise
+schemes.
+
+```
+  x : σ ∈ Γ    τ = inst(σ)
+  ------------------------            [T-VAR]
+        Γ ⊢ x : τ
+
+     Γ, x : τ1 ⊢ e : τ2
+  ------------------------            [T-ABS]
+  Γ ⊢ fun x -> e : τ1 -> τ2
+
+  Γ ⊢ e1 : τ1 -> τ2    Γ ⊢ e2 : τ1
+  --------------------------------    [T-APP]
+          Γ ⊢ e1 e2 : τ2
+
+  Γ ⊢ e1 : τ1    σ = gen(Γ, τ1)    Γ, x : σ ⊢ e2 : τ
+  --------------------------------------------------  [T-LET]
+            Γ ⊢ let x = e1 in e2 : τ
+
+  Γ ⊢ e1 : Bool    Γ ⊢ e2 : τ    Γ ⊢ e3 : τ
+  ------------------------------------------  [T-IF]
+     Γ ⊢ if e1 then e2 else e3 : τ
+
+  Γ ⊢ e1 : τ    Γ ⊢ e2 : τ    Eq τ
+  --------------------------------    [T-EQ]   op in == !=
+        Γ ⊢ e1 op e2 : Bool
+
+  Γ ⊢ e1 : τ    Γ ⊢ e2 : τ    Ord τ
+  ---------------------------------   [T-ORD]  op in < <= > >=
+        Γ ⊢ e1 op e2 : Bool
+
+  Γ ⊢ e1 : τ    Γ ⊢ e2 : τ    τ in {Int, Float}
+  ---------------------------------------------  [T-ARITH]
+        Γ ⊢ e1 op e2 : τ                  op in + - * /
+
+  Γ ⊢ e : τ    for each i: Γ ⊢ pi : τ ⇒ Γi    Γ, Γi ⊢ ei : τ'
+  arms p1 ... pn exhaustive for τ
+  ------------------------------------------------------  [T-MATCH]
+      Γ ⊢ match e with | p1 -> e1 ... | pn -> en : τ'
+```
+
+For [T-ARITH], both operands must have the same type, either `Int` or
+`Float`. Arithmetic never mixes the two. If the operand type is still
+an unresolved variable when the operator is checked, it is fixed to
+`Int`. In [T-MATCH], `Γ ⊢ p : τ ⇒ Γi` means that pattern `p` matches
+type `τ` and binds the variables in `Γi`.
+
+### 4.4 Annotations and Type Aliases
+
+An annotation `let x : T = e` or `fun (x : T) -> e` is unified with
+the inferred type. A mismatch is a unification error. Type variables
+in an annotation are ordinary variables and can be instantiated, so
+an annotation can make a binding more specific. It cannot make a
+binding more general than its definition.
+
+`type T = τ` introduces an alias that is fully expanded during
+checking, so `T` and `τ` are interchangeable. Cyclic top-level
+aliases are an error. An alias cannot be used in a data constructor
+field, and an alias cannot be an instance head.
 
 ```parlang
-data Opt a = N | S a;
-class Same t where { same : t -> t -> Bool; };
-instance Same Int where { same = fun x -> fun y -> x == y };
-instance Same a => Same (Opt a) where { same = fun x -> fun y -> true };
-same 1 2
+type IntFn = Int -> Int;
+let inc : IntFn = fun x -> x + 1;
+inc 41
 ```
 
-Status: classes and instances run on every front end via dictionary
-passing; the example evaluates to `false`. Constructor classes such as
-`Functor` and `Monad` over `Option` and `List` are shown in
-`examples/monad.par`; a context class must have the kind of its head
-variable. A class context declares superclasses (`class Eq a => Ord a`):
-an instance needs earlier instances of all superclasses at its head, and
-superclass methods are usable wherever the subclass constraint is given
-(see `examples/ord.par` and `docs/adr/0016-superclasses.md`). A class
-program cannot use
-`load` yet. See `docs/adr/0013-type-classes.md`,
-`docs/adr/0014-dictionary-passing.md` and `docs/MODULE_TYPECHECKER.md`.
+This program prints `42`.
 
-#### 5.2.7.4 Do-Notation
+### 4.5 Exhaustiveness
 
-A `do` block is a braced list of statements separated by `;` (a
-trailing `;` is allowed); the last statement must be an expression.
+Every `match` must be exhaustive. The checker uses a usefulness
+algorithm on the typed patterns (`match_coverage.rs`). It knows the
+full constructor sets of `Bool`, `()`, tuples, records and data
+types. Integer and character literals never complete a match by
+themselves, so a match on `Int` or `Char` needs a variable or `_`
+arm. A non-exhaustive match is a type error. The error names one
+pattern that is not covered, for instance:
 
 ```
-do { x <- Some 3; let y = x + 1; return (x + y) }
+Non-exhaustive match: missing false
 ```
 
-The parser rewrites `x <- e; rest` to `bind e (fun x -> rest)`,
-`e; rest` to `bind e (fun _ -> rest)`, and `let y = e; rest` to
-`let y = e in rest`. `bind` and `return` are ordinary names: without a
-`bind` in scope a do block is the type error "unbound variable bind",
-and a user binding of `bind` (including a top-level `let bind = ...`)
-captures every later do block, by design (rebindable). In statement
-position `x <-1` is a bind; elsewhere it still means `x < -1`. A do
-block may be a bare function argument (`f do { m }`). See
-`examples/do_notation.par` and `docs/adr/0015-do-notation.md`.
+### 4.6 Type Errors
 
-#### 5.2.7.5 Operators, Sections and Fixity
+Type errors fall into these categories:
 
-User-defined operators are ordinary curried functions applied infix:
-`a <+> b` means `(<+>) a b`, and `a` followed by a backtick-quoted
-`f` and `b` means `f a b`. For example, after `infixl 6 <+>;` and
-`let (<+>) = fun x -> fun y -> x * 10 + y;`, the expression
-`1 + 2 <+> 3` is `33`: `<+>` and `+` share precedence 6 and both
-associate to the left, so the chain is `(1 + 2) <+> 3`.
+- unbound variables and unknown constructors
+- unification failures, including the occurs check, record field
+  mismatches, and tuple or record projection errors
+- constructor arity and type-constructor arity mismatches, and kind
+  mismatches
+- duplicate type, constructor, class or method names, and alias
+  cycles
+- class and instance errors: unknown class, invalid instance head or
+  context, duplicate or overlapping instance, missing or unknown
+  methods, method too specific, `deriving` that cannot be honoured
+- missing instances (`NoInstance`) and ambiguous constraints
+- non-exhaustive matches
 
-- `(op)` is the operator as a value, as in `(<+>) 1 2` or `apply (+)`.
-  A built-in operator in parentheses is a two-argument function, so
-  `(==)` keeps its `Eq` constraint.
-- `let (op) = e` binds an operator, both at top level and in
-  `let ... in`. Class method signatures and instance methods may be
-  operators, as in `(>>=) : m a -> (a -> m b) -> m b`.
-- Sections: `(+ 1)` is `fun x -> x + 1` and `(10 -)` is
-  `fun x -> 10 - x`; backtick operators work the same way. The operator
-  of a section must bind more loosely than the operators inside it:
-  `(a * b +)` is valid, `(a + b *)` is a parse error. `(- e)` is not a
-  section, and `(-1)` is the literal minus one.
-- Fixity declarations `infixl N ops;`, `infixr N ops;` and
-  `infix N ops;` are top-level items. `N` is a digit from 0 to 9 and
-  `ops` is a comma-separated list of user operators or backtick
-  identifiers. A declaration applies to the whole file, also to uses
-  before it. An operator may be declared only once per file, and the
-  built-in operators cannot be redeclared. Undeclared user operators are
-  `infixl 9`.
-- In the REPL a fixity declaration stays in force for later inputs, and
-  a later declaration of the same operator replaces it.
+§11 gives the exact message texts and the way the CLI reports them.
 
-See `examples/operators.par` and `docs/adr/0017-operators.md`.
+## 5. Declarations
 
-#### 5.2.7.6 Modules and Imports
+A program is a sequence of top-level declarations, each ended by `;`,
+followed by an optional body expression (see §3). This section gives
+the meaning of each kind of declaration. Fixity declarations are
+covered in §8 and import declarations in §6.
 
-Every `.par` file is a module. A program starts with an optional export
-header, then its imports, then its other declarations, and ends with an
-optional body expression. Imports must come before other declarations.
-Imports replace the removed `load` expression.
+### 5.1 Top-level let
 
 ```
-program := [ "module" "(" [items] ")" ";" ] { import } { decl } [ expr ]
-import  := "import" ( "qualified" string "as" Upper | string ["as" Upper] )
-           [ ["hiding"] "(" [items] ")" ] ";"
-item    := lower | "(" op ")" | Upper [ "(" ( ".." | [members] ) ")" ]
-         | "module" Upper
+let x = e;
+let (op) = e;
 ```
+
+A top-level `let` binds a name for all later declarations and for the
+body. Its type is generalised with Hindley-Milner rules, so a
+top-level function may be used at several types. A binding cannot see
+itself. A recursive function is written with `rec`:
+
+```parlang
+let fact = rec f -> fun n -> if n == 0 then 1 else n * f (n - 1);
+fact 5
+```
+
+The form `let (op) = e;` binds an operator symbol. The operator is then
+usable both infix (`a op b`) and as a value (`(op)`). Its precedence is
+`infixl 9` unless a fixity declaration says otherwise (see §8).
+
+A later binding of the same name shadows the earlier one for the
+declarations and body that follow it.
+
+### 5.2 Algebraic data types
+
+```
+data T a1 .. an = C1 τ11 .. τ1k | ... | Cm τm1 .. τmj ;
+```
+
+A `data` declaration introduces a type constructor `T` with zero or
+more type parameters and one or more constructors. Type names and
+constructor names start with an uppercase letter. Each constructor is
+a curried function from its field types to `T a1 .. an`; a constructor
+without fields is a constant. Types may be recursive.
+
+Values of a data type are taken apart with `match` (see §7). Every
+`match` must be exhaustive; a missing case is the type error
+`NonExhaustiveMatch`.
+
+```parlang
+data Shape = Circle Int | Rect Int Int;
+let area = fun s -> (match s with
+  | Circle r -> 3 * r * r
+  | Rect w h -> w * h);
+area (Rect 2 5) + area (Circle 1)
+```
+
+This prints `13`.
+
+A data declaration may also appear inside an expression, written
+`data ... in e`; its type and constructors are then in scope only in
+`e`. A `deriving` clause (see §5.7) is allowed only on top-level data
+declarations.
+
+The built-in type `data Ordering = LT | EQ | GT` is always in scope.
+`List` and `Option` come from the prelude (see §6.6).
+
+### 5.3 Type aliases
+
+```
+type T = τ ;
+```
+
+A type alias gives a new name to an existing type. The alias and the
+type it names are interchangeable everywhere; the alias introduces no
+new type and no constructors. Like `data`, an alias may also be
+declared at expression level as `type T = τ in e`.
+
+### 5.4 Tuples and records
+
+Tuples are written `(e1, e2, ..., en)` with `n >= 2`; `()` is the unit
+value. A component is projected with `t.0`, `t.1` and so on, numbered
+from zero.
+
+Records are written `{x: e1, y: e2}`. A record type is closed: it lists
+exactly its fields, and two record types are equal only when they
+have the same field names with equal field types. A field is read with
+`r.x`.
+
+Patterns mirror construction: `(p1, p2)` matches a tuple and
+`{x: p1, y: p2}` matches a record. A record pattern may name a subset
+of the fields of the scrutinee's record type.
+
+Field access and record patterns are not inferred from the field
+name. The type checker first infers the type of the record expression
+(or takes the scrutinee type, for a pattern). If that type is a record
+type, the field is looked up in it; an absent field is the error
+`FieldNotFound`. If the type is anything else, including a type
+variable that is not yet resolved, the result is the error
+`RecordExpected`. In practice, a lambda parameter used only as `p.x`
+needs an annotation or must be applied to a known record first.
+
+### 5.5 Classes and instances
+
+```
+class [C1 a =>] C a where { m1 : τ1; ...; mk : τk };
+instance [D1 b, ... =>] C (T b ..) where { m1 = e1; ...; mk = ek };
+```
+
+A class has exactly one parameter. Each method has a declared type
+that mentions the parameter. A context before the class name names a
+superclass: every instance of the class must also be an instance of
+the superclass, and the superclass methods are usable wherever the
+class is assumed.
+
+The parameter may stand for a type of kind `*` (as in `Eq a`) or for a
+type constructor of kind `* -> *` (as in `Functor f`, whose method
+has type `(a -> b) -> f a -> f b`). These constructor classes allow
+`Functor`, `Applicative` and `Monad` in the prelude.
+
+An instance head is a type constructor applied to distinct type
+variables, or a base type such as `Int`. The instance context lists
+the constraints the instance needs on those variables. An instance
+must define the class methods.
+
+A method's type scheme is `∀a. C a => τ`. Using a method or any
+function whose inferred scheme carries a constraint adds the
+constraint at the use site; constraints are resolved against the
+instances in scope. Classes are implemented by dictionary passing: an
+instance becomes a record of method implementations, and a
+constrained function takes the dictionary as a hidden argument.
+
+The following program is `crates/parlang/examples/ord.par`:
+
+```parlang
+data Box a = MkBox a;
+class Eq a => Leq a where { lte : a -> a -> Bool };
+class Leq a => Top a where { top : a -> Int };
+instance Leq Int where { lte = fun x -> fun y -> x <= y };
+instance Eq a => Eq (Box a) where {
+  eq = fun x -> fun y -> (match x with
+    | MkBox p -> (match y with | MkBox q -> eq p q)) };
+instance Leq a => Leq (Box a) where {
+  lte = fun x -> fun y -> (match x with
+    | MkBox p -> (match y with
+      | MkBox q -> if eq p q then true else lte p q)) };
+instance Top Int where { top = fun x -> x * 2 };
+instance Top a => Top (Box a) where {
+  top = fun b -> (match b with
+    | MkBox v -> if eq v v then top v + 1 else 0) };
+let unBox = fun b -> (match b with | MkBox v -> v);
+let maxOf = fun x -> fun y -> if lte x y then y else x;
+let le = fun x -> fun y -> if x == y then true else lte x y;
+maxOf 3 7 + unBox (maxOf (MkBox 9) (MkBox 4)) * 10
+  + top (MkBox 5) * 100
+  + (if le (MkBox 1) (MkBox 3) then 10000 else 0)
+  + (if le (MkBox 3) (MkBox 1) then 100000 else 0)
+```
+
+It prints `11197`. (The original file keeps each declaration on one
+line; it is wrapped here for width.)
+
+### 5.6 Built-in classes Eq, Ord and Show
+
+Three classes are built in:
+
+```
+class Eq a where { eq : a -> a -> Bool };
+class Eq a => Ord a where { compare : a -> a -> Ordering };
+class Show a where { show : a -> List Char };
+```
+
+| Class | Built-in instances |
+|-------|--------------------|
+| `Eq` | `Int`, `Bool`, `Char`, `Float`, `Ordering`, `()` |
+| `Ord` | `Int`, `Char`, `Float`, `Ordering`, `()` |
+| `Show` | `Int`, `Float`, `Char`, `Bool`, `Ordering`, `()`, lists |
+
+`Bool` has no `Ord` instance. The operators `==` and `!=` use `Eq`;
+`<`, `<=`, `>` and `>=` use `Ord`.
+
+Tuples of arity two or more and non-empty records have structural
+instances: they are in `Eq`, `Ord` or `Show` when every component is.
+Tuples compare left to right; records compare field by field in
+field-name order. The empty record `{}` and function types have no
+instances.
+
+`show` produces these texts:
+
+| Value | Text |
+|-------|------|
+| `-5`, `2.5` | `-5`, `2.5` |
+| `'a'`, `'\n'` | `'a'`, `'\n'` |
+| `"hi"` | `"hi"` |
+| a list of `1` and `2` | `[1, 2]` |
+| `(1, true)` | `(1, true)` |
+| `{x: 1, y: false}` | `{x: 1, y: false}` |
+| `()`, `LT` | `()`, `LT` |
+
+A list of `Char` shows as a quoted string; any other list shows in
+brackets.
+
+User programs may declare further instances of the built-in classes,
+for example `instance Show Shape where { show = ... }`. A program
+cannot declare a class named `Show` or a class method named `show`
+(errors `DuplicateClass` and `DuplicateMethod`). A value binding
+such as `let show = ...;` shadows the built-in `show`.
+
+### 5.7 Deriving
+
+```
+data T a1 .. an = ... deriving (C1, ..., Ck);
+```
+
+Only `Eq`, `Ord` and `Show` can be derived, and only on top-level data
+declarations. Each derived instance carries one constraint per type
+parameter: `data Tree a = ... deriving (Eq)` produces
+`instance Eq a => Eq (Tree a)`. Deriving `Ord` requires `Eq` for the
+same type (derived or declared).
+
+Derived `Eq` holds when both values use the same constructor and all
+fields are equal. Derived `Ord` orders constructors by their position
+in the declaration, then compares fields left to right. Derived `Show`
+writes the constructor name followed by its fields, separated by
+spaces, in Haskell style. A field text is put in parentheses when it
+starts with `-`, or when it starts with an uppercase letter and
+contains a space. Thus `So (-1)` and `So (So 1)`, but `So 1`.
+
+A clause that cannot be honoured is a type error of the form
+`cannot derive {class} for {ty}: {reason}`, for example when a class
+other than `Eq`, `Ord` or `Show` is named or a field type lacks the
+needed instance.
+
+The following program is `crates/parlang/examples/deriving.par`:
+
+```parlang
+-- Deriving Eq, Ord and Show for user data types.
+data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving (Eq, Ord, Show);
+let t = Node Leaf 2 (Node Leaf 3 Leaf);
+(if Circle 1 == Circle 1 then 1 else 0)
+  + (if Rect 1 2 < Rect 1 3 then 10 else 0)
+  + (if Empty > Circle 9 then 100 else 0)
+  + (if t == t then 1000 else 0)
+  + length (show (Rect 1 (0 - 2))) * 10000
+```
+
+It prints `111111`: `show (Rect 1 (0 - 2))` is `Rect 1 (-2)`, eleven
+characters long.
+
+## 6. Modules and the Prelude
+
+Every source file is a module. A module may start with an export
+header, then import declarations, then its own declarations and an
+optional body. The body of an imported module is ignored.
+
+### 6.1 Modules and import declarations
+
+```
+import "path";
+import "path" (items);
+import "path" hiding (items);
+import "path" as M;
+import "path" as M (items);
+import qualified "path" as M;
+```
+
+Imports come after the optional header and before all other
+declarations. A plain import brings all exported names of the module
+into unqualified scope. A selective import brings only the listed
+items. A `hiding` import brings everything except the listed items.
+Items written `T(A)` or `C(m)` in a hiding list hide only the listed
+constructors or methods, not the type or class itself. `as M` adds the
+qualified names `M.x` in addition to the unqualified ones. A
+`qualified` import adds only the qualified names.
+
+### 6.2 Export headers
+
+```
+module (f, (<+>), T, T(..), T(A, B), C, C(m), module M);
+```
+
+A module with no header exports all of its own top-level
+declarations: values, data types with all constructors, type aliases
+and classes with their methods. With a header it exports exactly the
+listed items. An item names an own entity or something imported
+unqualified; `module M` re-exports everything imported under alias
+`M`. Imported names are re-exported only when named this way.
+Instances are not listed: every instance of every loaded module is
+always visible. An exported operator takes its fixity with it.
+
+### 6.3 Qualified names
+
+`M.x` refers to `x` from the import with alias `M`. It is written with
+no space; `M .x` is field access on a value `M`. Constructors and types
+may also be qualified (`M.Some`). Built-in operators cannot be
+qualified. An unknown alias is the error `UnknownQualifier`.
+
+### 6.4 Path resolution
+
+An import path is resolved by trying, in order:
+
+1. the importer's directory (for the root file, its own directory; in
+   the REPL, the current directory);
+2. each entry of `PARLANG_PATH`, split like `PATH`;
+3. the embedded standard library, which holds `prelude.par`.
+
+Files are identified by canonical path, so each file is loaded once,
+even when reached through several imports. An import cycle is an
+error, reported as `import cycle: a -> b -> a`. Modules are parsed with
+the fixities their imports provide.
+
+### 6.5 Name resolution and shadowing
+
+A value name is looked up in this order:
+
+1. local binders (`fun`, `let`, `match` patterns);
+2. own top-level values defined earlier in the module;
+3. unqualified imports;
+4. the prelude fallback (see §6.6);
+5. built-ins.
+
+Types, constructors and classes are looked up in the whole module
+first, so their order of declaration does not matter, then in imports,
+the fallback and built-ins. If one tier holds two different entities
+of the same name, the name is `AmbiguousName`; the same entity reached
+by two paths is not ambiguous. A name with no origin is `NotInScope`.
+
+The following program is `crates/parlang/examples/use_stdlib.par`:
 
 ```parlang
 import "stdlib.par";
@@ -881,1549 +1005,677 @@ let result = compose double triple 5
 in result
 ```
 
-This is `examples/use_stdlib.par`; it evaluates to `30`.
-
-- `import "p" (f, T(..), (<+>));` imports only the listed items.
-  `import "p" hiding (map);` imports everything else.
-- `import "p" as M;` adds names both unqualified and as `M.x`.
-  `import qualified "p" as M;` adds only `M.x`, and `as` is then
-  required.
-- A qualified reference has no space before the dot: `M.f`, `M.T`,
-  `M.Cons`, `(M.++)`. It may appear in expressions, patterns, types,
-  constraints, instance heads and deriving lists. Built-in operators
-  cannot be qualified. `M .f` (with a space) is field access.
-- Paths are searched in the importer's directory, then on
-  `PARLANG_PATH`, then in the embedded standard library.
-- Without a header a module exports all of its own declarations. With
-  a header it exports exactly the listed items. `T` exports a type
-  without its constructors, and `module M` re-exports the import
-  aliased `M`. Export items may also be qualified (`M.f`, `(M.++)`,
-  `M.T(..)`); they are exported under the plain name. `T()` is the
-  same as `T`. Instances always travel. Fixities travel with their
-  operators.
-- Hiding `T(A)` or `C(m)` hides only the listed members.
-- Own definitions shadow imports. Two imports that provide different
-  entities with the same name make the name ambiguous.
+It prints `30`. The following program is
+`crates/parlang/examples/qualified.par`:
 
 ```parlang
+-- Qualified references: S.name is name from the import aliased S.
+-- A qualified import adds nothing to the unqualified scope.
 import qualified "stdlib.par" as S;
 import "stdlib.par" as T (compose);
 let answer = T.compose S.double S.triple 7;
 S.max answer (compose S.abs S.triple (0 - 1))
 ```
 
-See `examples/qualified.par`, `docs/MODULE_MODULES.md` and
-`docs/adr/0018-typed-modules-and-prelude.md`.
+It prints `42`.
 
-#### 5.2.7.7 The Implicit Prelude
+### 6.6 The implicit prelude
 
-Every module outside the standard library imports `prelude.par`
-implicitly. The prelude provides:
-
-- `List` and `Option`;
-- the classes `Functor` (`map`), `Applicative` (`pure`, `ap`) and
-  `Monad` (`bind`), with instances for `Option` and `List`;
-- the operators `>>=`, `<$>` and `<*>`;
-- `append`, `foldr`, `foldl`, `length`, `reverse`, `filter`,
-  `concat`, `head`, `tail` and `fromOption`.
-
-The prelude is a fallback tier. Own declarations and explicit imports
-win silently, so a program may declare its own `List`. String
-literals are `Cons`/`Nil` chains of `Char`.
-
-```parlang
-length (filter (fun x -> x > 1) (Cons 1 (Cons 2 (Cons 3 Nil))))
-```
-
-An explicit import of `prelude.par` replaces the implicit one:
-
-```parlang
-import "prelude.par" hiding (Functor, Applicative, Monad, (>>=), (<$>), (<*>));
-```
-
-See `docs/PRELUDE.md` and `examples/monad_from_scratch.par`.
-
-#### 5.2.7.8 Built-in Classes: Eq, Ord and Show
+Every module outside the standard library implicitly imports
+`prelude.par`. Its names fill only the fallback tier, so a module's
+own definitions and explicit imports always take precedence over
+them. The prelude provides:
 
 ```
-class Eq a        where { eq : a -> a -> Bool }
-class Eq a => Ord a where { compare : a -> a -> Ordering }
-class Show a      where { show : a -> String }
-data Ordering = LT | EQ | GT
+data List a = Nil | Cons a (List a) deriving (Eq, Ord);
+data Option a = None | Some a deriving (Eq, Ord, Show);
+class Functor f where { map : (a -> b) -> f a -> f b };
+class Functor f => Applicative f where
+  { pure : a -> f a; ap : f (a -> b) -> f a -> f b };
+class Applicative m => Monad m where
+  { bind : m a -> (a -> m b) -> m b };
+infixl 1 >>=;
+infixl 4 <$>, <*>;
+(>>=)      : Monad m => m a -> (a -> m b) -> m b
+(<$>)      : Functor f => (a -> b) -> f a -> f b
+(<*>)      : Applicative f => f (a -> b) -> f a -> f b
+append     : List a -> List a -> List a
+foldr      : (a -> b -> b) -> b -> List a -> b
+foldl      : (b -> a -> b) -> b -> List a -> b
+length     : List a -> Int
+reverse    : List a -> List a
+filter     : (a -> Bool) -> List a -> List a
+concat     : List (List a) -> List a
+head       : List a -> Option a
+tail       : List a -> Option (List a)
+fromOption : a -> Option a -> a
 ```
 
-These declarations are built in. Declaring any of them again is an
-error. `==` and `!=` add an `Eq` constraint, and `<`, `<=`, `>` and
-`>=` add an `Ord` constraint. Both operands must have the same type,
-the result is `Bool`, and the type does not default to `Int`.
+`Functor`, `Applicative` and `Monad` have instances for `Option` and
+`List`; `Show` for `List` is built in. String literals denote
+`List Char` built with `Cons` and `Nil` by plain name.
 
-- `Eq`: `Int`, `Bool`, `Char`, `Float`, `Ordering`, `()`.
-- `Ord`: `Int`, `Char`, `Float`, `Ordering`, `()`. `Bool` has no
-  `Ord`, so `true < false` is `no instance for Ord Bool`.
-- `Show`: `Int`, `Float`, `Char`, `Bool`, `Ordering`, `()`, and
-  lists of any `Show` type.
-- Tuples and non-empty records are structural: they have `Eq`, `Ord`
-  and `Show` when all their parts do. Tuples compare element by
-  element. Records compare field by field in field-name order. `{}`
-  and functions have none of these instances.
+An explicit import of `"prelude.par"` replaces the implicit one,
+together with its selection, hiding or alias. For example,
+`import "prelude.par" hiding (length);` frees the name `length` while
+keeping the rest. A local `prelude.par` (in the importer's directory
+or on `PARLANG_PATH`) wins over the embedded one for an explicit
+import. In file mode, unused prelude declarations are dropped before
+evaluation. See `docs/PRELUDE.md`.
 
-```parlang
-{ x: 1, y: 2 } == { y: 2, x: 1 }
-```
+### 6.7 Modules in the REPL
 
-This is `true`. `compare (1, 2, 3) (1, 2, 0)` is `GT`, and
-`compare { b: 1, a: 2 } { b: 0, a: 3 }` is `LT`.
+The REPL keeps a session. Each module is loaded once per session and
+its text is cached; paths are resolved again on each input. The latest
+import or definition of a name wins. Values may be redefined, but an
+input may not define a type, constructor or class that an import
+already provides (`ImportedRedefinition`). Because the prelude is a
+fallback rather than an import, its types, constructors and classes
+may be redefined. Module errors print as `Module error: <message>` in
+the REPL and as `module error: <message>` in file mode.
 
-`String` is the program's string type, normally the prelude's `List`
-applied to `Char`. Show texts: `-5`, `2.5`, `'a'`, `'\n'`, `"hi"`,
-`[1, 2]`, `(1, true)`, `{x: 1, y: false}`, `()` and `LT`. A list of
-`Char` shows as a string literal. User instances such as
-`instance Show T where { show = fun t -> ... }` are allowed. A user
-class that declares its own method named `show` is a different case:
-it replaces the built-in `show` (see ADR 0019).
+## 7. Evaluation
 
-See `docs/adr/0019-built-in-ord-show-and-deriving.md`.
+A program runs only after it has parsed and passed type checking
+(§4). This chapter gives the dynamic semantics of the surface
+evaluator. Because the program is already well typed, most runtime
+checks in the evaluator cannot fail. They remain only as safeguards.
 
-#### 5.2.7.9 Deriving
+### 7.1 Values
 
-```
-data_decl := "data" Upper {lower} "=" ctors
-             ["deriving" (Class | "(" Class {"," Class} ")")] ";"
-```
+A value is one of the following:
 
-Only a top-level `data` declaration may have a `deriving` clause, and
-only `Eq`, `Ord` and `Show` can be derived. Each type parameter gets a
-context, as in `Show a => Show (T a)`. Every field must have an
-instance of the class. A class listed twice, or a type parameter whose
-kind is not `*`, is an error of the form
-`cannot derive {class} for {ty}: {reason}`.
+- an integer (`Int`, a signed 64-bit number);
+- a floating-point number (`Float`, IEEE 754 double precision);
+- a boolean (`Bool`);
+- a character (`Char`);
+- a tuple of values (the unit value `()` is the empty tuple);
+- a record, which maps field names to values;
+- a variant, which is a constructor name applied to its payload
+  values. `None`, `Some 42` and every list cell built with
+  `Cons`/`Nil` are variants, and a string is a list of characters;
+- a closure, which holds a parameter, a body expression and the
+  environment that was current where the function was written;
+- a recursive closure, which is a closure that also holds the name it
+  is bound to inside its own body (see §7.5).
 
-- `Eq`: values are equal when they have the same constructor and their
-  fields are equal from left to right.
-- `Ord`: constructors are ordered by declaration order, then fields
-  are compared from left to right.
-- `Show`: Haskell style. The constructor name is followed by the show
-  text of each field, separated by spaces. A field's text is
-  parenthesised when it starts with `-`, or when it starts with an
-  uppercase letter and contains a space. Examples: `So (-1)`,
-  `So (So 1)`, `So Red` and `B 1 (B 2 A)`.
+Functions are values, so they can be passed, returned and stored in
+data structures. They cannot be printed (see §10).
 
-```parlang
-data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
-show (Rect 1 (0 - 2))
-```
+### 7.2 Environments and closures
 
-This prints `"Rect 1 (-2)"`. See `examples/deriving.par` and
-`docs/adr/0019-built-in-ord-show-and-deriving.md`.
+An environment Γ maps variable names to values. Scoping is lexical.
+Evaluating `fun x -> e` captures the current environment in a
+closure. Applying the closure evaluates `e` in that captured
+environment extended with `x`, not in the environment of the caller.
+Extending an environment with a name that is already bound shadows
+the earlier binding (§9.1).
 
-#### 5.2.7.10 Program Output
+### 7.3 Evaluation rules
 
-A file run and both REPLs print the `show` text of the result. The
-surface evaluator and `--core` print the same bytes. Results of type
-`Int`, `Bool`, `Char`, `Float`, `()` or `Ordering`, and tuples or
-non-empty records of these types, print without needing a string
-type. Every other result prints as `show body`.
-
-- `1 == 2` prints `false`.
-- `(-1, 2.0, '\n', ())` prints `(-1, 2.0, '\n', ())`.
-- `{b: true, a: 1}` prints `{a: 1, b: true}`.
-- A program whose result is `"hi"` prints `"hi"`, with the quotes.
-- A program that ends in `show 42` prints `"42"`.
-
-For output only, a result type variable that is constrained only by
-`Show`, `Eq` or `Ord` defaults to `()`. So `Nil` prints `[]`, and
-`(Nil, None)` prints `([], None)`. A function-valued result is a type
-error (`no instance for Show ...`). The REPL prints `Type: <type>`
-before the value, and `Declarations added.` when the input has no
-expression. `trace` ends with `result: <show text>`.
-
-See `docs/adr/0019-built-in-ord-show-and-deriving.md`.
-
-#### 5.2.8 Function Definition
+The judgment `Γ ⊢ e ⇓ v` means that, in environment Γ, the
+expression `e` evaluates to the value `v`. Evaluation is strict
+(call-by-value). Each premise is evaluated in the order it is
+written.
 
 ```
-──────────────────────────────────────  [E-FUN]
-Γ ⊢ fun x -> e ⇓ Closure(x, e, Γ)
+Γ ⊢ n ⇓ n        (Int, Float, Bool and Char literals)
+
+Γ(x) = v
+---------
+Γ ⊢ x ⇓ v
+
+Γ ⊢ fun x -> e ⇓ <x, e, Γ>
+
+Γ ⊢ e1 ⇓ <x, e, Γ'>   Γ ⊢ e2 ⇓ v2   Γ', x = v2 ⊢ e ⇓ v
+-------------------------------------------------------
+Γ ⊢ e1 e2 ⇓ v
+
+Γ ⊢ e1 ⇓ v1   Γ, x = v1 ⊢ e2 ⇓ v
+--------------------------------
+Γ ⊢ let x = e1 in e2 ⇓ v
+
+Γ ⊢ c ⇓ true   Γ ⊢ e1 ⇓ v        Γ ⊢ c ⇓ false   Γ ⊢ e2 ⇓ v
+---------------------------      ----------------------------
+Γ ⊢ if c then e1 else e2 ⇓ v     Γ ⊢ if c then e1 else e2 ⇓ v
+
+Γ ⊢ e1 ⇓ v1   Γ ⊢ e2 ⇓ v2   v = v1 op v2 (defined)
+--------------------------------------------------
+Γ ⊢ e1 op e2 ⇓ v
+
+Γ ⊢ e1 ⇓ v1  ...  Γ ⊢ en ⇓ vn
+-----------------------------------
+Γ ⊢ (e1, ..., en) ⇓ (v1, ..., vn)
+
+Γ ⊢ e ⇓ (v0, ..., vn)          Γ ⊢ e ⇓ { ..., l: v, ... }
+---------------------          --------------------------
+Γ ⊢ e.i ⇓ vi                   Γ ⊢ e.l ⇓ v
+
+Γ ⊢ e1 ⇓ v1  ...  Γ ⊢ en ⇓ vn
+-----------------------------
+Γ ⊢ K e1 ... en ⇓ K(v1, ..., vn)
 ```
 
-**Semantics:**
-- Creating a function captures the **current environment** Γ
-- The function body is not evaluated until application
-- Closures enable lexical scoping
+In an application with several arguments, `f a1 ... an`, the
+evaluator first evaluates the function `f`, then the arguments from
+left to right, and then applies the function to them one at a time.
+Record fields are evaluated in the order they are written. Tuple
+indices start at 0.
 
-**Example:**
-```
-∅ ⊢ fun x -> x + 1 ⇓ Closure(x, x + 1, ∅)
+Arithmetic (`+ - * /`) is defined on two `Int` operands or on two
+`Float` operands. Integer arithmetic is checked. If an addition,
+subtraction, multiplication or division overflows, evaluation stops
+with an error. Dividing by zero is an error for both `Int` and
+`Float`. Integer division truncates toward zero. Comparisons on base
+values give a `Bool`. Float equality compares the bit patterns
+exactly, without a tolerance. For all other types, `==` and the
+ordering operators go through the `Eq` and `Ord` classes (§7.7).
 
-[y ↦ Int(5)] ⊢ fun x -> x + y ⇓ Closure(x, x + y, [y ↦ Int(5)])
-```
-
-#### 5.2.9 Function Application
-
-```
-Γ ⊢ e₁ ⇓ Closure(x, body, Γ')    Γ ⊢ e₂ ⇓ v₂    Γ'[x ↦ v₂] ⊢ body ⇓ v
-─────────────────────────────────────────────────────────────────────────  [E-APP]
-Γ ⊢ e₁ e₂ ⇓ v
-```
-
-**Semantics:**
-1. Evaluate the function expression `e₁` to get a closure
-2. Evaluate the argument expression `e₂` to get a value `v₂`
-3. Extend the closure's captured environment with `x ↦ v₂`
-4. Evaluate the function body in this extended environment
-5. Return the result
-
-**Key Properties:**
-- **Call-by-value**: Arguments are fully evaluated before substitution
-- **Lexical scoping**: Function body evaluates in the closure's environment, not the caller's
-
-**Example:**
-```
-∅ ⊢ (fun x -> x + 1) 41 ⇓ Int(42)
-
-∅ ⊢ let f = fun x -> x * 2 in f 21 ⇓ Int(42)
-
-∅ ⊢ (fun x -> fun y -> x + y) 3 4 ⇓ Int(7)  (currying)
-```
-
-#### 5.2.10 Recursive Functions
+### 7.4 Pattern matching
 
 ```
-body = fun param -> expr
-──────────────────────────────────────────────────  [E-REC]
-Γ ⊢ rec name -> body ⇓ RecClosure(name, param, expr, Γ)
+Γ ⊢ e ⇓ v   pi is the first pattern that matches v
+match(pi, v) = Δ   Γ, Δ ⊢ ei ⇓ w
+------------------------------------------------
+Γ ⊢ match e with | p1 -> e1 ... | pn -> en ⇓ w
 ```
 
-**Semantics:**
-- A `rec` expression creates a **recursive closure** that can reference itself
-- The body of a `rec` expression must be a function definition
-- The recursive function name is bound in its own body, enabling self-reference
-- Tail call optimization is applied to prevent stack overflow for tail-recursive functions
+The scrutinee is evaluated once. The arms are tried from top to
+bottom, and the first matching arm is chosen. A pattern matches as
+follows:
 
-**Runtime Value:**
-```rust
-RecClosure(name: String, param: String, body: Expr, env: Environment)
+- `_` matches any value and binds nothing.
+- A variable matches any value and binds it.
+- A literal (`Int`, `Bool` or `Char`) matches an equal value.
+- A tuple pattern matches a tuple of the same length when each
+  element matches.
+- A record pattern matches when every field it names is present and
+  matches. Fields it does not name are ignored.
+- A constructor pattern matches a variant with the same constructor
+  name when each payload value matches.
+
+The type checker rejects a match that is not exhaustive (§4). The
+runtime error for a value that no arm matches therefore cannot occur
+in a well-typed program. It remains only as a backstop.
+
+### 7.5 Recursion and tail calls
+
+`rec f -> fun x -> e` evaluates to a recursive closure. Inside `e`,
+the name `f` refers to the closure itself. Applying the closure binds
+`f` and the parameters and then evaluates the body.
+
+When the body of a recursive closure calls the closure itself in tail
+position, the evaluator reuses the current frame instead of nesting a
+new one. Tail position starts at the body and carries through:
+
+- the branches of `if`;
+- the body of a `let`, unless the `let` rebinds the recursive name;
+- the arm bodies of `match`, unless the pattern rebinds the recursive
+  name.
+
+A self-call in one of these positions, with all of the closure's
+parameters supplied, runs in constant evaluator depth. Calls that are
+not in tail position nest. The evaluator limits this nesting depth
+(4,000 levels by default). Exceeding the limit stops evaluation with
+the error `recursion limit exceeded`. It does not crash the host
+process.
+
+### 7.6 Do-notation
+
+A `do` block is syntactic sugar. The parser rewrites it from the last
+statement to the first:
+
+```
+do { x <- e; rest }      ==>  bind e (fun x -> do { rest })
+do { e; rest }           ==>  bind e (fun _ -> do { rest })
+do { let y = e; rest }   ==>  let y = e in do { rest }
+do { e }                 ==>  e
 ```
 
-**Application of Recursive Closures:**
-```
-Γ ⊢ e₁ ⇓ RecClosure(name, param, body, Γ')
-Γ ⊢ e₂ ⇓ v₂
-Γ''  = Γ'[name ↦ RecClosure(name, param, body, Γ')]
-Γ''' = Γ''[param ↦ v₂]
-eval_with_tco(body, Γ''', name, param, Γ') ⇓ v
-───────────────────────────────────────────────────────  [E-APP-REC]
-Γ ⊢ e₁ e₂ ⇓ v
-```
-
-**Tail Call Optimization:**
-When the function body is a direct tail call to itself (i.e., the last operation is a call to the recursive function), the evaluator uses iteration instead of recursion to prevent stack overflow.
-
-**Example:**
-```
-∅ ⊢ rec factorial -> fun n -> if n == 0 then 1 else n * factorial (n - 1)
-  ⇓ RecClosure(factorial, n, if n == 0 then 1 else n * factorial (n - 1), ∅)
-
-∅ ⊢ (rec factorial -> fun n -> if n == 0 then 1 else n * factorial (n - 1)) 5
-  ⇓ Int(120)
-
-# Tail-recursive sum with accumulator
-∅ ⊢ (rec sum -> fun acc -> fun n -> if n == 0 then acc else sum (acc + n) (n - 1)) 0 100
-  ⇓ Int(5050)
-```
-
-**Properties:**
-- **Self-reference**: The function can call itself by name
-- **TCO for direct tail calls**: Prevents stack overflow for tail-recursive patterns
-- **Currying support**: Recursive functions can be curried like regular functions
-- **Lexical scoping**: Recursive closures capture their definition environment
-
-#### 5.2.11 Load Expression
-
-```
-file_contents(filepath) = source
-parse_program(source) = lib_expr
-∅ ⊢ lib_expr ⇓ _
-extract_bindings(lib_expr) = Γ_lib
-Γ ∪ Γ_lib ⊢ e ⇓ v
-──────────────────────────────────────  [E-LOAD]
-Γ ⊢ load filepath in e ⇓ v
-```
-
-**Semantics:**
-1. Read the file contents from `filepath`
-2. Parse the contents as a ParLang expression
-3. Extract bindings from the library by walking nested `let` and `load` expressions
-4. Merge the library bindings with the current environment
-5. Evaluate the body expression `e` in the extended environment
-6. Return the result
-
-**Library File Structure:**
-Library files should be structured as nested `let` expressions to export multiple bindings:
-```parlang
-let func1 = fun x -> x * 2
-in let func2 = fun x -> x + 1
-in 0
-```
-
-**Binding Extraction:**
-The `extract_bindings` function recursively walks the AST:
-- For `Let(name, value, body)`: Evaluate `value`, bind to `name`, continue with `body`
-- For `Load(path, body)`: Load and extract bindings from file, continue with `body`
-- For any other expression: Stop extraction and return accumulated bindings
-
-**Properties:**
-- **Referential transparency**: Same file always produces same bindings
-- **Nested loads**: Libraries can load other libraries
-- **Environment extension**: Library bindings extend (not replace) the current environment
-- **File paths**: Relative paths resolved from current working directory
-
-**Example:**
-```
-# File: lib.par
-# let double = fun x -> x * 2 in 0
-
-∅ ⊢ load "lib.par" in double 21 ⇓ Int(42)
-```
-
-**Error Cases:**
-- File not found: `LoadError("Failed to read file...")`
-- Parse error: `LoadError("Failed to parse file...")`
-
-### 5.3 Semantic Examples
-
-#### 5.3.1 Simple Arithmetic
+A block must not be empty, and its last statement must be an
+expression. The variable that a bare statement binds cannot be
+written in source code, so it can never capture a user name.
+The name `bind` is resolved at the place where the block appears, as
+an ordinary variable. By default this is the `Monad` method from the
+prelude (§6). A program that defines or imports its own `bind` uses
+that one in later blocks. The prelude's `bind` works for any type
+that has a `Monad` instance:
 
 ```parlang
-3 + 4 * 5
+let safeDiv = fun a -> fun b -> if b == 0 then None else Some (a / b);
+let calc = fun n -> do { q <- safeDiv 100 n; let r = q + 1; pure (r * 2) };
+fromOption 0 (calc 5)
 ```
 
-**Evaluation:**
+This prints `42`.
+
+### 7.7 Class methods at run time
+
+Classes and instances (§5) are not evaluated directly. After type
+checking, each instance becomes a dictionary value, which is a record
+of its method implementations. Each constrained function receives the
+dictionaries it needs as extra arguments, and each use of a method
+selects the method from the dictionary that type checking resolved
+for that use. A program evaluated without this translation fails if
+a `class` or `instance` declaration reaches the evaluator. The
+surface evaluator and the Core path use the same translation, so they
+make the same method choices (see `docs/adr/0014`).
+
+### 7.8 Evaluation on Core
+
+The `--core` flag runs a program through a second back end. The
+typed program is elaborated into an explicitly typed Core IR, the
+Core term is linted (type checked again), and it is then run on a
+CEK abstract machine. For every program that the surface evaluator
+accepts, Core produces the same printed output (§10). The Core
+chapters of this specification describe the IR and the machine.
+
+## 8. Operators and Fixity
+
+### 8.1 Built-in operators
+
+The ten built-in operators are reserved. They cannot be redefined and
+cannot be given a fixity.
+
+| Operator | Type | Notes |
+|----------|------|-------|
+| `+ - * /` | `a -> a -> a` | `a` is `Int` or `Float` |
+| `== !=` | `a -> a -> Bool` | requires `Eq a` |
+| `< <= > >=` | `a -> a -> Bool` | requires `Ord a` |
+
+Both operands of an operator must have the same type, and no numeric
+conversion takes place. Integer arithmetic is checked (§7.3). As an
+operator value, `(+)` (and likewise `(-)`, `(*)` and `(/)`) has type
+`Int -> Int -> Int`. A plain lambda `fun a -> fun b -> a + b` also defaults to `Int`,
+even under a `Float` annotation. For `Float`, use a section such as
+`(+ 1.5)`.
+
+### 8.2 Precedence and associativity
+
+From tightest to loosest binding:
+
+| Level | Operators | Associativity |
+|-------|-----------|---------------|
+| highest | application, `.` projection | left |
+| 9 | undeclared user operators | left |
+| 7 | `*` `/` | left |
+| 6 | `+` `-` | left |
+| 4 | `==` `!=` `<` `<=` `>` `>=` | none |
+
+An infix chain is resolved by the Haskell 2010 rule. A chain is a
+parse error when it mixes two operators of the same precedence that
+do not share the same associativity, or when it chains a
+non-associative operator, as in `a < b < c`.
+
+### 8.3 User-defined operators
+
+An operator is a maximal run of the characters
+`! # $ % & * + / < = > ? @ \ ^ | ~ :` and `-`. A `-` joins an
+operator only when a digit or another `-` does not follow it, so
+`--` always starts a comment. `.` is never an operator character.
+The spellings `=`, `->`, `<-`, `=>`, `|`, `:`, `\`, `@`, `~` and
+every spelling that starts with `:` are reserved.
+
+- `let (op) = e;` defines an operator. Class method signatures and
+  instance methods also accept `(op)` names.
+- `(op)` is the operator used as a value. This form also works for the
+  built-in operators, and `(==)` keeps its `Eq` constraint.
+- `` a `f` b `` applies the identifier `f` as an infix operator.
+- `a op b` means `(op) a b`. An undefined operator or name is
+  rejected before type checking: in file mode the module linker
+  reports `module error: <m> uses <x>, which is not in scope`; in the
+  REPL it is the type error `Unbound variable: <x>`.
+
+### 8.4 Fixity declarations
+
 ```
-∅ ⊢ 4 ⇓ Int(4)
-∅ ⊢ 5 ⇓ Int(5)
-∅ ⊢ 4 * 5 ⇓ Int(20)
-∅ ⊢ 3 ⇓ Int(3)
-∅ ⊢ 3 + 20 ⇓ Int(23)
-```
-
-**Result:** `23`
-
-#### 5.3.2 Conditional Expression
-
-```parlang
-if 10 > 5 then 1 else 0
-```
-
-**Evaluation:**
-```
-∅ ⊢ 10 ⇓ Int(10)
-∅ ⊢ 5 ⇓ Int(5)
-∅ ⊢ 10 > 5 ⇓ Bool(true)
-∅ ⊢ 1 ⇓ Int(1)
-∅ ⊢ if Bool(true) then 1 else 0 ⇓ Int(1)
-```
-
-**Result:** `1`
-
-#### 5.3.3 Let Binding with Shadowing
-
-```parlang
-let x = 5 in let x = x + 1 in x * 2
-```
-
-**Evaluation:**
-```
-∅ ⊢ 5 ⇓ Int(5)
-Γ₁ = [x ↦ Int(5)]
-Γ₁ ⊢ x ⇓ Int(5)
-Γ₁ ⊢ 1 ⇓ Int(1)
-Γ₁ ⊢ x + 1 ⇓ Int(6)
-Γ₂ = [x ↦ Int(6)]
-Γ₂ ⊢ x ⇓ Int(6)
-Γ₂ ⊢ 2 ⇓ Int(2)
-Γ₂ ⊢ x * 2 ⇓ Int(12)
-```
-
-**Result:** `12`
-
-#### 5.3.4 Function with Closure
-
-```parlang
-let y = 10 in let f = fun x -> x + y in let y = 20 in f 5
-```
-
-**Evaluation:**
-```
-∅ ⊢ 10 ⇓ Int(10)
-Γ₁ = [y ↦ Int(10)]
-Γ₁ ⊢ fun x -> x + y ⇓ Closure(x, x + y, Γ₁)
-Γ₂ = [y ↦ Int(10), f ↦ Closure(x, x + y, Γ₁)]
-Γ₂ ⊢ 20 ⇓ Int(20)
-Γ₃ = [y ↦ Int(20), f ↦ Closure(x, x + y, Γ₁)]
-Γ₃ ⊢ f ⇓ Closure(x, x + y, Γ₁)
-Γ₃ ⊢ 5 ⇓ Int(5)
-Γ₄ = Γ₁[x ↦ Int(5)] = [y ↦ Int(10), x ↦ Int(5)]
-Γ₄ ⊢ x + y ⇓ Int(15)
-```
-
-**Result:** `15` (uses `y = 10` from closure, not `y = 20` from caller)
-
-#### 5.3.5 Currying
-
-```parlang
-let add = fun x -> fun y -> x + y in let add5 = add 5 in add5 10
-```
-
-**Evaluation:**
-```
-∅ ⊢ fun x -> fun y -> x + y ⇓ Closure(x, fun y -> x + y, ∅)
-Γ₁ = [add ↦ Closure(x, fun y -> x + y, ∅)]
-Γ₁ ⊢ add 5 ⇓ Closure(y, x + y, [x ↦ Int(5)])
-Γ₂ = [add ↦ ..., add5 ↦ Closure(y, x + y, [x ↦ Int(5)])]
-Γ₂ ⊢ add5 10 ⇓ Int(15)
-```
-
-**Result:** `15`
-
-#### 5.3.6 Tuples
-
-**Tuple Construction:**
-
-```parlang
-(1, 2, 3)
+fixity ::= ("infixl" | "infixr" | "infix") DIGIT op { "," op } ";"
+op     ::= operator | "`" ident "`"
 ```
 
-**Evaluation:**
-```
-∅ ⊢ 1 ⇓ Int(1)
-∅ ⊢ 2 ⇓ Int(2)
-∅ ⊢ 3 ⇓ Int(3)
-────────────────────────────────
-∅ ⊢ (1, 2, 3) ⇓ Tuple([Int(1), Int(2), Int(3)])
-```
-
-**Result:** `(1, 2, 3)`
-
-**Tuple Projection:**
+A fixity declaration is a top-level item. It applies to the whole
+file, including uses that appear before it. Each operator may be
+declared at most once per file. The built-in operators cannot be
+redeclared. In the REPL, fixities persist across inputs, and a later
+declaration of the same operator replaces the earlier one. When a
+module imports an operator into unqualified scope, the operator's
+fixity comes with it. A module's own definition of an operator
+shadows an imported operator of the same name, together with its
+fixity. Example (from `examples/operators.par`):
 
 ```parlang
-(10, 20).0
+infixl 1 |>;
+infixl 6 `minus`;
+let (|>) = fun x -> fun f -> f x;
+let minus = fun a -> fun b -> a - b;
+let piped = 3 |> (+ 1) |> (* 10);
+let backtick = 10 `minus` 2 * 3;
+piped + backtick
 ```
 
-**Evaluation:**
-```
-∅ ⊢ (10, 20) ⇓ Tuple([Int(10), Int(20)])
-0 < 2 (bounds check)
-───────────────────────────────────────
-∅ ⊢ (10, 20).0 ⇓ Int(10)
-```
+This prints `44`. Because `*` binds more tightly than `minus`,
+`backtick` evaluates to `4`, and `piped` evaluates to `40`.
 
-**Result:** `10`
+### 8.5 Sections
 
-**Chained Projection:**
-
-```parlang
-((1, 2), (3, 4)).0.1
-```
-
-**Evaluation:**
-```
-∅ ⊢ ((1, 2), (3, 4)) ⇓ Tuple([Tuple([Int(1), Int(2)]), Tuple([Int(3), Int(4)])])
-∅ ⊢ ((1, 2), (3, 4)).0 ⇓ Tuple([Int(1), Int(2)])
-∅ ⊢ ((1, 2), (3, 4)).0.1 ⇓ Int(2)
-```
-
-**Result:** `2`
-
-**Tuple Pattern Matching:**
-
-```parlang
-match (10, 20) with
-| (0, 0) -> 0
-| (x, y) -> x + y
-```
-
-**Evaluation:**
-```
-∅ ⊢ (10, 20) ⇓ Tuple([Int(10), Int(20)])
-Pattern (0, 0) does not match Tuple([Int(10), Int(20)])
-Pattern (x, y) matches: Γ₁ = [x ↦ Int(10), y ↦ Int(20)]
-Γ₁ ⊢ x + y ⇓ Int(30)
-──────────────────────────────────────────
-∅ ⊢ match (10, 20) with ... ⇓ Int(30)
-```
-
-**Result:** `30`
-
-### 5.4 Tuple Evaluation Rules
-
-#### 5.4.1 Tuple Construction
+A section is a partially applied operator written in parentheses:
 
 ```
-Γ ⊢ e₁ ⇓ v₁    Γ ⊢ e₂ ⇓ v₂    ...    Γ ⊢ eₙ ⇓ vₙ
-───────────────────────────────────────────────  [E-TUPLE]
-Γ ⊢ (e₁, e₂, ..., eₙ) ⇓ Tuple([v₁, v₂, ..., vₙ])
+(op e)   ==>  fun y -> y op e
+(e op)   ==>  fun y -> e op y
 ```
 
-**Empty Tuple:**
-```
-─────────────────  [E-TUPLE-EMPTY]
-Γ ⊢ () ⇓ Tuple([])
-```
-
-#### 5.4.2 Tuple Projection
-
-```
-Γ ⊢ e ⇓ Tuple([v₀, v₁, ..., vₙ])    i < n
-──────────────────────────────────────────  [E-PROJ]
-Γ ⊢ e.i ⇓ vᵢ
-```
-
-**Error Cases:**
-- If `e` does not evaluate to a tuple: `TypeError("Tuple projection requires a tuple")`
-- If `i >= n`: `IndexOutOfBounds("Tuple index i out of bounds for tuple of size n")`
-
-#### 5.4.3 Tuple Pattern Matching
-
-```
-Γ ⊢ e ⇓ Tuple([v₁, v₂, ..., vₙ])
-match_pattern((p₁, p₂, ..., pₙ), Tuple([v₁, v₂, ..., vₙ]), Γ) = Γ'
-Γ' ⊢ e_result ⇓ v
-───────────────────────────────────────────────────────────────  [E-MATCH-TUPLE]
-Γ ⊢ match e with | (p₁, p₂, ..., pₙ) -> e_result ⇓ v
-```
-
-**Pattern Matching Algorithm:**
-```
-match_pattern((p₁, ..., pₙ), Tuple([v₁, ..., vₙ]), Γ):
-  1. Check length: n_patterns == n_values, else fail
-  2. For each (pᵢ, vᵢ):
-     - If pᵢ is literal: check vᵢ == pᵢ, else fail
-     - If pᵢ is variable x: extend Γ with x ↦ vᵢ
-     - If pᵢ is wildcard _: continue
-     - If pᵢ is tuple pattern: recurse
-  3. Return extended environment Γ'
-```
-
----
-
-## 6. Operator Precedence and Associativity
-
-### 6.1 Precedence Table
-
-Constructs are listed from **highest** to **lowest** precedence. Infix
-operators use precedence levels 0 to 9 (higher binds tighter), as in
-Haskell; projection and function application bind tighter than every
-infix operator, and `fun`, `if` and `let` extend as far right as
-possible.
-
-| Level | Operators | Associativity | Description |
-|-------|-----------|---------------|-------------|
-| 11 | `.` (tuple and field projection) | Left | `t.0.1` = `(t.0).1` |
-| 10 | Function application (juxtaposition) | Left | `f x y` = `(f x) y` |
-| 9 | User operators without a fixity declaration | Left | `a <+> b <+> c` = `(a <+> b) <+> c` |
-| 7 | `*` `/` | Left | Multiplicative |
-| 6 | `+` `-` | Left | Additive |
-| 4 | `==` `!=` `<` `<=` `>` `>=` | Non-associative | Comparison |
-| 0-9 | Declared user operators | As declared | `infixr 5 ++;` |
-| 0 or less | `fun` `->`, `if` `then` `else`, `let` `=` `in` | - | Lowest |
-
-Two adjacent operators of equal precedence must both be left- or both
-right-associative; otherwise the chain is a parse error and needs
-parentheses.
-
-### 6.2 Associativity Rules
-
-#### 6.2.1 Left Associative
-
-Binary operators at the same precedence level associate left-to-right:
-
-```parlang
-a + b + c     ≡  (a + b) + c
-a * b * c     ≡  (a * b) * c
-t.0.1         ≡  (t.0).1
-f x y         ≡  (f x) y
-```
-
-#### 6.2.2 Non-Associative
-
-Comparison operators do not chain:
-
-```parlang
-a < b < c     ≡  parse error
-a == b == c   ≡  parse error
-```
-
-To compare multiple values, use explicit conjunctions:
-
-```parlang
-(a < b) == (b < c)
-```
-
-#### 6.2.3 Right Associative
-
-Function arrows associate right-to-left:
-
-```parlang
-fun x -> fun y -> x + y   ≡  fun x -> (fun y -> x + y)
-```
-
-Operators declared `infixr` associate to the right as well: after
-`infixr 5 ++;`, `a ++ b ++ c` means `a ++ (b ++ c)`.
-
-### 6.3 Precedence Examples
-
-#### Example 1: Arithmetic and Application
-
-```parlang
-f x + 1
-```
-
-**Parsed as:** `(f x) + 1`  
-**Not:** `f (x + 1)`
-
-Application binds tighter than addition.
-
-#### Example 2: Multiplication and Addition
-
-```parlang
-2 + 3 * 4
-```
-
-**Parsed as:** `2 + (3 * 4)`  
-**Result:** `14`
-
-#### Example 3: Application is Left-Associative
-
-```parlang
-f x y
-```
-
-**Parsed as:** `(f x) y`
-
-This enables currying: if `f` returns a function, it's applied to `y`.
-
-#### Example 4: Comparison and Arithmetic
-
-```parlang
-x + 1 > y * 2
-```
-
-**Parsed as:** `(x + 1) > (y * 2)`
-
-Arithmetic has higher precedence than comparison.
-
-#### Example 5: Let and If
-
-```parlang
-let x = 5 in if x > 0 then x else 0
-```
-
-**Parsed as:** `let x = 5 in (if x > 0 then x else 0)`
-
-Let binding has the lowest precedence.
-
----
-
-## 7. Scoping Rules
-
-### 7.1 Lexical Scoping
-
-ParLang uses **lexical scoping** (also called static scoping):
-
-- Variable references resolve to the **nearest enclosing** binding in the source code
-- Function closures capture their **definition environment**, not call environment
-
-### 7.2 Binding Visibility
-
-#### 7.2.1 Let Bindings
-
-The scope of a variable bound by `let x = e₁ in e₂` is:
-
-- **Visible in:** `e₂` (the body)
-- **Not visible in:** `e₁` (the value expression)
-
-**Example:**
-```parlang
-let x = x + 1 in x   # Error: x not in scope in RHS
-```
-
-To reference a previous binding, shadow explicitly:
-```parlang
-let x = 5 in let x = x + 1 in x   # OK: inner x shadows outer
-```
-
-#### 7.2.2 Function Parameters
-
-The parameter `x` in `fun x -> e` is:
-
-- **Visible in:** `e` (the function body)
-- **Shadows** any outer binding of `x`
-
-**Example:**
-```parlang
-let x = 10 in fun x -> x + 1   # Inner x shadows outer x
-```
-
-### 7.3 Shadowing
-
-Inner bindings **shadow** (hide) outer bindings of the same name:
-
-```parlang
-let x = 1 in
-  let x = 2 in
-    let x = 3 in
-      x   # Refers to the innermost x (3)
-```
-
-**Formal Rule:** In environment `Γ[x ↦ v₁][x ↦ v₂]`, lookup of `x` returns `v₂`.
-
-### 7.4 Closure Capture
-
-Functions capture their **lexical environment** at definition time:
-
-```parlang
-let x = 10 in
-  let f = fun y -> x + y in
-    let x = 20 in
-      f 5   # Returns 15, not 25
-```
-
-**Explanation:**
-- `f` is defined when `x = 10`
-- `f` captures the environment `[x ↦ 10]`
-- When called, `f` uses its captured environment
-- The later binding `x = 20` does not affect `f`
-
-### 7.5 Scope Diagrams
-
-#### Example: Nested Let Bindings
-
-```parlang
-let a = 1 in
-  let b = a + 1 in
-    let c = b + 1 in
-      a + b + c
-```
-
-**Scope nesting:**
-```
-┌─ a = 1
-│  ┌─ b = 2 (uses a)
-│  │  ┌─ c = 3 (uses b)
-│  │  │  Result: 1 + 2 + 3 = 6
-│  │  └─
-│  └─
-└─
-```
-
-#### Example: Function Closure
-
-```parlang
-let x = 5 in
-  let f = fun y -> x + y in
-    let x = 10 in
-      f 3
-```
-
-**Scope analysis:**
-```
-┌─ x = 5
-│  ┌─ f = Closure(y, x + y, [x ↦ 5])  ← Captures x = 5
-│  │  ┌─ x = 10  ← New binding, doesn't affect f
-│  │  │  f 3 → evaluates in [x ↦ 5, y ↦ 3]
-│  │  │  Result: 5 + 3 = 8
-│  │  └─
-│  └─
-└─
-```
-
----
-
-## 8. Evaluation Order
-
-### 8.1 Evaluation Strategy
-
-ParLang uses **eager evaluation** (also called **strict evaluation** or **call-by-value**):
-
-- Expressions are evaluated as soon as they are bound
-- Arguments to functions are fully evaluated before the function is applied
-- Subexpressions are evaluated before their containing expressions
-
-### 8.2 Order of Evaluation
-
-#### 8.2.1 Binary Operations
-
-For `e₁ op e₂`:
-
-1. Evaluate `e₁` to `v₁`
-2. Evaluate `e₂` to `v₂`
-3. Apply operator to `v₁` and `v₂`
-
-**Example:**
-```parlang
-(print 1) + (print 2)   # If print existed, would print 1, then 2
-```
-
-#### 8.2.2 Function Application
-
-For `e₁ e₂`:
-
-1. Evaluate `e₁` to a closure
-2. Evaluate `e₂` to `v`
-3. Apply closure to `v`
-
-**Example:**
-```parlang
-let f = fun x -> x + 1 in f (3 + 4)
-```
-
-**Evaluation order:**
-1. Evaluate `fun x -> x + 1` → `Closure(...)`
-2. Bind `f`
-3. Evaluate `f` → `Closure(...)`
-4. Evaluate `3 + 4` → `Int(7)`  ← Argument evaluated before application
-5. Apply closure to `Int(7)`
-6. Evaluate `x + 1` in `[x ↦ 7]` → `Int(8)`
-
-#### 8.2.3 Conditionals (Short-Circuit)
-
-For `if e₁ then e₂ else e₃`:
-
-1. Evaluate `e₁` to `v₁`
-2. If `v₁` is `true`, evaluate `e₂` (skip `e₃`)
-3. If `v₁` is `false`, evaluate `e₃` (skip `e₂`)
-
-**Example:**
-```parlang
-if true then 1 else (1 / 0)   # OK: else branch not evaluated
-if false then (1 / 0) else 2  # OK: then branch not evaluated
-```
-
-#### 8.2.4 Let Bindings
-
-For `let x = e₁ in e₂`:
-
-1. Evaluate `e₁` to `v₁`
-2. Bind `x` to `v₁`
-3. Evaluate `e₂` in extended environment
-
-**Example:**
-```parlang
-let x = 2 + 3 in x * x   # Evaluates 2 + 3 before binding x
-```
-
-### 8.3 Evaluation vs. Binding
-
-- **Function definition** does **not** evaluate the body:
-  ```parlang
-  fun x -> 1 / 0   # OK: body not evaluated until application
-  ```
-
-- **Function application** evaluates the body:
-  ```parlang
-  (fun x -> 1 / 0) 5   # Error: DivisionByZero
-  ```
-
-### 8.4 Evaluation Termination
-
-Evaluation **may not terminate** if:
-
-- Infinite recursion occurs (no tail call optimization):
-  ```parlang
-  let rec = fun x -> rec x in rec 0   # Infinite loop (if rec were supported)
-  ```
-
-- Division by zero raises an error:
-  ```parlang
-  1 / 0   # EvalError::DivisionByZero
-  ```
-
-**Note:** ParLang provides built-in recursion via `rec`, written as `rec name -> fun ... -> ...`. Direct self-recursion in tail position is optimized by the tail-call loop and runs in constant stack space; see Appendix C.4. Non-tail recursion may still fail to terminate.
-
----
-
-## 9. Formal Grammar
-
-### 9.1 Context-Free Grammar
-
-```bnf
-<program>     ::= <expr>
-
-<expr>        ::= <cmp-expr>
-
-<cmp-expr>    ::= <add-expr>
-                | <add-expr> <cmp-op> <add-expr>
-
-<add-expr>    ::= <mul-expr>
-                | <add-expr> "+" <mul-expr>
-                | <add-expr> "-" <mul-expr>
-
-<mul-expr>    ::= <app-expr>
-                | <mul-expr> "*" <app-expr>
-                | <mul-expr> "/" <app-expr>
-
-<app-expr>    ::= <primary-expr>
-                | <app-expr> <primary-expr>
-
-<primary-expr> ::= <atom>
-                 | <let-expr>
-                 | <if-expr>
-                 | <fun-expr>
-
-<atom>        ::= <integer>
-                | <boolean>
-                | <identifier>
-                | "(" <expr> ")"
-
-<let-expr>    ::= "let" <identifier> "=" <expr> "in" <expr>
-
-<if-expr>     ::= "if" <expr> "then" <expr> "else" <expr>
-
-<fun-expr>    ::= "fun" <identifier> "->" <expr>
-
-<cmp-op>      ::= "==" | "!=" | "<" | "<=" | ">" | ">="
-
-<integer>     ::= ["-"] <digit>+
-<boolean>     ::= "true" | "false"
-<identifier>  ::= <letter> (<letter> | <digit> | "_")*
-<letter>      ::= "a" | ... | "z" | "A" | ... | "Z"
-<digit>       ::= "0" | ... | "9"
-```
-
-### 9.2 Operator Precedence Grammar
-
-The grammar encodes precedence through hierarchical nesting:
-
-```
-expr          (lowest precedence)
-  └─ infix_expr     (operator chain resolved by fixity: 4 comparisons,
-                     6 + -, 7 * /, 9 undeclared user operators)
-              └─ app_expr (function application)
-                  └─ primary (atoms, let, if, fun)
-                                (highest precedence)
-```
-
-### 9.3 Abstract Syntax Tree
-
-```rust
-Expr ::= Int(i64)
-       | Bool(bool)
-       | Var(String)
-       | BinOp(BinOp, Box<Expr>, Box<Expr>)
-       | If(Box<Expr>, Box<Expr>, Box<Expr>)
-       | Let(String, Option<TypeAnnotation>, Box<Expr>, Box<Expr>)
-       | Fun(String, Option<TypeAnnotation>, Box<Expr>)
-       | App(Box<Expr>, Box<Expr>)
-
-BinOp ::= Add | Sub | Mul | Div
-        | Eq | Neq | Lt | Le | Gt | Ge
-
-Value ::= Int(i64)
-        | Bool(bool)
-        | Closure(String, Expr, Environment)
-
-Environment = HashMap<String, Value>
-```
-
----
-
-## 10. Visual Specifications
-
-### 10.1 Syntax Railroad Diagrams
-
-#### Expression
-
-```mermaid
-graph LR
-    Start([Start]) --> Expr[Expression]
-    Expr --> CmpExpr[Comparison Expression]
-    CmpExpr --> End([End])
-```
-
-#### Comparison Expression
-
-```mermaid
-graph LR
-    Start([Start]) --> AddExpr1[Additive Expr]
-    AddExpr1 --> CmpOp{Comparison Op?}
-    CmpOp -->|Yes| Op["== != < <= > >="]
-    Op --> AddExpr2[Additive Expr]
-    AddExpr2 --> End([End])
-    CmpOp -->|No| End
-```
-
-#### Additive Expression
-
-```mermaid
-graph LR
-    Start([Start]) --> MulExpr1[Multiplicative Expr]
-    MulExpr1 --> Loop{+/- ?}
-    Loop -->|Yes| Op["+ or -"]
-    Op --> MulExpr2[Multiplicative Expr]
-    MulExpr2 --> Loop
-    Loop -->|No| End([End])
-```
-
-#### Application Expression
-
-```mermaid
-graph LR
-    Start([Start]) --> Primary1[Primary Expr]
-    Primary1 --> Loop{More Args?}
-    Loop -->|Yes| Primary2[Primary Expr]
-    Primary2 --> Loop
-    Loop -->|No| End([End])
-```
-
-#### Primary Expression
-
-```mermaid
-graph LR
-    Start([Start]) --> Choice{Expression Type}
-    Choice -->|Atom| Atom["Integer/Bool/Var/'(' expr ')'"]
-    Choice -->|Let| Let["let x = e1 in e2"]
-    Choice -->|If| If["if e1 then e2 else e3"]
-    Choice -->|Fun| Fun["fun x -> e"]
-    Atom --> End([End])
-    Let --> End
-    If --> End
-    Fun --> End
-```
-
-### 10.2 Type Hierarchy
-
-```mermaid
-graph TB
-    Value[Value Type]
-    Value --> Int["Int<br/>(i64)"]
-    Value --> Bool["Bool<br/>(true/false)"]
-    Value --> Fn["Function<br/>(τ₁ → τ₂)"]
-    
-    Fn --> Closure["Closure<br/>(param, body, env)"]
-    
-    style Value fill:#e1f5ff
-    style Int fill:#d4edda
-    style Bool fill:#d4edda
-    style Fn fill:#fff3cd
-    style Closure fill:#f8d7da
-```
-
-### 10.3 Scoping Visualization
-
-#### Let Binding Scope
-
-```mermaid
-graph TB
-    subgraph "let x = e1 in e2"
-        E1["e1<br/>(x not visible)"]
-        Bind["Bind x"]
-        E2["e2<br/>(x visible)"]
-        
-        E1 --> Bind
-        Bind --> E2
-    end
-    
-    style E1 fill:#ffebee
-    style Bind fill:#e3f2fd
-    style E2 fill:#e8f5e9
-```
-
-#### Function Closure Scope
-
-```mermaid
-graph TB
-    subgraph "Closure Capture"
-        DefEnv["Definition Environment<br/>Γ_def"]
-        FunDef["fun x -> body"]
-        Closure["Closure(x, body, Γ_def)"]
-        
-        DefEnv -.->|captures| FunDef
-        FunDef --> Closure
-    end
-    
-    subgraph "Function Application"
-        Closure2["Closure(x, body, Γ_def)"]
-        Arg["Argument: v"]
-        ExtEnv["Γ_def[x ↦ v]"]
-        Eval["Evaluate body"]
-        
-        Closure2 --> ExtEnv
-        Arg --> ExtEnv
-        ExtEnv --> Eval
-    end
-    
-    Closure -.->|later| Closure2
-    
-    style DefEnv fill:#fff3cd
-    style Closure fill:#d1ecf1
-    style ExtEnv fill:#d4edda
-    style Eval fill:#cfe2ff
-```
-
-#### Shadowing Example
-
-```mermaid
-graph TB
-    subgraph "Environment Stack"
-        E0["∅<br/>(empty)"]
-        E1["x ↦ 1"]
-        E2["x ↦ 1<br/>y ↦ 2"]
-        E3["x ↦ 1<br/>y ↦ 2<br/>x ↦ 3<br/>(shadows)"]
-        
-        E0 --> E1
-        E1 --> E2
-        E2 --> E3
-    end
-    
-    Lookup["lookup(x)"]
-    E3 -.->|returns 3| Lookup
-    
-    style E0 fill:#f8f9fa
-    style E1 fill:#e7f3ff
-    style E2 fill:#d0e9ff
-    style E3 fill:#b3d9ff
-    style Lookup fill:#fff3cd
-```
-
-### 10.4 Evaluation Strategy
-
-#### Call-by-Value Evaluation
-
-```mermaid
-graph TB
-    Start([Function Call: f e]) --> EvalF[Evaluate f]
-    EvalF --> CheckF{f is Closure?}
-    CheckF -->|No| Error1[TypeError]
-    CheckF -->|Yes| EvalArg[Evaluate e]
-    EvalArg --> GetVal[e ⇓ v]
-    GetVal --> ExtendEnv[Extend closure env<br/>with param ↦ v]
-    ExtendEnv --> EvalBody[Evaluate body<br/>in extended env]
-    EvalBody --> Result([Return result])
-    
-    style Start fill:#e3f2fd
-    style EvalF fill:#fff3cd
-    style EvalArg fill:#fff3cd
-    style ExtendEnv fill:#e8f5e9
-    style EvalBody fill:#f3e5f5
-    style Result fill:#e1f5ff
-    style Error1 fill:#ffcdd2
-```
-
-#### Conditional Evaluation (Short-Circuit)
-
-```mermaid
-graph TB
-    Start([if cond then e1 else e2]) --> EvalCond[Evaluate cond]
-    EvalCond --> CheckBool{cond is Bool?}
-    CheckBool -->|No| Error1[TypeError]
-    CheckBool -->|Yes| CheckVal{cond = true?}
-    CheckVal -->|Yes| EvalThen[Evaluate e1<br/>Skip e2]
-    CheckVal -->|No| EvalElse[Evaluate e2<br/>Skip e1]
-    EvalThen --> Result([Return result])
-    EvalElse --> Result
-    
-    style Start fill:#e3f2fd
-    style EvalCond fill:#fff3cd
-    style EvalThen fill:#c8e6c9
-    style EvalElse fill:#ffccbc
-    style Result fill:#e1f5ff
-    style Error1 fill:#ffcdd2
-```
-
-### 10.5 Operator Precedence Diagram
-
-```mermaid
-graph TB
-    Program["Program"] --> Expr["Expression"]
-    Expr --> Infix["Infix chain<br/>(resolved by fixity, levels 0-9)"]
-    Infix --> App["Application<br/>(juxtaposition)"]
-    App --> Primary["Primary<br/>(atoms, let, if, fun)<br/>Highest"]
-    
-    style Program fill:#e3f2fd
-    style Expr fill:#f3e5f5
-    style Infix fill:#fff9c4
-    style App fill:#ffccbc
-    style Primary fill:#d7ccc8
-```
-
-### 10.6 Complete Evaluation Flow
+The variable `y` cannot be written in source code. Sections work
+for built-in, user and backtick operators, as in `(+ 1)`, `(10 -)`
+and `` (`minus` 2) ``. The section operator must bind more loosely
+than every operator inside `e`. `(a * b +)` is valid, but
+`(a + b *)` is an error. A section cannot be a tuple element. Because
+the language has no unary minus, `(- e)` is not a section, and
+`(-1)` is the literal minus one.
+
+## 9. Scoping and Evaluation Order
+
+### 9.1 Lexical scope and shadowing
+
+Every binder (`let`, `fun`, `rec` and pattern variables) is visible
+only inside its own scope. An inner binding of a name shadows an
+outer one for the extent of the inner scope. The outer binding is
+unchanged and becomes visible again after that scope ends.
+
+### 9.2 Top-level declaration scope
+
+The top-level declarations of a file are processed in order. A
+top-level value is visible to the declarations that follow it and to
+the body expression. A reference that appears before a name is
+defined does not see that definition. It resolves to an imported
+name, then to the prelude, and then to a built-in name, or else it
+is rejected as not in scope (§8.3). A recursive function must use
+`rec` to
+refer to itself (§7.5).
+
+### 9.3 Evaluation order
+
+Evaluation is strict. The following orders are fixed:
+
+- An application evaluates the function first and then the arguments
+  from left to right.
+- A built-in operator evaluates its left operand before its right
+  operand. Neither operator short-circuits.
+- `let x = e1 in e2` evaluates `e1` completely before `e2`.
+- `if` evaluates the condition and then only the chosen branch.
+- `match` evaluates the scrutinee once and then only one arm.
+- Tuple elements and record fields are evaluated in the order they
+  are written.
+- Top-level declarations are evaluated in the order they are written,
+  before the body.
+
+Because the language has no side effects other than errors and
+non-termination, these rules only decide which error occurs first,
+or whether evaluation terminates at all.
+
+### 9.4 Non-termination
+
+A program may fail to terminate. Unbounded recursion outside tail
+position stops with `recursion limit exceeded` (§7.5). Unbounded
+recursion in tail position runs in constant evaluator depth and so
+never stops. For example, `(rec loop -> fun x -> loop x) 0` is well
+typed, but evaluating it loops forever.
+
+## 10. Program Output
+
+### 10.1 What is printed
+
+When a program has a body expression, the interpreter prints the
+`show` text of the body's value, followed by a newline. The surface
+evaluator and the Core machine (`--core`) print the same bytes.
+
+Values of type `Int`, `Bool`, `Char`, `Float`, `()` and `Ordering` are
+printed natively. Tuples and non-empty records whose components can be
+printed natively are printed natively too. Record fields are printed in
+sorted order. For every other type the interpreter prints the result of
+`show body`. That result is a string, so it is printed with its quotes.
+
+| Body | Printed |
+|------|---------|
+| `1 == 2` | `false` |
+| `(-1, 2.0, '\n', ())` | `(-1, 2.0, '\n', ())` |
+| `{b: true, a: 1}` | `{a: 1, b: true}` |
+| `"hi"` | `"hi"` |
+| `show 42` | `"42"` |
+
+### 10.2 Defaulting for output
+
+The result type may still contain type variables that are constrained
+only by `Show`, `Eq` or `Ord`. These variables default to `()`, so the
+result can still be printed. For example, the body `Nil` prints `[]`,
+and `(Nil, None)` prints `([], None)`.
+
+### 10.3 Results that cannot be printed
+
+The interpreter checks that the result can be printed before it
+evaluates anything. The check fails with a type error in these cases:
+
+- The result is a function, or a type without a `Show` instance. The
+  error is `no instance for Show ...`.
+- The program defines no string type, i.e. no one-parameter data type
+  with the `Cons` and `Nil` constructors. The error text starts with
+  `show needs a string type: ...`. This error can only occur when the
+  implicit prelude is not in scope (see §6).
+
+### 10.4 REPL output
+
+The REPL reads one input at a time. If the input ends in a body
+expression, the REPL prints the line `Type: <type>` and then the
+printed value from §10.1. If the input contains only declarations, the
+REPL keeps them for later inputs and prints `Declarations added.`.
+
+### 10.5 Trace output
+
+`parlang trace <file>` runs the program on the Core CEK machine and
+prints its reduction steps, followed by the line `result: <show text>`.
+`--fuel N` limits the number of machine steps (default 10000). When the
+limit is reached, the error is `trace error: step limit of N exceeded`.
+With `--raw`, every raw machine step is printed instead of the reduction
+view.
+
+## 11. Errors
+
+### 11.1 Error phases and printed prefixes
+
+In file mode, an error is printed as a single line on standard error,
+and the process exits with status 1. Each phase uses its own prefix:
+
+| Phase | File mode prefix | REPL prefix |
+|-------|------------------|-------------|
+| Parsing | `Parse error:` | `Parse error:` |
+| Module loading, linking | `module error:` | `Module error:` |
+| Type checking | `type error:` | `Type error:` |
+| Surface evaluation | `Error:` | `Evaluation error:` |
+| `--core` evaluation | `eval error:` | `eval error:` |
+
+If the root file has an explicit `import`, a parse error in any
+module is printed as `module error: in module <m>: ...`. With `--core`, internal
+phase failures can also appear: `dictionary insertion error:`,
+`elaboration error:` and `lint error:`. If a program type checks, these
+indicate an interpreter bug.
+
+### 11.2 Type errors
+
+The following table lists common type error messages. Placeholders are
+shown in angle brackets.
+
+| Error | Example message |
+|-------|-----------------|
+| Unbound variable | `Unbound variable: <x>` |
+| Unification | `Cannot unify types: <t1> and <t2>` |
+| Occurs check | `Occurs check failed: t<n> occurs in <t>` |
+| Missing instance | `no instance for <C> <T>` |
+| Ambiguity | `ambiguous type variable in constraint <c>` |
+| Duplicate class | `Duplicate class: <C>` |
+| Duplicate instance | `Duplicate instance: <i>` |
+| Missing method | `Instance <i> does not define method '<m>'` |
+| Unknown class | `Unknown class: <C>` |
+| Incomplete match | `Non-exhaustive match: missing <p>, ...` |
+| Tuple index | `Tuple index <i> out of bounds for tuple of arity <n>` |
+| Not a tuple | `Expected tuple type, got <t>` |
+| Missing field | `Field '<f>' not found. Available fields: [...]` |
+| Not a record | `Expected record type, got <t>` |
+| Unknown constructor | `Unknown constructor: <K>` |
+| Constructor arity | `Constructor '<K>' expects <n> arguments, but got <m>` |
+| Duplicate type | `Duplicate type name: <T>` |
+| Duplicate constructor | `Duplicate constructor: <K>` |
+| Alias cycle | `Type alias cycle detected: <A> -> <B>` |
+| Kind mismatch | `Kind mismatch for <t>: expected kind <k>, found <k'>` |
+| Deriving | `cannot derive <C> for <T>: <reason>` |
+
+In file mode an unknown name is reported earlier, by the module
+linker (`<m> uses <x>, which is not in scope`, §11.3); the
+`Unbound variable` error appears in the REPL.
+
+### 11.3 Module errors
+
+The module loader (see §6) reports these errors after the
+`module error:` prefix:
+
+- `module "<p>" imported by <m> was not found (searched: ...)`
+- `cannot read module <m>: <reason>`
+- `in module <m>: <parse error>`
+- `import cycle: <a> -> <b> -> ...`
+- `conflicting fixities for operator <op> imported into <m>`
+- `<m> imports <x> from <n>, which does not export it`
+- `module <m> exports <x>, which is not in scope`
+- `module <m> exports module <A>, but no import is aliased <A>`
+- `module <m> exports <x>, which names entities from more than one module`
+- `<m> uses <x>, which is not in scope`
+- `<m> uses <x>, which is ambiguous between imports`
+- `<m> uses qualifier <A>, but no import is aliased <A>`
+- `<m> redefines <x>, which an import provides`
+
+### 11.4 Evaluation errors
+
+Type checking rejects most faulty programs before they run. The
+following errors can still occur at run time:
+
+| Error | Message |
+|-------|---------|
+| Division by zero (Int or Float) | `Division by zero` |
+| Integer overflow | `Type error: Integer overflow in addition` |
+| Evaluator recursion too deep | `recursion limit exceeded` |
+
+Subtraction, multiplication and division report
+`Integer overflow in subtraction`, `... in multiplication` and
+`... in division`. In file mode the line reads
+`Error: Type error: Integer overflow in addition`; with `--core` the
+messages come from the Core machine, for example
+`eval error: integer division by zero`. Some other evaluation errors also exist, such as an
+unbound variable, a missing field, an unknown constructor or a failed
+pattern match. These can only occur if an internal invariant is
+violated, because the type checker rules them out (see §4 and §7).
+
+## 12. Diagrams
+
+### 12.1 Processing pipeline
 
 ```mermaid
 flowchart TD
-    Source["Source Code"] --> Parse["Parser"]
-    Parse --> AST["Abstract Syntax Tree"]
-    AST --> Eval["Evaluator"]
-    
-    subgraph "Evaluation"
-        Eval --> CheckExpr{Expression Type}
-        CheckExpr -->|Literal| ReturnVal[Return Value]
-        CheckExpr -->|Variable| Lookup[Environment Lookup]
-        CheckExpr -->|BinOp| EvalBoth[Eval Both Operands]
-        CheckExpr -->|If| EvalCond[Eval Condition]
-        CheckExpr -->|Let| EvalBind[Eval Binding]
-        CheckExpr -->|Fun| CreateClosure[Create Closure]
-        CheckExpr -->|App| ApplyFn[Apply Function]
-        
-        Lookup --> ReturnVal
-        EvalBoth --> ApplyOp[Apply Operator]
-        ApplyOp --> ReturnVal
-        EvalCond --> Branch{true/false}
-        Branch -->|true| EvalThen[Eval Then]
-        Branch -->|false| EvalElse[Eval Else]
-        EvalThen --> ReturnVal
-        EvalElse --> ReturnVal
-        EvalBind --> ExtendEnv[Extend Environment]
-        ExtendEnv --> EvalBody[Eval Body]
-        EvalBody --> ReturnVal
-        CreateClosure --> ReturnVal
-        ApplyFn --> ReturnVal
-    end
-    
-    ReturnVal --> Result["Result Value"]
-    
-    CheckExpr -.->|Error| Error["Evaluation Error"]
-    
-    style Source fill:#e3f2fd
-    style Parse fill:#f3e5f5
-    style AST fill:#fff9c4
-    style Eval fill:#c8e6c9
-    style ReturnVal fill:#b2dfdb
-    style Result fill:#80deea
-    style Error fill:#ffcdd2
+    A["Source file"] --> B["Parse: module header, imports, declarations"]
+    B --> C["Load import graph and implicit prelude"]
+    C --> D["Link modules"]
+    D --> E["Type check: inference, classes, exhaustiveness"]
+    E --> F["Dictionary insertion"]
+    F --> G["Surface evaluator"]
+    F -->|"--core"| H["Elaborate to Core"]
+    H --> I["Core lint"]
+    I --> J["CEK machine"]
+    G --> K["Print show text"]
+    J --> K
 ```
 
----
+### 12.2 Scopes and closures
 
-## Appendix A: Complete Language Examples
+A closure captures the environment that exists where it is created.
+Bindings that are added later do not affect it (see §9).
 
-### A.1 Arithmetic
+```mermaid
+graph LR
+    E0["env: x = 1"] --> F["fun y -> x + y"]
+    F --> C["closure: param y, body, captured env x = 1"]
+    E1["later: let x = 5"] -.->|"not seen"| C
+    C --> R["applied to 2 gives 3"]
+```
+
+### 12.3 Module resolution order
+
+```mermaid
+flowchart TD
+    I["import path"] --> A{"Found in importer's directory?"}
+    A -->|"yes"| U["Use that file"]
+    A -->|"no"| B{"Found on PARLANG_PATH?"}
+    B -->|"yes"| U
+    B -->|"no"| S{"Found in embedded std?"}
+    S -->|"yes"| U
+    S -->|"no"| X["module error: not found"]
+```
+
+## Appendix A: Examples
+
+The test suite executes every file in `crates/parlang/examples`. All of
+them are listed in the book's examples appendix. Each program below is
+copied from that directory and is followed by the text that the CLI
+prints.
+
+### A.1 simple.par
 
 ```parlang
-# Simple arithmetic
-2 + 3 * 4
-# Result: 14
-
-# Nested arithmetic
-(10 + 20) * (3 - 1)
-# Result: 60
-
-# Division
-100 / 4
-# Result: 25
-
-# Negative numbers
--5 + 10
-# Result: 5
+let double = fun x -> x + x
+in let quadruple = fun x -> double (double x)
+in quadruple 5
 ```
 
-### A.2 Comparisons
+Output: `20`
+
+### A.2 use_stdlib.par
 
 ```parlang
-# Integer comparison
-10 > 5
-# Result: true
-
-# Equality
-42 == 42
-# Result: true
-
-# Compound comparison
-(2 + 2 == 4) == true
-# Result: true
+import "stdlib.par";
+let result = compose double triple 5
+in result
 ```
 
-### A.3 Conditionals
+Output: `30`
+
+### A.3 qualified.par
 
 ```parlang
-# Simple conditional
-if true then 1 else 2
-# Result: 1
-
-# With computation
-if 10 > 5 then 100 else 0
-# Result: 100
-
-# Nested conditionals
-if 5 > 3
-then if 2 < 4 then 1 else 2
-else 3
-# Result: 1
+-- Qualified references: S.name is name from the import aliased S.
+-- A qualified import adds nothing to the unqualified scope.
+import qualified "stdlib.par" as S;
+import "stdlib.par" as T (compose);
+let answer = T.compose S.double S.triple 7;
+S.max answer (compose S.abs S.triple (0 - 1))
 ```
 
-### A.4 Let Bindings
-
-```parlang
-# Simple binding
-let x = 42 in x
-# Result: 42
-
-# Multiple bindings
-let x = 10 in
-let y = 20 in
-x + y
-# Result: 30
-
-# Shadowing
-let x = 5 in
-let x = x + 1 in
-x * 2
-# Result: 12
-```
-
-### A.5 Functions
-
-```parlang
-# Identity function
-let id = fun x -> x in id 42
-# Result: 42
-
-# Increment function
-let inc = fun x -> x + 1 in inc 41
-# Result: 42
-
-# Higher-order function
-let twice = fun f -> fun x -> f (f x) in
-let inc = fun x -> x + 1 in
-twice inc 10
-# Result: 12
-```
-
-### A.6 Closures
-
-```parlang
-# Capturing environment
-let x = 10 in
-let f = fun y -> x + y in
-f 5
-# Result: 15
-
-# Closure with shadowing
-let x = 5 in
-let f = fun y -> x + y in
-let x = 10 in
-f 3
-# Result: 8 (uses captured x = 5)
-```
-
-### A.7 Currying
-
-```parlang
-# Curried addition
-let add = fun x -> fun y -> x + y in
-let add5 = add 5 in
-add5 10
-# Result: 15
-
-# Curried multiplication
-let mul = fun x -> fun y -> x * y in
-let double = mul 2 in
-let quadruple = fun x -> double (double x) in
-quadruple 5
-# Result: 20
-```
-
-### A.8 Complex Examples
-
-```parlang
-# Factorial (using recursion emulation would require Y combinator)
-# Not directly supported in ParLang 1.0
-
-# Absolute value
-let abs = fun x ->
-  if x < 0 then -x else x
-in abs (-5)
-# Result: 5
-
-# Maximum of two numbers
-let max = fun x -> fun y ->
-  if x > y then x else y
-in max 10 20
-# Result: 20
-
-# Conditional function selection
-let sign = fun x ->
-  if x > 0 then 1
-  else if x < 0 then -1
-  else 0
-in sign (-42)
-# Result: -1
-```
-
----
-
-## Appendix B: Error Reference
-
-### B.1 Parse Errors
-
-| Error | Cause | Example |
-|-------|-------|---------|
-| Unexpected token | Invalid syntax | `let x = in 5` |
-| Unexpected input after expression | Extra characters | `42 abc` |
-| Keyword as identifier | Using reserved word | `let let = 5 in let` |
-| Incomplete expression | Missing parts | `if true then 1` |
-
-### B.2 Runtime Errors
-
-| Error | Type | Cause | Example |
-|-------|------|-------|---------|
-| UnboundVariable(x) | `EvalError` | Variable not in scope | `x + 1` (no binding) |
-| TypeError(msg) | `EvalError` | Type mismatch | `true + 5` |
-| DivisionByZero | `EvalError` | Divide by zero | `10 / 0` |
-
-### B.3 Type Errors
-
-| Operation | Expected | Actual | Error |
-|-----------|----------|--------|-------|
-| Arithmetic | Int, Int | Bool, Int | "Type error in binary operation" |
-| Comparison | Int, Int or Bool, Bool | Int, Bool | "Type error in binary operation" |
-| If condition | Bool | Int | "If condition must be a boolean" |
-| Application | Function | Int or Bool | "Application requires a function" |
-
----
-
-## Appendix C: Implementation Notes
-
-### C.1 Parser Implementation
-
-- Uses **parser combinators** (`combine` crate in Rust)
-- **Top-down recursive descent** parsing
-- Operator precedence via **stratified grammar**
-- No separate lexer (combines tokenization with parsing)
-
-### C.2 Evaluator Implementation
-
-- **Tree-walking interpreter** (direct AST interpretation)
-- **Big-step operational semantics**
-- Environment represented as `HashMap<String, Value>`
-- Immutable environment updates via cloning
-- No optimization (naive evaluation)
-
-### C.3 Performance Characteristics
-
-| Operation | Complexity | Notes |
-|-----------|-----------|-------|
-| Parsing | O(n) | n = source length |
-| Variable lookup | O(d) | d = environment depth |
-| Function application | O(1) | Plus body evaluation |
-| Binary operation | O(1) | Plus operand evaluation |
-| Environment extend | O(e) | e = environment size (cloning) |
-
-### C.4 Limitations
-
-- **No garbage collection**: (Rust manages memory)
-- **No memoization**: Repeated computations not cached
-- **No parallel execution**: Sequential interpreter only
-- **No mutual/indirect tail recursion**: Only direct self-calls are optimized by the TCO loop; cross-function tail calls are not flattened
-- **No fuel limit for infinite tail loops**: A curried, `match`-tail or `let`-tail self-recursion that never terminates spins forever rather than hitting the depth guard, consistent with the existing `if`-tail behaviour
-
----
-
-## Appendix D: Comparison with Similar Languages
-
-| Feature | ParLang | ML | Scheme | Haskell |
-|---------|---------|----|---------|---------|
-| Typing | Static (Hindley-Milner) | Static | Dynamic | Static |
-| Evaluation | Eager | Eager | Eager | Lazy |
-| Recursion | Built-in (`rec`) | Built-in `let rec` | Built-in | Built-in |
-| Pattern matching | Yes | Yes | Limited | Yes |
-| Type inference | Yes (Algorithm W) | Yes | No | Yes |
-| Modules | No | Yes | Yes | Yes |
-| Syntax | Minimal | Rich | S-expressions | Indentation |
-
----
-
-## Appendix E: Grammar Summary
-
-### E.1 Complete EBNF
-
-```ebnf
-program         ::= fixity_decl* expr
-
-fixity_decl     ::= ( 'infixl' | 'infixr' | 'infix' ) digit infix_op ( ',' infix_op )* ';'
-
-expr            ::= app_expr ( infix_op app_expr )*
-
-infix_op        ::= operator | '`' identifier '`'
-
-app_expr        ::= primary_expr+
-
-primary_expr    ::= atom | let_expr | if_expr | fun_expr
-
-atom            ::= integer | boolean | identifier | '(' expr ')'
-                  | '(' operator ')' | '(' infix_op expr ')' | '(' expr infix_op ')'
-
-let_expr        ::= 'let' identifier '=' expr 'in' expr
-
-if_expr         ::= 'if' expr 'then' expr 'else' expr
-
-fun_expr        ::= 'fun' identifier '->' expr
-
-operator        ::= op_char+          (not a reserved spelling, see 2.2.7)
-
-op_char         ::= '!' | '#' | '$' | '%' | '&' | '*' | '+' | '-' | '/' | '<'
-                  | '=' | '>' | '?' | '@' | '\' | '^' | '|' | '~' | ':'
-
-integer         ::= '-'? digit+
-
-boolean         ::= 'true' | 'false'
-
-identifier      ::= letter ( letter | digit | '_' )*
-
-letter          ::= [a-zA-Z]
-
-digit           ::= [0-9]
-```
-
-### E.2 Operator Tokens
-
-```
-Delimiters:  ( ) =
-Keywords:    let in if then else fun true false load rec match with type data
-             class instance where do infix infixl infixr
-Arrows:      ->
-Arithmetic:  + - * /
-Comparison:  == != < <= > >=
-User:        any other run of ! # $ % & * + - / < = > ? @ \ ^ | ~ :
-             and backtick identifiers
-```
-
----
-
-## Appendix F: References
-
-### F.1 Theoretical Background
-
-- **Pierce, Benjamin C.** *Types and Programming Languages*. MIT Press, 2002.
-  - Chapter 3: Untyped Arithmetic Expressions
-  - Chapter 5: The Untyped Lambda Calculus
-  - Chapter 7: ML Implementation
-
-- **Appel, Andrew W.** *Modern Compiler Implementation in ML*. Cambridge University Press, 1998.
-  - Chapter 1: Introduction to ML
-  - Chapter 5: Semantic Analysis
-
-### F.2 Related Languages
-
-- **OCaml**: https://ocaml.org/
-- **Standard ML**: https://www.smlnj.org/
-- **Scheme**: https://www.scheme.org/
-- **Haskell**: https://www.haskell.org/
-
-### F.3 Implementation References
-
-- **Parser Combinators**: `combine` crate (https://docs.rs/combine/)
-- **Rust Programming**: https://www.rust-lang.org/
-
----
-
-## Revision History
+Output: `42`
+
+## Appendix B: Comparison with Similar Languages
+
+| Feature | ParLang | OCaml | Haskell |
+|---------|---------|-------|---------|
+| Type inference | Hindley-Milner | Hindley-Milner | HM plus extensions |
+| Type classes | Yes, single-parameter | No (modules) | Yes |
+| Deriving | Eq, Ord, Show | ppx extensions | Yes, many classes |
+| Modules | File imports, exports | Modules, functors | Modules |
+| Evaluation | Strict | Strict | Lazy |
+| Pattern matching | Yes, exhaustive | Yes, warns | Yes, warns |
+| Algebraic types | Yes | Yes | Yes |
+| Records | Structural, closed | Nominal | Nominal |
+| Mutation | None | Refs, arrays | Via monads |
+
+## Appendix C: Revision History
 
 | Version | Date | Changes |
 |---------|------|---------|
 | 1.0 | 2024 | Initial specification |
-
----
+| 2.0 | 2026-12-05 | Rewritten for modules and imports, the implicit prelude, built-in Eq/Ord/Show, deriving, output via show; removed the load expression |
 
 **End of Specification**
