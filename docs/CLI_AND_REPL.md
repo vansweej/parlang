@@ -169,6 +169,218 @@ currently begin `Parse error: Parse error: `. Trailing junk gives
 `nope.par` gives a message starting `module error: module "nope.par"
 imported by `.
 
+## The REPL
+
+```bash
+parlang          # surface REPL
+parlang --core   # Core REPL
+```
+
+### Banners and Prompts
+
+The plain REPL prints:
+
+```
+ParLang v0.2.0 - A small ML-alike functional language
+Type expressions to evaluate them. Press Ctrl+C to exit.
+
+> 1 + 2
+```
+
+The Core REPL (`parlang --core`) prints:
+
+```
+ParLang v0.2.0 - A small ML-alike functional language
+Type expressions to evaluate them. Press Ctrl+C to exit.
+Evaluating on the Core CEK machine (--core).
+
+> 1 + 2
+```
+
+The test `docs_show_current_banners` pins both banners (it also checks
+`README.md`). The version comes from `crates/parlang/Cargo.toml`. Despite
+the banner text, Ctrl+C does not exit: it prints `^C` and submits any
+pending lines. Ctrl+D exits.
+
+### Entering Input
+
+The REPL uses rustyline. The prompt is `> ` on the first line and `... ` on
+continuation lines. After each non-empty line, the REPL parses the input
+collected so far with the current fixities. If it parses, the REPL submits
+it immediately, so `let x = 41;` submits at once and `let x = 1 in` waits for
+more lines. An empty line submits the input even if it does not parse (the
+parse error is then printed). An empty first line just shows the prompt
+again. History is kept in memory only and stores the first line of each
+input.
+
+### Results and Types
+
+Evaluation runs on a worker thread with a large stack. If the input has a
+body, the surface REPL prints `Type: <type>` and then the value. If the
+input only declares things, it prints `Declarations added.`
+
+```
+> let x = 41;
+Declarations added.
+> x + 1
+Type: Int
+42
+> let same = fun x -> fun y -> x == y;
+Declarations added.
+> same 1 2
+Type: Bool
+false
+```
+
+Entering `same` alone fails with a message starting
+`Type error: no instance for Show`. The input `"hi"` prints `"hi"`. Errors
+go to stderr with prefixes such as `Parse error:`, `Module error:`,
+`Type error:` and `Evaluation error:`.
+
+### Session State
+
+`ReplState` holds the value environment, type environment, Core session,
+fixities and module session. An input is committed only if every stage
+succeeds. One exception: before the first import, fixity declarations are
+kept even when the rest of the input fails. Later definitions replace
+earlier ones. The whole prelude is available, and you can redefine prelude
+names.
+
+Fixities apply to later input. After defining `(++)` as subtraction with
+`infixr 5 ++;`, the input `10 ++ 3 ++ 2` gives 9. After `infixl 5 ++;`, the
+same input gives 5.
+
+### Imports in the REPL
+
+REPL imports resolve from the current working directory.
+`import qualified "p" as M` keeps the imported names qualified. Local
+definitions hide imported names, but qualified names still reach the import.
+A failed import commits nothing and reports an error starting
+`Module error:`.
+
+### The Core REPL
+
+The Core REPL is incremental. It never prints a `Type:` line, and it prints
+`Declarations added.` for declarations. Parse and import errors use the
+same `Parse error:` and `Module error:` prefixes as the surface REPL; its
+evaluation-stage prefixes are lowercase:
+`type error:`, `dictionary insertion error:`, `elaboration error:`,
+`lint error:` and `eval error:`.
+
+```
+> let x = 1 / 0;
+eval error: integer division by zero
+> x
+type error: Unbound variable: x
+> data Color = Red | Green;
+Declarations added.
+> data Color = Blue;
+type error: Duplicate type name: Color
+```
+
+### Keys
+
+| Key | Effect |
+|-----|--------|
+| Enter on an empty line | submit the pending input |
+| Ctrl+C | print `^C` and submit the pending lines, if any |
+| Ctrl+D | print `Goodbye!` and exit with status 0 |
+
+## Inspecting a Program
+
+`run_dump` prints a single stage selected by `--stage`:
+
+```bash
+parlang f.par --dump                 # parsed text, fully parenthesised
+parlang f.par --dump --stage typed   # typed AST as indented text
+parlang f.par --dump --stage core    # elaborated Core term, no lint
+parlang f.par --dump --stage lint    # lint ok: <type>
+parlang f.par --dump-dot > ast.dot   # Graphviz DOT
+```
+
+For a file containing `1 + 2`, `--dump` prints `(1 + 2)` and
+`--stage lint` prints `lint ok: Int`. The typed stage uses
+`typed_ast::typed_program_to_text`. With `--dump-dot`, the parsed stage
+prints a graph starting with `digraph AST` and the typed stage one starting
+with `digraph TypedAST`.
+
+## Tracing on Core
+
+```bash
+parlang trace f.par              # numbered reductions
+parlang trace f.par --raw        # every machine step
+parlang trace f.par --fuel 500   # step limit (default 10000)
+```
+
+`pipeline::trace_core` prints numbered reductions as `<i>: <term>` (a single
+entry may span several lines). With `--raw` it prints every machine step as
+`<i>: [<kind>] <state>`. The last line is `result: <output>`, which comes
+from a separate run without tracing. For `1 + 2`:
+
+```
+0: +(1, 2)
+1: 3
+result: 3
+```
+
+If the fuel runs out, it prints `trace error: step limit of <fuel> exceeded`.
+
+## Kernel Check
+
+```bash
+parlang kernel-check f.par --fn inc
+```
+
+An eligible function prints `eligible: <name>`. A rejected function exits
+with status 1 and prints to stderr `rejected: <name>`, followed by one line
+per violation in the form `  <id> <rule>: <function>: <node>`. For example,
+`crates/parlang/examples/factorial.par --fn factorial` reports
+`  R3 recursion: factorial: ...`. An unknown name gives
+`kernel-check error: unknown function: <name>`. See KERNEL_ELIGIBILITY.md.
+
+## Import Resolution and PARLANG_PATH
+
+`FsSource::from_env` (`modules/source.rs`) searches for imports in this
+order:
+
+1. the importing file's directory;
+2. each `PARLANG_PATH` entry (split with `std::env::split_paths`, so
+   entries are separated by `:` on Linux; empty entries are skipped);
+3. the embedded std library (keys `std:<path>`; the prelude is
+   `std:prelude.par`).
+
+Every non-std module gets the implicit prelude. File mode keeps only the
+prelude declarations that the program uses. An import cycle is an error.
+The REPL resolves imports from the current directory.
+
+## The parlang-driver Runner
+
+`crates/parlang-driver` builds a runner binary without a REPL or
+kernel-check. It accepts a `PATH` argument with `--dump`, `--dump-dot`,
+`--stage` and `--core`, and the subcommand `trace PATH [--fuel] [--raw]`. It
+loads files through `link_file_imports`. Its output matches `parlang` except
+that renamed (linked) names are not demangled. Its own error prefixes are
+`error: cannot read` and `parse error:`; other errors are the shared pipeline
+messages, for example `module error:`, `type error:` and `eval error:`.
+Golden tests are in
+`crates/parlang-driver/tests/golden.rs`.
+
+## Source Map
+
+| Concern | Location |
+|---------|----------|
+| CLI definition | `main.rs`: `Cli` |
+| Mode dispatch | `main.rs`: `main`, `wants_repl`, `run` |
+| File loading | `main.rs`: `with_file_program`, `run_file` |
+| Evaluation path | `main.rs`: `run_program` |
+| Dumps | `main.rs`: `run_dump` |
+| REPL | `main.rs`: `repl`, `ReplState` |
+| Core run | `pipeline.rs`: `run_core` |
+| Import linking | `pipeline.rs`: `link_file_imports` |
+| Trace | `pipeline.rs`: `trace_core` |
+| Result printing | `output.rs`: `prints_natively`, `surface_output`, `core_output` |
+| Import search | `modules/source.rs`: `FsSource::from_env` |
+
 ## See Also
 
 - [PARSER_GUIDE.md](PARSER_GUIDE.md) - parser
