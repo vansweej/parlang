@@ -244,7 +244,7 @@ cargo test types::tests
 ## Related Modules
 
 - **[Type Checker Module](MODULE_TYPECHECKER.md)**: Uses these types for inference
-- **[AST Module](MODULE_AST.md)**: Expressions that are type-checked
+- **[Syntax Tree Guide](SYNTAX_TREE.md)**: Expressions that are type-checked
 
 ## References
 
