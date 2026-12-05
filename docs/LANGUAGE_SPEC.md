@@ -1074,4 +1074,200 @@ fallback rather than an import, its types, constructors and classes
 may be redefined. Module errors print as `Module error: <message>` in
 the REPL and as `module error: <message>` in file mode.
 
+## 7. Evaluation
+
+A program runs only after it has parsed and passed type checking
+(§4). This chapter gives the dynamic semantics of the surface
+evaluator. Because the program is already well typed, most runtime
+checks in the evaluator cannot fail. They remain only as safeguards.
+
+### 7.1 Values
+
+A value is one of the following:
+
+- an integer (`Int`, a signed 64-bit number);
+- a floating-point number (`Float`, IEEE 754 double precision);
+- a boolean (`Bool`);
+- a character (`Char`);
+- a tuple of values (the unit value `()` is the empty tuple);
+- a record, which maps field names to values;
+- a variant, which is a constructor name applied to its payload
+  values. `None`, `Some 42` and every list cell built with
+  `Cons`/`Nil` are variants, and a string is a list of characters;
+- a closure, which holds a parameter, a body expression and the
+  environment that was current where the function was written;
+- a recursive closure, which is a closure that also holds the name it
+  is bound to inside its own body (see §7.5).
+
+Functions are values, so they can be passed, returned and stored in
+data structures. They cannot be printed (see §10).
+
+### 7.2 Environments and closures
+
+An environment Γ maps variable names to values. Scoping is lexical.
+Evaluating `fun x -> e` captures the current environment in a
+closure. Applying the closure evaluates `e` in that captured
+environment extended with `x`, not in the environment of the caller.
+Extending an environment with a name that is already bound shadows
+the earlier binding (§9.1).
+
+### 7.3 Evaluation rules
+
+The judgment `Γ ⊢ e ⇓ v` means that, in environment Γ, the
+expression `e` evaluates to the value `v`. Evaluation is strict
+(call-by-value). Each premise is evaluated in the order it is
+written.
+
+```
+Γ ⊢ n ⇓ n        (Int, Float, Bool and Char literals)
+
+Γ(x) = v
+---------
+Γ ⊢ x ⇓ v
+
+Γ ⊢ fun x -> e ⇓ <x, e, Γ>
+
+Γ ⊢ e1 ⇓ <x, e, Γ'>   Γ ⊢ e2 ⇓ v2   Γ', x = v2 ⊢ e ⇓ v
+-------------------------------------------------------
+Γ ⊢ e1 e2 ⇓ v
+
+Γ ⊢ e1 ⇓ v1   Γ, x = v1 ⊢ e2 ⇓ v
+--------------------------------
+Γ ⊢ let x = e1 in e2 ⇓ v
+
+Γ ⊢ c ⇓ true   Γ ⊢ e1 ⇓ v        Γ ⊢ c ⇓ false   Γ ⊢ e2 ⇓ v
+---------------------------      ----------------------------
+Γ ⊢ if c then e1 else e2 ⇓ v     Γ ⊢ if c then e1 else e2 ⇓ v
+
+Γ ⊢ e1 ⇓ v1   Γ ⊢ e2 ⇓ v2   v = v1 op v2 (defined)
+--------------------------------------------------
+Γ ⊢ e1 op e2 ⇓ v
+
+Γ ⊢ e1 ⇓ v1  ...  Γ ⊢ en ⇓ vn
+-----------------------------------
+Γ ⊢ (e1, ..., en) ⇓ (v1, ..., vn)
+
+Γ ⊢ e ⇓ (v0, ..., vn)          Γ ⊢ e ⇓ { ..., l: v, ... }
+---------------------          --------------------------
+Γ ⊢ e.i ⇓ vi                   Γ ⊢ e.l ⇓ v
+
+Γ ⊢ e1 ⇓ v1  ...  Γ ⊢ en ⇓ vn
+-----------------------------
+Γ ⊢ K e1 ... en ⇓ K(v1, ..., vn)
+```
+
+In an application with several arguments, `f a1 ... an`, the
+evaluator first evaluates the function `f`, then the arguments from
+left to right, and then applies the function to them one at a time.
+Record fields are evaluated in the order they are written. Tuple
+indices start at 0.
+
+Arithmetic (`+ - * /`) is defined on two `Int` operands or on two
+`Float` operands. Integer arithmetic is checked. If an addition,
+subtraction, multiplication or division overflows, evaluation stops
+with an error. Dividing by zero is an error for both `Int` and
+`Float`. Integer division truncates toward zero. Comparisons on base
+values give a `Bool`. Float equality compares the bit patterns
+exactly, without a tolerance. For all other types, `==` and the
+ordering operators go through the `Eq` and `Ord` classes (§7.7).
+
+### 7.4 Pattern matching
+
+```
+Γ ⊢ e ⇓ v   pi is the first pattern that matches v
+match(pi, v) = Δ   Γ, Δ ⊢ ei ⇓ w
+------------------------------------------------
+Γ ⊢ match e with | p1 -> e1 ... | pn -> en ⇓ w
+```
+
+The scrutinee is evaluated once. The arms are tried from top to
+bottom, and the first matching arm is chosen. A pattern matches as
+follows:
+
+- `_` matches any value and binds nothing.
+- A variable matches any value and binds it.
+- A literal (`Int`, `Bool` or `Char`) matches an equal value.
+- A tuple pattern matches a tuple of the same length when each
+  element matches.
+- A record pattern matches when every field it names is present and
+  matches. Fields it does not name are ignored.
+- A constructor pattern matches a variant with the same constructor
+  name when each payload value matches.
+
+The type checker rejects a match that is not exhaustive (§4). The
+runtime error for a value that no arm matches therefore cannot occur
+in a well-typed program. It remains only as a backstop.
+
+### 7.5 Recursion and tail calls
+
+`rec f -> fun x -> e` evaluates to a recursive closure. Inside `e`,
+the name `f` refers to the closure itself. Applying the closure binds
+`f` and the parameters and then evaluates the body.
+
+When the body of a recursive closure calls the closure itself in tail
+position, the evaluator reuses the current frame instead of nesting a
+new one. Tail position starts at the body and carries through:
+
+- the branches of `if`;
+- the body of a `let`, unless the `let` rebinds the recursive name;
+- the arm bodies of `match`, unless the pattern rebinds the recursive
+  name.
+
+A self-call in one of these positions, with all of the closure's
+parameters supplied, runs in constant evaluator depth. Calls that are
+not in tail position nest. The evaluator limits this nesting depth
+(4,000 levels by default). Exceeding the limit stops evaluation with
+the error `recursion limit exceeded`. It does not crash the host
+process.
+
+### 7.6 Do-notation
+
+A `do` block is syntactic sugar. The parser rewrites it from the last
+statement to the first:
+
+```
+do { x <- e; rest }      ==>  bind e (fun x -> do { rest })
+do { e; rest }           ==>  bind e (fun _ -> do { rest })
+do { let y = e; rest }   ==>  let y = e in do { rest }
+do { e }                 ==>  e
+```
+
+A block must not be empty, and its last statement must be an
+expression. The variable that a bare statement binds cannot be
+written in source code, so it can never capture a user name.
+The name `bind` is resolved at the place where the block appears, as
+an ordinary variable. By default this is the `Monad` method from the
+prelude (§6). A program that defines or imports its own `bind` uses
+that one in later blocks. The prelude's `bind` works for any type
+that has a `Monad` instance:
+
+```parlang
+let safeDiv = fun a -> fun b -> if b == 0 then None else Some (a / b);
+let calc = fun n -> do { q <- safeDiv 100 n; let r = q + 1; pure (r * 2) };
+fromOption 0 (calc 5)
+```
+
+This prints `42`.
+
+### 7.7 Class methods at run time
+
+Classes and instances (§5) are not evaluated directly. After type
+checking, each instance becomes a dictionary value, which is a record
+of its method implementations. Each constrained function receives the
+dictionaries it needs as extra arguments, and each use of a method
+selects the method from the dictionary that type checking resolved
+for that use. A program evaluated without this translation fails if
+a `class` or `instance` declaration reaches the evaluator. The
+surface evaluator and the Core path use the same translation, so they
+make the same method choices (see `docs/adr/0014`).
+
+### 7.8 Evaluation on Core
+
+The `--core` flag runs a program through a second back end. The
+typed program is elaborated into an explicitly typed Core IR, the
+Core term is linted (type checked again), and it is then run on a
+CEK abstract machine. For every program that the surface evaluator
+accepts, Core produces the same printed output (§10). The Core
+chapters of this specification describe the IR and the machine.
+
 **End of Specification**
