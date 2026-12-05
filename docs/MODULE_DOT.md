@@ -93,6 +93,124 @@ the typed helpers.
   `escape_label` escapes backslashes, double quotes and newlines. Char
   labels get extra escaping.
 
+## Node Labels
+
+Expression nodes:
+
+| Node | Label | Edges |
+|------|-------|-------|
+| Int, Bool, Float | `Int\n{n}`, `Bool\n{b}`, `Float\n{f}` | none |
+| Char | `Char\n'{c}'` | none |
+| Var | `Var\n{name}` | none |
+| BinOp | `BinOp\n{op}` | `left`, `right` |
+| If | `If` | `cond`, `then`, `else` |
+| Let | `Let\n{x}` or `Let\n{x} : {ty}` | `value`, `body` |
+| Fun | `Fun\n{p}` or with `: {ty}` | `body` |
+| App | `App` | `func`, `arg` |
+| Rec | `Rec\n{name}` | `body` |
+| Match | `Match`, children `Arm {i}` | `scrutinee`, `arm {i}` |
+| Arm | `Arm {i}` | `pattern`, `result` |
+| Tuple | `Tuple` | `elem {i}` |
+| TupleProj | `TupleProj\n{i}` | `tuple` |
+| TypeAlias | `TypeAlias\n{name}` | `type`, `body` |
+| Record | `Record`, children `Field\n{name}` | `field {i}`, `value` |
+| FieldAccess | `FieldAccess\n{f}` | `record` |
+| TypeDef | `TypeDef\n{name}\n{params}` | `ctor`, `body` |
+| Constructor | `Constructor\n{name}` | `arg{i}` (no space) |
+
+Type-expression nodes are `Type\nInt`, `Type\nBool`, `Type\nFun` (edges
+`arg` and `ret`) and `TypeAlias\n{name}`.
+
+Pattern nodes:
+
+| Pattern | Label | Edges |
+|---------|-------|-------|
+| Literal | `Literal\nInt {n}`, `Literal\nBool {b}`, `Literal\nChar '{c}'` | none |
+| Variable | `Var\n{name}` | none |
+| Wildcard | `Wildcard\n_` | none |
+| Tuple | `TuplePattern` | `elem {i}` |
+| Record | `RecordPattern`, children `Field\n{name}` | per field |
+| Constructor | `ConstructorPattern\n{name}` | `arg {i}` (with a space) |
+
+Declaration nodes:
+
+| Declaration | Label | Edges |
+|-------------|-------|-------|
+| Let | `Let\n{x}`, optionally with `: {ty}` | `value` |
+| Data | `Data\n{name}\n{params}`, children `Constructor\n{c}` | `ctor` |
+| TypeAlias | `TypeAlias\n{name}` | `type` |
+| Class | `Class\n{name} {param}`, children `Method\n{m} : {ty}` | `method` |
+| Instance | `Instance\n{class} {head}`, children `Method\n{m}` | `method`, then `value` |
+| Fixity | `Fixity\n{text}` | none |
+| Module | `Module\n{text}` | none |
+| Import | `Import\n{text}` | none |
+
+## Typed Graphs
+
+`typed_program_to_dot` draws the same shapes as the parsed graph, with
+these differences:
+
+- `typed_node_label` adds a line `\n: {type}` to the label of every typed
+  expression node. The root is labelled `Program\n: {type}`.
+- A typed Let declaration is labelled `Let\n{name}\n: {scheme}`.
+- A typed Class has `Method\n{m} : {scheme}` children.
+- A typed Instance is labelled `Instance\n{constraint}`. Its method bodies
+  hang directly off it through edges labelled `method {m}`, without a
+  separate Method node.
+- Data, TypeAlias, Field, Constructor, Arm, pattern and Type nodes carry no
+  type.
+- Like every CLI stage, the typed graph shows the linked program: only
+  the prelude declarations the program uses are included.
+
+For `(fun x -> x) 100`, the output contains these substrings:
+
+```text
+digraph TypedAST {
+node0 [label="Program\n: Int"];
+Fun\nx\n: Int -> Int
+Int\n100\n: Int
+node0 -> node1 [label="body"];
+```
+
+The output ends with `}`. For `let id = fun x -> x;` followed by `id 1`,
+the declaration label starts with `Let\nid\n: forall t`, and the output
+contains the edge `node0 -> node1 [label="decl 0"];`.
+
+## Core Graphs
+
+The `core` and `lint` stages render the elaborated Core term with
+`core_to_dot(term: &Term) -> String` from `crates/parlang-core/src/dot.rs`.
+That function lives in `parlang-core`, not in this module. The output
+starts with `digraph Core {`, has no default lines, and uses the same
+`node{n}` ids.
+
+## Limitations
+
+- Data declarations do not draw the `deriving` clause or the argument types
+  of their constructors.
+- The typed graph has no Fixity, Module or Import nodes.
+- `ast_to_dot` and `write_ast_to_dot_file` handle a single expression only,
+  and the CLI does not use them.
+
+## Testing
+
+- The unit tests in `crates/parlang/src/dot.rs` include
+  `program_to_dot_renders_fixity_decl`,
+  `program_to_dot_renders_module_and_import_decls`,
+  `typed_dot_identity_header_and_labels`, `typed_dot_let_decl_shows_scheme`,
+  `test_program`, `test_escape_label`, `test_match_expr` and
+  `test_all_binops`.
+- The CLI tests in `crates/parlang/tests/cli_tests.rs` are
+  `test_cli_dump_dot`, `test_cli_dump_stage_typed_dot` and
+  `test_cli_dump_requires_file`.
+- The golden tests in `crates/parlang-driver/tests/golden.rs` cover
+  `--dump-dot` for the parsed, typed and lint stages.
+
+```text
+cargo test -p parlang --lib dot::tests
+cargo test -p parlang --test cli_tests
+```
+
 ## See Also
 
 - [Syntax Tree Guide](SYNTAX_TREE.md)
