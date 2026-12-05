@@ -860,6 +860,185 @@ associate to the left, so the chain is `(1 + 2) <+> 3`.
 
 See `examples/operators.par` and `docs/adr/0017-operators.md`.
 
+#### 5.2.7.6 Modules and Imports
+
+Every `.par` file is a module. A program starts with an optional export
+header, then its imports, then its other declarations, and ends with an
+optional body expression. Imports must come before other declarations.
+Imports replace the removed `load` expression.
+
+```
+program := [ "module" "(" [items] ")" ";" ] { import } { decl } [ expr ]
+import  := "import" ( "qualified" string "as" Upper | string ["as" Upper] )
+           [ ["hiding"] "(" [items] ")" ] ";"
+item    := lower | "(" op ")" | Upper [ "(" ( ".." | [members] ) ")" ]
+         | "module" Upper
+```
+
+```parlang
+import "stdlib.par";
+let result = compose double triple 5
+in result
+```
+
+This is `examples/use_stdlib.par`; it evaluates to `30`.
+
+- `import "p" (f, T(..), (<+>));` imports only the listed items.
+  `import "p" hiding (map);` imports everything else.
+- `import "p" as M;` adds names both unqualified and as `M.x`.
+  `import qualified "p" as M;` adds only `M.x`, and `as` is then
+  required.
+- A qualified reference has no space before the dot: `M.f`, `M.T`,
+  `M.Cons`, `(M.++)`. It may appear in expressions, patterns, types,
+  constraints, instance heads and deriving lists. Built-in operators
+  cannot be qualified. `M .f` (with a space) is field access.
+- Paths are searched in the importer's directory, then on
+  `PARLANG_PATH`, then in the embedded standard library.
+- Without a header a module exports all of its own declarations. With
+  a header it exports exactly the listed items. `T` exports a type
+  without its constructors, and `module M` re-exports the import
+  aliased `M`. Export items may also be qualified (`M.f`, `(M.++)`,
+  `M.T(..)`); they are exported under the plain name. `T()` is the
+  same as `T`. Instances always travel. Fixities travel with their
+  operators.
+- Hiding `T(A)` or `C(m)` hides only the listed members.
+- Own definitions shadow imports. Two imports that provide different
+  entities with the same name make the name ambiguous.
+
+```parlang
+import qualified "stdlib.par" as S;
+import "stdlib.par" as T (compose);
+let answer = T.compose S.double S.triple 7;
+S.max answer (compose S.abs S.triple (0 - 1))
+```
+
+See `examples/qualified.par`, `docs/MODULE_MODULES.md` and
+`docs/adr/0018-typed-modules-and-prelude.md`.
+
+#### 5.2.7.7 The Implicit Prelude
+
+Every module outside the standard library imports `prelude.par`
+implicitly. The prelude provides:
+
+- `List` and `Option`;
+- the classes `Functor` (`map`), `Applicative` (`pure`, `ap`) and
+  `Monad` (`bind`), with instances for `Option` and `List`;
+- the operators `>>=`, `<$>` and `<*>`;
+- `append`, `foldr`, `foldl`, `length`, `reverse`, `filter`,
+  `concat`, `head`, `tail` and `fromOption`.
+
+The prelude is a fallback tier. Own declarations and explicit imports
+win silently, so a program may declare its own `List`. String
+literals are `Cons`/`Nil` chains of `Char`.
+
+```parlang
+length (filter (fun x -> x > 1) (Cons 1 (Cons 2 (Cons 3 Nil))))
+```
+
+An explicit import of `prelude.par` replaces the implicit one:
+
+```parlang
+import "prelude.par" hiding (Functor, Applicative, Monad, (>>=), (<$>), (<*>));
+```
+
+See `docs/PRELUDE.md` and `examples/monad_from_scratch.par`.
+
+#### 5.2.7.8 Built-in Classes: Eq, Ord and Show
+
+```
+class Eq a        where { eq : a -> a -> Bool }
+class Eq a => Ord a where { compare : a -> a -> Ordering }
+class Show a      where { show : a -> String }
+data Ordering = LT | EQ | GT
+```
+
+These declarations are built in. Declaring any of them again is an
+error. `==` and `!=` add an `Eq` constraint, and `<`, `<=`, `>` and
+`>=` add an `Ord` constraint. Both operands must have the same type,
+the result is `Bool`, and the type does not default to `Int`.
+
+- `Eq`: `Int`, `Bool`, `Char`, `Float`, `Ordering`, `()`.
+- `Ord`: `Int`, `Char`, `Float`, `Ordering`, `()`. `Bool` has no
+  `Ord`, so `true < false` is `no instance for Ord Bool`.
+- `Show`: `Int`, `Float`, `Char`, `Bool`, `Ordering`, `()`, and
+  lists of any `Show` type.
+- Tuples and non-empty records are structural: they have `Eq`, `Ord`
+  and `Show` when all their parts do. Tuples compare element by
+  element. Records compare field by field in field-name order. `{}`
+  and functions have none of these instances.
+
+```parlang
+{ x: 1, y: 2 } == { y: 2, x: 1 }
+```
+
+This is `true`. `compare (1, 2, 3) (1, 2, 0)` is `GT`, and
+`compare { b: 1, a: 2 } { b: 0, a: 3 }` is `LT`.
+
+`String` is the program's string type, normally the prelude's `List`
+applied to `Char`. Show texts: `-5`, `2.5`, `'a'`, `'\n'`, `"hi"`,
+`[1, 2]`, `(1, true)`, `{x: 1, y: false}`, `()` and `LT`. A list of
+`Char` shows as a string literal. User instances such as
+`instance Show T where { show = fun t -> ... }` are allowed. A user
+class that declares its own method named `show` is a different case:
+it replaces the built-in `show` (see ADR 0019).
+
+See `docs/adr/0019-built-in-ord-show-and-deriving.md`.
+
+#### 5.2.7.9 Deriving
+
+```
+data_decl := "data" Upper {lower} "=" ctors
+             ["deriving" (Class | "(" Class {"," Class} ")")] ";"
+```
+
+Only a top-level `data` declaration may have a `deriving` clause, and
+only `Eq`, `Ord` and `Show` can be derived. Each type parameter gets a
+context, as in `Show a => Show (T a)`. Every field must have an
+instance of the class. A class listed twice, or a type parameter whose
+kind is not `*`, is an error of the form
+`cannot derive {class} for {ty}: {reason}`.
+
+- `Eq`: values are equal when they have the same constructor and their
+  fields are equal from left to right.
+- `Ord`: constructors are ordered by declaration order, then fields
+  are compared from left to right.
+- `Show`: Haskell style. The constructor name is followed by the show
+  text of each field, separated by spaces. A field's text is
+  parenthesised when it starts with `-`, or when it starts with an
+  uppercase letter and contains a space. Examples: `So (-1)`,
+  `So (So 1)`, `So Red` and `B 1 (B 2 A)`.
+
+```parlang
+data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
+show (Rect 1 (0 - 2))
+```
+
+This prints `"Rect 1 (-2)"`. See `examples/deriving.par` and
+`docs/adr/0019-built-in-ord-show-and-deriving.md`.
+
+#### 5.2.7.10 Program Output
+
+A file run and both REPLs print the `show` text of the result. The
+surface evaluator and `--core` print the same bytes. Results of type
+`Int`, `Bool`, `Char`, `Float`, `()` or `Ordering`, and tuples or
+non-empty records of these types, print without needing a string
+type. Every other result prints as `show body`.
+
+- `1 == 2` prints `false`.
+- `(-1, 2.0, '\n', ())` prints `(-1, 2.0, '\n', ())`.
+- `{b: true, a: 1}` prints `{a: 1, b: true}`.
+- A program whose result is `"hi"` prints `"hi"`, with the quotes.
+- A program that ends in `show 42` prints `"42"`.
+
+For output only, a result type variable that is constrained only by
+`Show`, `Eq` or `Ord` defaults to `()`. So `Nil` prints `[]`, and
+`(Nil, None)` prints `([], None)`. A function-valued result is a type
+error (`no instance for Show ...`). The REPL prints `Type: <type>`
+before the value, and `Declarations added.` when the input has no
+expression. `trace` ends with `result: <show text>`.
+
+See `docs/adr/0019-built-in-ord-show-and-deriving.md`.
+
 #### 5.2.8 Function Definition
 
 ```
