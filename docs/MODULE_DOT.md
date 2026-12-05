@@ -33,6 +33,13 @@ If the type check fails at the `typed` stage, the CLI prints
 `type error: ...` and no graph. The `parlang-driver` binary takes the
 same flags.
 
+From the CLI, every stage, `parsed` included, receives the linked program
+(`with_file_program` in `main.rs`): imports and the used parts of the
+implicit prelude are linked in, and renamed names are shown demangled. A
+file that imports a module or uses the prelude loses its module, import
+and fixity declarations in that step, so the CLI never draws an Import
+node; Import nodes appear only through the library API.
+
 ```text
 parlang crates/parlang/examples/simple.par --dump-dot > ast.dot
 parlang crates/parlang/examples/simple.par --dump-dot --stage typed
