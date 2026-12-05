@@ -238,6 +238,207 @@ flexible: the checker may specialise them. There is no annotation
 syntax for tuples, records or unit, and no constraints (`=>`). See
 [TYPE_ANNOTATIONS.md](TYPE_ANNOTATIONS.md).
 
+## Type Classes
+
+Type classes describe operations that only some types support. A
+function that uses a class method gets a constraint on its type.
+Classes are implemented by dictionary passing.
+
+### Eq, Ord and Show
+
+Three classes are built in:
+
+- `Eq` provides `==` and `!=`.
+- `Ord` provides `<`, `<=`, `>`, `>=` and `compare`. `compare`
+  returns a value of the built-in type `Ordering` (`LT`, `EQ` or
+  `GT`). `Ord` requires `Eq`.
+- `Show` provides `show`, which turns a value into a string (a
+  `List Char`).
+
+`Int`, `Char`, `Float`, `Ordering` and `()` have `Eq` and `Ord`
+instances. `Bool` has `Eq` but no `Ord`, so `true < false` fails with
+`no instance for Ord Bool`. `Show` covers `Int`, `Float`, `Char`,
+`Bool`, `Ordering`, `()` and `List a` when `a` has `Show`.
+
+Tuples (two or more components) and non-empty records get structural
+instances when every component has one. Tuples compare from left to
+right. Records compare field by field in field-name order. Functions
+and the empty record `{}` have no instances. Strings compare
+lexicographically. Float equality is exact.
+
+```parlang
+compare 1 2
+-- prints: LT
+```
+
+```parlang
+(1, 'a') < (1, 'b')
+-- prints: true
+```
+
+```parlang
+show 42
+-- prints: "42"
+```
+
+### Deriving
+
+A top-level `data` declaration can derive `Eq`, `Ord` and `Show`.
+Write `deriving` and the class names after the constructors. For a
+single class you can leave out the parentheses: `deriving Ord`. Local
+`data ... in e` declarations cannot derive. `Ord` requires `Eq`,
+derived or written by hand. A rejected clause reports
+`cannot derive C for T: reason`.
+
+```parlang
+data Color = Red | Green | Blue deriving (Eq, Ord, Show);
+(Red < Blue, show Green)
+-- prints: (true, "Green")
+```
+
+Constructors are ordered as they are declared. For the design, see
+[ADR 0019](adr/0019-built-in-ord-show-and-deriving.md).
+
+### User-Defined Classes
+
+A class declares method signatures over one type parameter. An
+instance supplies the method bodies for one type. Both declarations are
+top-level and end with `;`:
+
+```parlang
+class Size a where { size : a -> Int };
+instance Size Bool where { size = fun b -> if b then 1 else 0 };
+size true + size false
+-- prints: 1
+```
+
+To give a class a superclass, add a context before its name, for
+example `class Eq a => Ord2 a where { lte : a -> a -> Bool };`.
+An instance can have a context too: `instance Ctx => Name T where`.
+Do not redeclare `Eq`, `Ord` or `Show`. Doing so reports an error such
+as `Duplicate class: Eq`.
+
+### Constructor Classes
+
+A class parameter can stand for a type constructor such as `Option` or
+`List`. In method signatures, apply it to a type, as in `f a`. Kinds are
+inferred. A mismatch reports `Kind mismatch for T: expected kind k,
+found k`. The prelude defines `Functor` (`map`), `Applicative`
+(`pure`, `ap`) and `Monad` (`bind`), with instances for `Option` and
+`List`.
+
+```parlang
+map (fun x -> x + 1) (Some 3)
+-- prints: Some 4
+```
+
+The prelude also defines the operators `>>=`, `<$>` and `<*>`.
+For do-notation, see [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md).
+
+### Constraints in Types
+
+You never write constraints. Inference collects them, and
+generalisation keeps the ones on quantified variables. For example,
+`let same = fun x -> fun y -> x == y;` has this scheme:
+
+```text
+forall t0. Eq t0 => t0 -> t0 -> Bool
+```
+
+A constraint on a variable that is neither generalised nor fixed to
+a concrete type is reported as `ambiguous type variable in
+constraint ...`.
+
+## Exhaustiveness
+
+Every `match` is checked during type checking. A missing case is a
+type error that names an example of an unmatched value (a witness),
+such as `type error: Non-exhaustive match: missing false`. Other
+witnesses look like `Some None`, `Cons _ _` or `{x: _, y: _}`.
+
+A match on `Int` or `Char` literals also needs a variable or `_` arm.
+There are no Float patterns. Redundant arms are not reported. See
+[EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md).
+
+## Program Output
+
+The value of the program body is printed with `show`, so the type of
+the body needs a `Show` instance. A body that is a function, or a value
+of a type without `Show` (for example a local data type), is a type
+error such as `no instance for Show T`. A result type that is still
+unknown defaults to `()` for printing. For example, `Nil` prints `[]`.
+
+Some printed forms:
+
+```text
+42
+2.5
+'a'
+"hi"
+[1, 2, 3]
+(1, true)
+{a: 1, b: true}
+Some 3
+()
+```
+
+## Type Errors
+
+Errors start with a prefix that names the stage. In file mode the
+prefixes are `Parse error:`, `module error:`, `type error:` and
+`Error:` (runtime). The REPL uses `Type error:`, `Evaluation error:`
+and `Module error:`. Common type errors:
+
+- `Cannot unify types: ...` - two types must be equal but are not
+  (mixed Int/Float arithmetic, an annotation mismatch).
+- `Unbound variable: x` - a name is not defined. In file mode, the
+  module linker reports that the name is not in scope instead.
+- `Occurs check failed: ...` - a type would have to contain itself.
+- `Expected record type, got t0` - field access on a value whose
+  record type is not known yet.
+- `Field 'f' not found. Available fields: [...]` - wrong field name.
+- `Constructor 'C' expects N arguments, but got M` - arity mismatch.
+- `no instance for C T` - a missing class instance.
+- `Non-exhaustive match: missing ...` - a missing match case.
+- `Duplicate type name: T`, `Duplicate constructor: C`,
+  `Duplicate class: C`, `Duplicate instance: ...` - a name or instance
+  is declared twice.
+
+## Using the Type Checker
+
+In the REPL, a showable result is printed after a `Type:` line:
+
+```text
+> 1 + 2
+Type: Int
+3
+```
+
+To see the schemes of top-level lets, run
+`parlang FILE --dump --stage typed`. It prints `Program : <ty>` and
+then one line per declaration, such as
+`decl 0: Let id : forall t0. t0 -> t0`. Type variable numbers can
+differ. From Rust, call `parlang::typecheck` for an expression or
+`typecheck_program` for a program. See
+[MODULE_TYPECHECKER.md](MODULE_TYPECHECKER.md).
+
+## Guarantees and Limitations
+
+Well-typed programs never get stuck on a type mismatch. Some runtime
+errors are still possible: division by zero, integer overflow, and
+`recursion limit exceeded` for deep recursion that is not in tail
+position.
+
+Limitations:
+
+- Annotations have no tuple, record or unit forms.
+- A lambda parameter cannot be used as a record.
+- `rec` is monomorphic.
+- Arithmetic on operands of unknown type defaults to `Int`.
+- Type aliases take no parameters.
+- `deriving` works only on top-level `data`.
+- Redundant match arms are not reported.
+
 ## See Also
 
 - [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) - the normative reference
