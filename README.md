@@ -373,6 +373,209 @@ in f None
 
 See [docs/EXHAUSTIVENESS_CHECKING.md](docs/EXHAUSTIVENESS_CHECKING.md).
 
+## Examples
+
+Run any example with `cargo run -- crates/parlang/examples/<file>.par`, or
+with `parlang <file>` once the binary is installed.
+
+| File | Shows |
+|------|-------|
+| `simple.par` | A minimal program |
+| `comments.par` | Line and nested block comments |
+| `conditional.par` | `if` expressions |
+| `math.par` | Integer arithmetic |
+| `currying.par` | Curried functions and partial application |
+| `factorial.par` | A recursive factorial |
+| `recursion.par` | Recursive functions |
+| `tuples.par` | Tuples and tuple patterns |
+| `pattern_matching.par` | `match` expressions and patterns |
+| `exhaustiveness.par` | A complete match on Option |
+| `sum_types.par` | User-defined sum types |
+| `generic_types.par` | Polymorphic data types |
+| `generic_list.par` | A polymorphic list type |
+| `generic_tree.par` | A polymorphic tree type |
+| `generic_result.par` | A polymorphic result type |
+| `hkt.par` | Higher-kinded type parameters |
+| `type_annotations.par` | Type annotations |
+| `type_aliases.par` | Type aliases |
+| `type_alias_simple.par` | A simple type alias |
+| `type_alias_nested.par` | Two function type aliases |
+| `type_alias_binary.par` | A type alias with two parameters |
+| `recursive_type_check.par` | Type checking recursive definitions |
+| `records.par` | Records: fields, patterns, records in constructors |
+| `string.par` | A library of string functions over List Char |
+| `use_strings.par` | Working with strings |
+| `operators.par` | Fixity, user operators, sections, backtick infix |
+| `classes.par` | Type classes and instances |
+| `deriving.par` | Deriving `Eq`, `Ord` and `Show` |
+| `ord.par` | Superclasses: Leq and Top classes with Box instances |
+| `monad.par` | Functor and Monad over Option and List |
+| `monad_from_scratch.par` | Hides the prelude classes and rebuilds them by hand |
+| `do_notation.par` | Do-notation over Option and List |
+| `qualified.par` | Qualified imports and `S.name` references |
+| `stdlib.par` | Small Int helpers imported by other examples |
+| `use_stdlib.par` | Importing a library module |
+| `use_recursion.par` | Importing recursive definitions |
+| `mvp.par` | A tree sort of a string's characters |
+| `stdlib/map.par` | A map library module |
+| `stdlib/treemap.par` | A tree-based map library module |
+
+Outputs pinned by the example tests for some examples:
+
+| File | Output |
+|------|--------|
+| `operators.par` | `256644` |
+| `deriving.par` | `111111` |
+| `classes.par` | `10111` |
+| `do_notation.par` | `42790` |
+| `monad.par` | `337452` |
+| `ord.par` | `11197` |
+| `mvp.par` | `"aglnpr"` |
+| `records.par` | `{dist: 7, first: 4, label: "ada", packed: 43, size: 39}` |
+
+The test `every_example_typechecks_and_runs` in
+`crates/parlang/tests/examples_execution_tests.rs` type checks and runs every
+example.
+
+## Documentation
+
+The full index is [docs/README.md](docs/README.md).
+
+Language reference:
+
+- [LANGUAGE_SPEC](docs/LANGUAGE_SPEC.md): the language specification
+- [TYPE_SYSTEM](docs/TYPE_SYSTEM.md): the type system
+- [TYPE_INFERENCE](docs/TYPE_INFERENCE.md): Hindley-Milner type inference
+- [TYPE_ANNOTATIONS](docs/TYPE_ANNOTATIONS.md): type annotations
+- [GENERIC_TYPES](docs/GENERIC_TYPES.md): polymorphic data types
+- [SUM_TYPES](docs/SUM_TYPES.md): sum types and constructors
+- [RECORDS](docs/RECORDS.md): closed records
+- [STRINGS](docs/STRINGS.md): characters and strings
+- [EXHAUSTIVENESS_CHECKING](docs/EXHAUSTIVENESS_CHECKING.md): match
+  exhaustiveness checking
+- [ERROR_HANDLING](docs/ERROR_HANDLING.md): parse, module, type, evaluation
+  and Core errors and their prefixes
+
+Standard library:
+
+- [PRELUDE](docs/PRELUDE.md): the implicit prelude
+- [MAP_LIBRARY](docs/MAP_LIBRARY.md): the map library
+
+Tools:
+
+- [CLI_AND_REPL](docs/CLI_AND_REPL.md): command-line options and the REPL
+- [EDITOR_SUPPORT](docs/EDITOR_SUPPORT.md): editor integration
+
+From surface to Core:
+
+- [CORE_OPERATIONAL_SEMANTICS](docs/CORE_OPERATIONAL_SEMANTICS.md):
+  operational semantics of the Core IR
+- [MODULE_ELABORATE](docs/MODULE_ELABORATE.md): elaboration of the typed AST
+  to Core
+- [MODULE_CORE_LINT](docs/MODULE_CORE_LINT.md): the Core type checker (lint)
+- [MODULE_CORE_EVAL](docs/MODULE_CORE_EVAL.md): Core evaluation
+- [MODULE_CORE_PRELUDE](docs/MODULE_CORE_PRELUDE.md): the small Core seed
+  environment used by tests
+- [KERNEL_ELIGIBILITY](docs/KERNEL_ELIGIBILITY.md): the kernel-check analysis
+  (could a function later run as a GPU kernel)
+
+Inside the interpreter:
+
+- [SYNTAX_TREE](docs/SYNTAX_TREE.md): the surface syntax tree
+- [PARSER_GUIDE](docs/PARSER_GUIDE.md): the parser
+- [MODULE_TYPES](docs/MODULE_TYPES.md): type representations, type schemes
+  and class constraints
+- [MODULE_TYPECHECKER](docs/MODULE_TYPECHECKER.md): inference, classes and
+  instances, dictionaries, deriving, exhaustiveness and type errors
+- [MODULE_DOT](docs/MODULE_DOT.md): Graphviz output for parsed, typed and
+  Core programs
+- [MODULE_MODULES](docs/MODULE_MODULES.md): the module system and imports
+- [MODULE_EVAL](docs/MODULE_EVAL.md): the tree-walking evaluator
+
+Project:
+
+- [ARCHITECTURE](docs/ARCHITECTURE.md): how the components fit together
+- [API_REFERENCE](docs/API_REFERENCE.md): the library API
+- [EXAMPLES](docs/EXAMPLES.md): a guide to the example programs
+- [SECURITY](docs/SECURITY.md): security considerations
+- [TEST_GUIDELINES](docs/TEST_GUIDELINES.md): how tests are written
+- [docs/adr/](docs/adr/): Architecture Decision Records 0001-0019, including
+  0018 (typed modules and prelude) and 0019 (built-in Ord/Show and deriving)
+- [book/README.md](book/README.md): the PDF/EPUB book, built with
+  `nix build .#parlang-book`
+- [CONTRIBUTING.md](CONTRIBUTING.md): contribution guidelines
+
+## Architecture
+
+The workspace has three crates. `crates/parlang` holds the surface language:
+parser, type checker, tree-walking evaluator, and the CLI and REPL.
+`crates/parlang-core` holds the Core IR, its lint and the CEK machine.
+`crates/parlang-driver` holds the runner binary.
+
+```text
+source
+  -> parse            parser.rs, fixity.rs
+  -> link imports     modules.rs, modules/ (plus the implicit prelude)
+  -> type check       typechecker.rs, derive.rs, match_coverage.rs
+  -> dictionaries     dictionary.rs (erased again before eval.rs)
+  -> evaluate         eval.rs (tree-walking evaluator)
+     or elaborate     elaborate.rs (to Core)
+        -> lint       parlang-core lint.rs
+        -> run        parlang-core machine.rs (CEK machine)
+  -> output           output.rs (show text of the result)
+```
+
+The CEK machine is the only Core evaluator. See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+[docs/MODULE_MODULES.md](docs/MODULE_MODULES.md) and
+[docs/MODULE_ELABORATE.md](docs/MODULE_ELABORATE.md).
+
+## Development
+
+### Building and Testing
+
+Run every tool in the Nix dev shell: `nix develop . --command <cmd>`. Run
+builds and tests inside a memory-contained scope:
+
+```bash
+systemd-run --user --scope -p MemoryAccounting=1 -p MemoryMax=70% \
+  -p MemorySwapMax=0 env CARGO_TARGET_DIR=/tmp/parlang-cargo \
+  nix develop . --command cargo test --workspace
+```
+
+Always pass `--workspace`. `default-members` covers only `crates/parlang`.
+Tests in `crates/parlang/src/main.rs` read README.md and
+docs/CLI_AND_REPL.md for banners and help text, so keep both in sync with
+the CLI.
+
+### Linting and Formatting
+
+```bash
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt
+```
+
+Clippy runs with pedantic warnings. Before a PR, run clippy, then fmt, then
+the tests.
+
+### Code Coverage
+
+Run tarpaulin through the same wrapper, with a separate target directory and
+`RUST_MIN_STACK=67108864`:
+
+```bash
+systemd-run --user --scope -p MemoryAccounting=1 -p MemoryMax=70% \
+  -p MemorySwapMax=0 env CARGO_TARGET_DIR=/tmp/parlang-tarpaulin \
+  RUST_MIN_STACK=67108864 nix develop . --command cargo tarpaulin
+```
+
+Instrumentation enlarges stack frames, so deep parses and evaluations can
+overflow the default test-thread stack; the variable gives each test thread
+64 MiB.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and
+[docs/TEST_GUIDELINES.md](docs/TEST_GUIDELINES.md).
+
 ## License
 
 ParLang is released under the [MIT License](LICENSE).
