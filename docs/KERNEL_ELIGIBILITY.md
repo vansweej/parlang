@@ -20,6 +20,15 @@ The function is looked up on the program's top-level `let` spine (the innermost
 binding of the name). Earlier top-level functions it calls are checked too, and
 their violations are listed after its own.
 
+Linking: like file mode, `kernel-check` (`run_kernel_check` and
+`with_file_program` in crates/parlang/src/main.rs) links imports and
+the implicit prelude before checking. It demangles names in its output
+and errors. `--fn` takes a plain top-level name from the root file,
+because the root module is never renamed. The check runs on the linted
+Core term (`kernel_check` in crates/parlang/src/pipeline.rs calls
+`core_of_program`, then `eligibility::check_function`). Each violation
+line has the form `  <rule id> <rule name>: <function>: <node>`.
+
 ## Rules
 
 | Id | Name | Summary |
@@ -85,6 +94,9 @@ data List a = Nil | Cons a (List a);
 let len = rec go -> fun xs -> match xs with | Nil -> 0 | Cons x rest -> 1 + go rest;
 0
 ```
+
+The program's own `data List` shadows the prelude `List`, because a
+program's own names win over the prelude.
 
 ## Type classes
 
