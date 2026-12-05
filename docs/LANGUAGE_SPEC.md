@@ -671,4 +671,252 @@ Type errors fall into these categories:
 
 §11 gives the exact message texts and the way the CLI reports them.
 
+## 5. Declarations
+
+A program is a sequence of top-level declarations, each ended by `;`,
+followed by an optional body expression (see §3). This section gives
+the meaning of each kind of declaration. Fixity declarations are
+covered in §8 and import declarations in §6.
+
+### 5.1 Top-level let
+
+```
+let x = e;
+let (op) = e;
+```
+
+A top-level `let` binds a name for all later declarations and for the
+body. Its type is generalised with Hindley-Milner rules, so a
+top-level function may be used at several types. A binding cannot see
+itself. A recursive function is written with `rec`:
+
+```parlang
+let fact = rec f -> fun n -> if n == 0 then 1 else n * f (n - 1);
+fact 5
+```
+
+The form `let (op) = e;` binds an operator symbol. The operator is then
+usable both infix (`a op b`) and as a value (`(op)`). Its precedence is
+`infixl 9` unless a fixity declaration says otherwise (see §8).
+
+A later binding of the same name shadows the earlier one for the
+declarations and body that follow it.
+
+### 5.2 Algebraic data types
+
+```
+data T a1 .. an = C1 τ11 .. τ1k | ... | Cm τm1 .. τmj ;
+```
+
+A `data` declaration introduces a type constructor `T` with zero or
+more type parameters and one or more constructors. Type names and
+constructor names start with an uppercase letter. Each constructor is
+a curried function from its field types to `T a1 .. an`; a constructor
+without fields is a constant. Types may be recursive.
+
+Values of a data type are taken apart with `match` (see §7). Every
+`match` must be exhaustive; a missing case is the type error
+`NonExhaustiveMatch`.
+
+```parlang
+data Shape = Circle Int | Rect Int Int;
+let area = fun s -> (match s with
+  | Circle r -> 3 * r * r
+  | Rect w h -> w * h);
+area (Rect 2 5) + area (Circle 1)
+```
+
+This prints `13`.
+
+A data declaration may also appear inside an expression, written
+`data ... in e`; its type and constructors are then in scope only in
+`e`. A `deriving` clause (see §5.7) is allowed only on top-level data
+declarations.
+
+The built-in type `data Ordering = LT | EQ | GT` is always in scope.
+`List` and `Option` come from the prelude (see §6.6).
+
+### 5.3 Type aliases
+
+```
+type T = τ ;
+```
+
+A type alias gives a new name to an existing type. The alias and the
+type it names are interchangeable everywhere; the alias introduces no
+new type and no constructors. Like `data`, an alias may also be
+declared at expression level as `type T = τ in e`.
+
+### 5.4 Tuples and records
+
+Tuples are written `(e1, e2, ..., en)` with `n >= 2`; `()` is the unit
+value. A component is projected with `t.0`, `t.1` and so on, numbered
+from zero.
+
+Records are written `{x: e1, y: e2}`. A record type is closed: it lists
+exactly its fields, and two record types are equal only when they
+have the same field names with equal field types. A field is read with
+`r.x`.
+
+Patterns mirror construction: `(p1, p2)` matches a tuple and
+`{x: p1, y: p2}` matches a record. A record pattern may name a subset
+of the fields of the scrutinee's record type.
+
+Field access and record patterns are not inferred from the field
+name. The type checker first infers the type of the record expression
+(or takes the scrutinee type, for a pattern). If that type is a record
+type, the field is looked up in it; an absent field is the error
+`FieldNotFound`. If the type is anything else, including a type
+variable that is not yet resolved, the result is the error
+`RecordExpected`. In practice, a lambda parameter used only as `p.x`
+needs an annotation or must be applied to a known record first.
+
+### 5.5 Classes and instances
+
+```
+class [C1 a =>] C a where { m1 : τ1; ...; mk : τk };
+instance [D1 b, ... =>] C (T b ..) where { m1 = e1; ...; mk = ek };
+```
+
+A class has exactly one parameter. Each method has a declared type
+that mentions the parameter. A context before the class name names a
+superclass: every instance of the class must also be an instance of
+the superclass, and the superclass methods are usable wherever the
+class is assumed.
+
+The parameter may stand for a type of kind `*` (as in `Eq a`) or for a
+type constructor of kind `* -> *` (as in `Functor f`, whose method
+has type `(a -> b) -> f a -> f b`). These constructor classes allow
+`Functor`, `Applicative` and `Monad` in the prelude.
+
+An instance head is a type constructor applied to distinct type
+variables, or a base type such as `Int`. The instance context lists
+the constraints the instance needs on those variables. An instance
+must define the class methods.
+
+A method's type scheme is `∀a. C a => τ`. Using a method or any
+function whose inferred scheme carries a constraint adds the
+constraint at the use site; constraints are resolved against the
+instances in scope. Classes are implemented by dictionary passing: an
+instance becomes a record of method implementations, and a
+constrained function takes the dictionary as a hidden argument.
+
+The following program is `crates/parlang/examples/ord.par`:
+
+```parlang
+data Box a = MkBox a;
+class Eq a => Leq a where { lte : a -> a -> Bool };
+class Leq a => Top a where { top : a -> Int };
+instance Leq Int where { lte = fun x -> fun y -> x <= y };
+instance Eq a => Eq (Box a) where {
+  eq = fun x -> fun y -> (match x with
+    | MkBox p -> (match y with | MkBox q -> eq p q)) };
+instance Leq a => Leq (Box a) where {
+  lte = fun x -> fun y -> (match x with
+    | MkBox p -> (match y with
+      | MkBox q -> if eq p q then true else lte p q)) };
+instance Top Int where { top = fun x -> x * 2 };
+instance Top a => Top (Box a) where {
+  top = fun b -> (match b with
+    | MkBox v -> if eq v v then top v + 1 else 0) };
+let unBox = fun b -> (match b with | MkBox v -> v);
+let maxOf = fun x -> fun y -> if lte x y then y else x;
+let le = fun x -> fun y -> if x == y then true else lte x y;
+maxOf 3 7 + unBox (maxOf (MkBox 9) (MkBox 4)) * 10
+  + top (MkBox 5) * 100
+  + (if le (MkBox 1) (MkBox 3) then 10000 else 0)
+  + (if le (MkBox 3) (MkBox 1) then 100000 else 0)
+```
+
+It prints `11197`. (The original file keeps each declaration on one
+line; it is wrapped here for width.)
+
+### 5.6 Built-in classes Eq, Ord and Show
+
+Three classes are built in:
+
+```
+class Eq a where { eq : a -> a -> Bool };
+class Eq a => Ord a where { compare : a -> a -> Ordering };
+class Show a where { show : a -> List Char };
+```
+
+| Class | Built-in instances |
+|-------|--------------------|
+| `Eq` | `Int`, `Bool`, `Char`, `Float`, `Ordering`, `()` |
+| `Ord` | `Int`, `Char`, `Float`, `Ordering`, `()` |
+| `Show` | `Int`, `Float`, `Char`, `Bool`, `Ordering`, `()`, lists |
+
+`Bool` has no `Ord` instance. The operators `==` and `!=` use `Eq`;
+`<`, `<=`, `>` and `>=` use `Ord`.
+
+Tuples of arity two or more and non-empty records have structural
+instances: they are in `Eq`, `Ord` or `Show` when every component is.
+Tuples compare left to right; records compare field by field in
+field-name order. The empty record `{}` and function types have no
+instances.
+
+`show` produces these texts:
+
+| Value | Text |
+|-------|------|
+| `-5`, `2.5` | `-5`, `2.5` |
+| `'a'`, `'\n'` | `'a'`, `'\n'` |
+| `"hi"` | `"hi"` |
+| a list of `1` and `2` | `[1, 2]` |
+| `(1, true)` | `(1, true)` |
+| `{x: 1, y: false}` | `{x: 1, y: false}` |
+| `()`, `LT` | `()`, `LT` |
+
+A list of `Char` shows as a quoted string; any other list shows in
+brackets.
+
+User programs may declare further instances of the built-in classes,
+for example `instance Show Shape where { show = ... }`. A program
+cannot declare a class named `Show` or a class method named `show`
+(errors `DuplicateClass` and `DuplicateMethod`). A value binding
+such as `let show = ...;` shadows the built-in `show`.
+
+### 5.7 Deriving
+
+```
+data T a1 .. an = ... deriving (C1, ..., Ck);
+```
+
+Only `Eq`, `Ord` and `Show` can be derived, and only on top-level data
+declarations. Each derived instance carries one constraint per type
+parameter: `data Tree a = ... deriving (Eq)` produces
+`instance Eq a => Eq (Tree a)`. Deriving `Ord` requires `Eq` for the
+same type (derived or declared).
+
+Derived `Eq` holds when both values use the same constructor and all
+fields are equal. Derived `Ord` orders constructors by their position
+in the declaration, then compares fields left to right. Derived `Show`
+writes the constructor name followed by its fields, separated by
+spaces, in Haskell style. A field text is put in parentheses when it
+starts with `-`, or when it starts with an uppercase letter and
+contains a space. Thus `So (-1)` and `So (So 1)`, but `So 1`.
+
+A clause that cannot be honoured is a type error of the form
+`cannot derive {class} for {ty}: {reason}`, for example when a class
+other than `Eq`, `Ord` or `Show` is named or a field type lacks the
+needed instance.
+
+The following program is `crates/parlang/examples/deriving.par`:
+
+```parlang
+-- Deriving Eq, Ord and Show for user data types.
+data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving (Eq, Ord, Show);
+let t = Node Leaf 2 (Node Leaf 3 Leaf);
+(if Circle 1 == Circle 1 then 1 else 0)
+  + (if Rect 1 2 < Rect 1 3 then 10 else 0)
+  + (if Empty > Circle 9 then 100 else 0)
+  + (if t == t then 1000 else 0)
+  + length (show (Rect 1 (0 - 2))) * 10000
+```
+
+It prints `111111`: `show (Rect 1 (0 - 2))` is `Rect 1 (-2)`, eleven
+characters long.
+
 **End of Specification**
