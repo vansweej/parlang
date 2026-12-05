@@ -1572,4 +1572,110 @@ unbound variable, a missing field, an unknown constructor or a failed
 pattern match. These can only occur if an internal invariant is
 violated, because the type checker rules them out (see §4 and §7).
 
+## 12. Diagrams
+
+### 12.1 Processing pipeline
+
+```mermaid
+flowchart TD
+    A["Source file"] --> B["Parse: module header, imports, declarations"]
+    B --> C["Load import graph and implicit prelude"]
+    C --> D["Link modules"]
+    D --> E["Type check: inference, classes, exhaustiveness"]
+    E --> F["Dictionary insertion"]
+    F --> G["Surface evaluator"]
+    F -->|"--core"| H["Elaborate to Core"]
+    H --> I["Core lint"]
+    I --> J["CEK machine"]
+    G --> K["Print show text"]
+    J --> K
+```
+
+### 12.2 Scopes and closures
+
+A closure captures the environment that exists where it is created.
+Bindings that are added later do not affect it (see §9).
+
+```mermaid
+graph LR
+    E0["env: x = 1"] --> F["fun y -> x + y"]
+    F --> C["closure: param y, body, captured env x = 1"]
+    E1["later: let x = 5"] -.->|"not seen"| C
+    C --> R["applied to 2 gives 3"]
+```
+
+### 12.3 Module resolution order
+
+```mermaid
+flowchart TD
+    I["import path"] --> A{"Found in importer's directory?"}
+    A -->|"yes"| U["Use that file"]
+    A -->|"no"| B{"Found on PARLANG_PATH?"}
+    B -->|"yes"| U
+    B -->|"no"| S{"Found in embedded std?"}
+    S -->|"yes"| U
+    S -->|"no"| X["module error: not found"]
+```
+
+## Appendix A: Examples
+
+The test suite executes every file in `crates/parlang/examples`. All of
+them are listed in the book's examples appendix. Each program below is
+copied from that directory and is followed by the text that the CLI
+prints.
+
+### A.1 simple.par
+
+```parlang
+let double = fun x -> x + x
+in let quadruple = fun x -> double (double x)
+in quadruple 5
+```
+
+Output: `20`
+
+### A.2 use_stdlib.par
+
+```parlang
+import "stdlib.par";
+let result = compose double triple 5
+in result
+```
+
+Output: `30`
+
+### A.3 qualified.par
+
+```parlang
+-- Qualified references: S.name is name from the import aliased S.
+-- A qualified import adds nothing to the unqualified scope.
+import qualified "stdlib.par" as S;
+import "stdlib.par" as T (compose);
+let answer = T.compose S.double S.triple 7;
+S.max answer (compose S.abs S.triple (0 - 1))
+```
+
+Output: `42`
+
+## Appendix B: Comparison with Similar Languages
+
+| Feature | ParLang | OCaml | Haskell |
+|---------|---------|-------|---------|
+| Type inference | Hindley-Milner | Hindley-Milner | HM plus extensions |
+| Type classes | Yes, single-parameter | No (modules) | Yes |
+| Deriving | Eq, Ord, Show | ppx extensions | Yes, many classes |
+| Modules | File imports, exports | Modules, functors | Modules |
+| Evaluation | Strict | Strict | Lazy |
+| Pattern matching | Yes, exhaustive | Yes, warns | Yes, warns |
+| Algebraic types | Yes | Yes | Yes |
+| Records | Structural, closed | Nominal | Nominal |
+| Mutation | None | Refs, arrays | Via monads |
+
+## Appendix C: Revision History
+
+| Version | Date | Changes |
+|---------|------|---------|
+| 1.0 | 2024 | Initial specification |
+| 2.0 | 2026-12-05 | Rewritten for modules and imports, the implicit prelude, built-in Eq/Ord/Show, deriving, output via show; removed the load expression |
+
 **End of Specification**
