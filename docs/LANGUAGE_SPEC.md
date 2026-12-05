@@ -919,4 +919,159 @@ let t = Node Leaf 2 (Node Leaf 3 Leaf);
 It prints `111111`: `show (Rect 1 (0 - 2))` is `Rect 1 (-2)`, eleven
 characters long.
 
+## 6. Modules and the Prelude
+
+Every source file is a module. A module may start with an export
+header, then import declarations, then its own declarations and an
+optional body. The body of an imported module is ignored.
+
+### 6.1 Modules and import declarations
+
+```
+import "path";
+import "path" (items);
+import "path" hiding (items);
+import "path" as M;
+import "path" as M (items);
+import qualified "path" as M;
+```
+
+Imports come after the optional header and before all other
+declarations. A plain import brings all exported names of the module
+into unqualified scope. A selective import brings only the listed
+items. A `hiding` import brings everything except the listed items.
+Items written `T(A)` or `C(m)` in a hiding list hide only the listed
+constructors or methods, not the type or class itself. `as M` adds the
+qualified names `M.x` in addition to the unqualified ones. A
+`qualified` import adds only the qualified names.
+
+### 6.2 Export headers
+
+```
+module (f, (<+>), T, T(..), T(A, B), C, C(m), module M);
+```
+
+A module with no header exports all of its own top-level
+declarations: values, data types with all constructors, type aliases
+and classes with their methods. With a header it exports exactly the
+listed items. An item names an own entity or something imported
+unqualified; `module M` re-exports everything imported under alias
+`M`. Imported names are re-exported only when named this way.
+Instances are not listed: every instance of every loaded module is
+always visible. An exported operator takes its fixity with it.
+
+### 6.3 Qualified names
+
+`M.x` refers to `x` from the import with alias `M`. It is written with
+no space; `M .x` is field access on a value `M`. Constructors and types
+may also be qualified (`M.Some`). Built-in operators cannot be
+qualified. An unknown alias is the error `UnknownQualifier`.
+
+### 6.4 Path resolution
+
+An import path is resolved by trying, in order:
+
+1. the importer's directory (for the root file, its own directory; in
+   the REPL, the current directory);
+2. each entry of `PARLANG_PATH`, split like `PATH`;
+3. the embedded standard library, which holds `prelude.par`.
+
+Files are identified by canonical path, so each file is loaded once,
+even when reached through several imports. An import cycle is an
+error, reported as `import cycle: a -> b -> a`. Modules are parsed with
+the fixities their imports provide.
+
+### 6.5 Name resolution and shadowing
+
+A value name is looked up in this order:
+
+1. local binders (`fun`, `let`, `match` patterns);
+2. own top-level values defined earlier in the module;
+3. unqualified imports;
+4. the prelude fallback (see §6.6);
+5. built-ins.
+
+Types, constructors and classes are looked up in the whole module
+first, so their order of declaration does not matter, then in imports,
+the fallback and built-ins. If one tier holds two different entities
+of the same name, the name is `AmbiguousName`; the same entity reached
+by two paths is not ambiguous. A name with no origin is `NotInScope`.
+
+The following program is `crates/parlang/examples/use_stdlib.par`:
+
+```parlang
+import "stdlib.par";
+let result = compose double triple 5
+in result
+```
+
+It prints `30`. The following program is
+`crates/parlang/examples/qualified.par`:
+
+```parlang
+-- Qualified references: S.name is name from the import aliased S.
+-- A qualified import adds nothing to the unqualified scope.
+import qualified "stdlib.par" as S;
+import "stdlib.par" as T (compose);
+let answer = T.compose S.double S.triple 7;
+S.max answer (compose S.abs S.triple (0 - 1))
+```
+
+It prints `42`.
+
+### 6.6 The implicit prelude
+
+Every module outside the standard library implicitly imports
+`prelude.par`. Its names fill only the fallback tier, so a module's
+own definitions and explicit imports always take precedence over
+them. The prelude provides:
+
+```
+data List a = Nil | Cons a (List a) deriving (Eq, Ord);
+data Option a = None | Some a deriving (Eq, Ord, Show);
+class Functor f where { map : (a -> b) -> f a -> f b };
+class Functor f => Applicative f where
+  { pure : a -> f a; ap : f (a -> b) -> f a -> f b };
+class Applicative m => Monad m where
+  { bind : m a -> (a -> m b) -> m b };
+infixl 1 >>=;
+infixl 4 <$>, <*>;
+(>>=)      : Monad m => m a -> (a -> m b) -> m b
+(<$>)      : Functor f => (a -> b) -> f a -> f b
+(<*>)      : Applicative f => f (a -> b) -> f a -> f b
+append     : List a -> List a -> List a
+foldr      : (a -> b -> b) -> b -> List a -> b
+foldl      : (b -> a -> b) -> b -> List a -> b
+length     : List a -> Int
+reverse    : List a -> List a
+filter     : (a -> Bool) -> List a -> List a
+concat     : List (List a) -> List a
+head       : List a -> Option a
+tail       : List a -> Option (List a)
+fromOption : a -> Option a -> a
+```
+
+`Functor`, `Applicative` and `Monad` have instances for `Option` and
+`List`; `Show` for `List` is built in. String literals denote
+`List Char` built with `Cons` and `Nil` by plain name.
+
+An explicit import of `"prelude.par"` replaces the implicit one,
+together with its selection, hiding or alias. For example,
+`import "prelude.par" hiding (length);` frees the name `length` while
+keeping the rest. A local `prelude.par` (in the importer's directory
+or on `PARLANG_PATH`) wins over the embedded one for an explicit
+import. In file mode, unused prelude declarations are dropped before
+evaluation. See `docs/PRELUDE.md`.
+
+### 6.7 Modules in the REPL
+
+The REPL keeps a session. Each module is loaded once per session and
+its text is cached; paths are resolved again on each input. The latest
+import or definition of a name wins. Values may be redefined, but an
+input may not define a type, constructor or class that an import
+already provides (`ImportedRedefinition`). Because the prelude is a
+fallback rather than an import, its types, constructors and classes
+may be redefined. Module errors print as `Module error: <message>` in
+the REPL and as `module error: <message>` in file mode.
+
 **End of Specification**
