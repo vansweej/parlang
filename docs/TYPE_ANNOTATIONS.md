@@ -1,269 +1,146 @@
-# Explicit Type Annotations
+# Type Annotations
 
-ParLang now supports **explicit type annotations** for variables and function parameters. Type annotations allow you to explicitly declare the expected type of a variable, providing better documentation and enabling the type checker to catch mismatches between the declared type and the inferred type.
+ParLang infers every type with Hindley-Milner inference, so annotations
+are optional. When you write one, the checker unifies it with the type
+it infers. Annotations document intent, and they make a type error show
+up at the binding you annotated instead of at a distant use.
 
-## Overview
+## Where Annotations Go
 
-Type annotations are optional and work alongside ParLang's existing Hindley-Milner type inference system. When provided, the type checker verifies that the annotated type matches the inferred type, catching type errors early.
-
-## Syntax
-
-### Let Bindings with Type Annotations
-
-You can annotate variables in let bindings using the `: Type` syntax:
-
-```parlang
-let x : Int = 42 in x + 1
-```
-
-This declares that `x` should have type `Int`. The type checker will verify that the value `42` is indeed an `Int`.
-
-### Top-Level Let Declarations
-
-Type annotations work in semicolon-terminated top-level declarations (used in
-files and the REPL):
+You can annotate a `let` binding, both local and top-level:
 
 ```parlang
 let x : Int = 42;
-let y : Bool = true;
-let z : Int = x + 10;
-z
+let name : List Char = "parlang" in x
+-- prints: 42
 ```
 
-### Function Parameters
-
-Annotate a lambda parameter by wrapping it in parentheses: `fun (x : T) -> body`. The type `T` may be any annotation, including a function type such as `Int -> Int`, because the closing parenthesis ends the type. The bare form `fun x : Int -> ...` is a parse error: as in OCaml (`fun (x : int) ->`) and Haskell (`\(x :: Int) ->`), the parameter must be parenthesised. An unannotated lambda `fun x -> ...` is unchanged.
+You can annotate a lambda parameter. The parentheses are required:
+`fun x : Int -> x` is a parse error.
 
 ```parlang
-fun (x : Int) -> x + 1
-fun (f : Int -> Int) -> f 1
-fun x -> x + 1
+(fun (n : Int) -> n * 2) 21
+-- prints: 42
 ```
 
-## Type Annotation Forms
-
-### Concrete Types
-
-Annotate with concrete types like `Int` or `Bool`:
+You can annotate a `let` inside a `do` block, and you write each method
+signature in a type class declaration as an annotation:
 
 ```parlang
-let count : Int = 100;
-let active : Bool = true;
+class Describe a where { describe : a -> List Char };
+0
 ```
 
-### Function Types
+## Annotation Types
 
-Function types use the `->` operator:
+An annotation type is built from these forms:
+
+- Base types: `Int`, `Bool`, `Char`, `Float`.
+- Function types: `Int -> Bool`. The arrow associates to the right, so
+  `Int -> Int -> Int` means `Int -> (Int -> Int)`.
+- Applied types: `List Int`, `Option (List Char)`.
+- Type variables, written in lower case: `a`, `b`.
+- A type variable applied to arguments, such as `f a`. You need this
+  for higher-kinded class signatures like
+  `map : (a -> b) -> f a -> f b`.
+- Type alias names.
+
+An unknown type name in an annotation is a type error.
+
+## How Annotations Are Checked
+
+The checker unifies an annotation with the inferred type of the
+expression. Type variables in an annotation are flexible. They are
+unification variables, not universally quantified variables. Every
+occurrence of a name inside one annotation is the same variable, and
+the same name in two different annotations is two separate variables.
+
+As a result, an annotation can make a binding more specific, but it
+cannot make it more general. This program is accepted:
 
 ```parlang
-# On a let binding
-let f : Int -> Bool = fun x -> x > 0 in f 42
+let id : a -> a = fun x -> x + 1 in id 2
+-- prints: 3
 ```
 
-Function types can also annotate a lambda parameter, for example `fun (f : Int -> Int) -> f 1`.
+The body `x + 1` forces `x` to `Int`, so `a` unifies with `Int`. The
+annotation does not claim that `id` works for every type. It only
+requires that the argument and result types are the same.
 
-### Type Variables
+## What Cannot Be Annotated
 
-Type variables (lowercase identifiers) can be used in annotations for polymorphic functions:
+- Annotations have no tuple, record or unit form: `(Int, Bool)` and
+  `()` do not parse as annotation types. Leave those bindings
+  unannotated and let inference find the type.
+- Annotations cannot contain class constraints (`=>`).
+- Arithmetic defaults to `Int` when neither operand's type is known,
+  and a `let` annotation is checked only after the value is inferred.
+  So this program does not give you a `Float` adder; it is rejected:
 
 ```parlang
--- `a` names one type throughout this annotation: f maps a type to itself
-fun (f : a -> a) -> f
+let add : Float -> Float -> Float = fun a -> fun b -> a + b in add 1.5 2.5
 ```
 
-Within one annotation, every occurrence of the same type variable stands for the same type, so `let f : a -> a = fun x -> if x then 1 else 2 in f` is a type error: `a` cannot be both `Bool` and `Int`. Separate annotations do not share type variables: in `fun (x : a) -> fun (y : a) -> if y then x else 0` the two `a`s are independent. Annotation type variables are flexible, not rigid: `let id : a -> a = fun x -> x + 1 in id 2` is accepted, with `a` resolved to `Int`.
-
-## Type Checking with Annotations
-
-Because type checking is mandatory, on every run the type checker:
-
-1. **Infers the type** of the expression using Hindley-Milner type inference
-2. **Checks the annotation** against the inferred type
-3. **Reports errors** if they don't match
-
-### Correct Annotation Example
-
-```parlang
-> let x : Int = 42 in x + 1
-Type: Int
-43
-```
-
-The annotation `: Int` matches the inferred type `Int`, so this succeeds.
-
-### Type Mismatch Example
-
-```parlang
-> let x : Bool = 42 in x
-Type error: Cannot unify types: Int and Bool
-```
-
-The annotation says `Bool`, but `42` has type `Int`, so the type checker reports an error.
-
-## Benefits of Type Annotations
-
-### 1. Documentation
-
-Type annotations make code more readable by explicitly showing expected types:
-
-```parlang
-let userId : Int = 12345;
-let userName : Int = 98765;  # Note: Int is used for string IDs in this toy language
-let isActive : Bool = true;
-```
-
-### 2. Early Error Detection
-
-Catch type errors at compile-time instead of runtime:
-
-```parlang
-# This catches the error before evaluation
-let age : Int = true;  # Error: Bool is not Int
-```
-
-### 3. Better Error Messages
-
-When an annotation doesn't match, you get clearer error messages indicating the mismatch.
+The body is typed first, and `a + b` with two unknown operands is
+`Int -> Int -> Int`. That type then fails to unify with the
+annotation. Annotate a parameter instead, because a parameter type is
+known before the body is checked:
+`fun (a : Float) -> fun b -> a + b`. A known `Float` operand, as in
+`fun a -> a + 1.5`, or a section such as `(+ 1.5)` also works.
 
 ## Examples
 
-### Basic Let Binding
+A top-level annotated binding:
 
 ```parlang
-# Without annotation (inferred)
-let x = 42 in x + 1
-
-# With annotation (explicit)
-let x : Int = 42 in x + 1
+let x : Int = 42;
+x + 1
+-- prints: 43
 ```
 
-Both work identically, but the second makes the type explicit.
-
-### Multiple Variables
+An annotated parameter:
 
 ```parlang
-let x : Int = 10;
-let y : Int = 20;
-let z : Int = x + y;
-z
-# Result: 30
+let double = fun (n : Int) -> n * 2;
+double 21
+-- prints: 42
 ```
 
-### Nested Let Bindings
+A mismatch is rejected before the program runs:
 
 ```parlang
-let x : Int = 5 in
-  let y : Int = 10 in
-    x + y
-# Result: 15
+let x : Int = true;
+x
 ```
 
-### Type Checking Example
+Output: `type error: Cannot unify types: ...`, which names `Int` and
+`Bool`. The order of the two types in the message is not fixed.
 
-Enable type checking to see inferred types and catch errors:
+## Implementation
 
-```bash
-cargo run -- examples/type_annotations.par
-```
-
-## Current Limitations
-
-### Applied Types
-
-Applied types (like `Option Int` or `List Bool`) are supported in annotations. Application is left-associative, so nested arguments need parentheses: `List (Option Int)`. The head may be a declared data type or a type variable (`f a`). A data type may be partially applied where a type constructor is expected, as in `Wrap Option Int` for `data Wrap f a = MkWrap (f a)`. Applying a base type (`Int Int`), over-applying (`List a a`), or leaving a constructor unapplied where a plain type is expected (`List`) is a `TypeConstructorArityMismatch` error; other ill-kinded uses such as `Wrap Int Int` are a `KindMismatch` error:
-
-```parlang
-# Supported when Option is a declared data type:
-let opt : Option Int = Some 42
-```
-
-## Implementation Details
-
-### AST Changes
-
-The AST now includes optional type annotations:
-
-```rust
-pub enum Expr {
-    // ...
-    Let(String, Option<TypeAnnotation>, Box<Expr>, Box<Expr>),
-    Fun(String, Option<TypeAnnotation>, Box<Expr>),
-    // ...
-}
-```
-
-The `Option<TypeAnnotation>` field is `None` when no annotation is provided, and `Some(ty)` when an annotation is specified.
-
-Top-level annotations are stored on `Decl::Let` within a `Program`:
-
-```rust
-pub enum Decl {
-    Let {
-        name: String,
-        ty_ann: Option<TypeAnnotation>,
-        value: Expr,
-        doc: Option<String>,
-    },
-}
-
-pub struct Program {
-    pub decls: Vec<Decl>,
-    pub body: Option<Expr>,
-}
-```
-
-### Type Checking Algorithm
-
-When a type annotation is present:
-
-1. The type checker infers the type normally
-2. It resolves the type annotation to a `Type`
-3. It unifies the inferred type with the annotated type
-4. If unification fails, it reports a type error
-
-### Parser Implementation
-
-The parser uses the `optional()` combinator to parse type annotations:
-
-```rust
-optional(
-    token(':').skip(spaces())
-        .with(type_annotation().skip(spaces()))
-)
-```
-
-This makes type annotations optional - if the `:` token is not found, the parser continues without an annotation.
-
-Lambda parameters do not use that optional suffix. A dedicated `fun_param` parser accepts either a bare identifier or a parenthesised `(name : type)`, so the annotation is delimited by the closing `)` rather than by the `->` that the type grammar itself uses. This is why parameter annotations must be parenthesised.
-
-## Future Improvements
-
-Potential enhancements for type annotations:
-
-1. **Bi-directional type checking** - Use annotations to guide inference
-2. **Better error messages** - Show both expected (annotated) and actual (inferred) types
-3. **Rigid type variables** - Treat annotation type variables as universally quantified, as Haskell does, so `let id : a -> a = fun x -> x + 1 in id 2` would be rejected
-
-## Related Documentation
-
-- [Type System Documentation](TYPE_SYSTEM.md) - Hindley-Milner type inference
-- [Language Specification](LANGUAGE_SPEC.md) - Complete language syntax
-- [Examples Guide](EXAMPLES.md) - More code examples
+- `crates/parlang/src/parser.rs`: `type_annotation` parses arrow types
+  and `type_annotation_atom` parses base, applied and parenthesised
+  types. `fun_param` parses an annotated lambda parameter.
+- `crates/parlang/src/ast.rs`: the `TypeAnnotation` enum has the
+  variants `Concrete`, `Var`, `Fun`, `App` and `VarApp`.
+- `crates/parlang/src/typechecker.rs`: `type_annotation_to_type`
+  converts an annotation into a type, which the checker then unifies
+  with the inferred type.
 
 ## Testing
 
-Comprehensive tests for type annotations can be found in:
-- `tests/type_annotation_tests.rs` - Unit tests for parsing and type checking
-- `examples/type_annotations.par` - Example usage
-
-Run the tests with:
+The tests are in `crates/parlang/tests/type_annotation_tests.rs`. To
+run only that file, use this command inside the Nix dev shell:
 
 ```bash
-cargo test type_annotation_tests
+cargo test --test type_annotation_tests
 ```
 
-## Conclusion
+For a runnable example, see
+`crates/parlang/examples/type_annotations.par`.
 
-Explicit type annotations provide a useful way to document code and catch type errors early. There are some current limitations (see Current Limitations), but the feature integrates with ParLang's existing type inference system.
+## See Also
 
-Type annotations are completely optional - you can continue using ParLang without annotations and rely entirely on type inference. Add annotations where they improve code clarity or help catch bugs.
+- [Type System](TYPE_SYSTEM.md)
+- [Type Inference](TYPE_INFERENCE.md)
+- [Language Specification](LANGUAGE_SPEC.md)

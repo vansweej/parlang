@@ -1,550 +1,350 @@
-# Type Inference in ParLang
+# Type Inference
+
+ParLang infers the type of every expression in a program. You do not
+need to write type annotations: the type checker works out the most
+general type that each expression can have. This guide explains how it
+does that.
 
 ## Overview
 
-ParLang implements the Hindley-Milner type inference algorithm (also known as Algorithm W), which automatically infers the most general (principal) types for expressions without requiring explicit type annotations. This document provides a detailed explanation of how type inference works in ParLang.
+ParLang uses Hindley-Milner type inference with Algorithm W, the
+standard algorithm for ML-family languages. Type checking is mandatory.
+It runs on every program after the parser and module linker, and before
+the program runs. This is true in the REPL, in file mode and with
+`--core`. A program that does not type check never runs.
+
+Type checking also does two more checks. It checks every `match`
+statically for exhaustiveness, and it checks that the type of the
+program result can be shown with `Show`.
+
+The result of inference is a principal type: every other valid type for
+the expression is an instance of it. The rest of this guide shows
+inferred types like `forall t0. t0 -> t0`. Read `forall t0.` as "for
+any type t0".
+
+## Seeing Inferred Types
+
+The surface REPL prints the type of each body before its value:
+
+```text
+> let id = fun x -> x in (id 1, id true)
+Type: (Int, Bool)
+(1, true)
+```
+
+There is no `:type` command. To see the types of declarations in a
+file, dump the typed stage:
+
+```text
+parlang prog.par --dump --stage typed
+```
+
+This prints a `Program : <type>` line and one line per top-level
+declaration, followed by the typed body tree. For example:
+
+```text
+  decl 0: Let id : forall t0. t0 -> t0
+```
+
+Type variables print as `t0`, `t1`, and so on. The numbers are not
+renumbered, so the names you see may differ from the ones in this
+guide. A program whose result is a function is rejected because
+functions cannot be printed. Use the typed dump to see function types.
 
 ## Core Concepts
 
 ### Type Variables
 
-Type variables (written as `t0`, `t1`, `t2`, etc.) represent unknown types that will be determined through inference. They enable polymorphism by allowing a single function to work with multiple types.
+A type variable stands for a type that is not known yet. When the
+checker meets a new variable, such as a lambda parameter, it gives it a
+fresh type variable. Later constraints may fix that variable to a
+concrete type, or it may stay general.
 
 ```parlang
 fun x -> x
-# Type: t0 -> t0
-# The type variable t0 means "this function works for any type"
+-- inferred type (not output): forall t0. t0 -> t0
 ```
 
 ### Substitutions
 
-A substitution is a mapping from type variables to types. The inference algorithm builds up substitutions as it learns more about the types in an expression.
-
-Example substitution: `{t0 → Int, t1 → Bool}`
+A substitution is a mapping from type variables to types, written here
+as `t0 := Int`. Applying a substitution replaces each variable by its
+type. Inference builds up one substitution as it goes, and applies it
+to every type it produces.
 
 ### Unification
 
-Unification is the process of finding a substitution that makes two types equal. It's the core operation in type inference.
+Unification makes two types equal by finding a substitution. Unifying
+`t0 -> Bool` with `Int -> t1` gives `t0 := Int` and `t1 := Bool`. When
+no substitution exists, as for `Int` and `Bool`, the program is
+rejected with a `Cannot unify types` error.
 
-Examples:
-- Unifying `t0` with `Int` gives substitution `{t0 → Int}`
-- Unifying `t0 -> t1` with `Int -> Bool` gives `{t0 → Int, t1 → Bool}`
-- Unifying `Int` with `Bool` fails with a type error
+```parlang
+fun x -> x + 1
+-- inferred type (not output): Int -> Int
+```
 
 ### Let-Polymorphism
 
-Let-bound variables can have polymorphic types, meaning they can be used at different types in the same scope. This is achieved through **generalization** (introducing type variables) and **instantiation** (replacing type variables with fresh ones).
+A `let` binding is generalised. Type variables that do not appear in
+the surrounding environment become quantified, so each use of the name
+can pick a different type. A lambda parameter is not generalised.
 
 ```parlang
-let id = fun x -> x in
-let a = id 42 in
-let b = id true in
-b
-# The id function is used at both Int and Bool types
+let id = fun x -> x in (id 1, id true)
+-- id : forall t0. t0 -> t0  (inferred type, not output)
 ```
 
-## The Algorithm W Implementation
+If you pass `id` as a lambda parameter instead, `id 1` and `id true`
+would need one parameter type to be both `Int` and `Bool`, and the
+program would be rejected.
 
-### Step-by-Step Process
+## Algorithm W Step by Step
 
-The inference algorithm (`infer`) takes an expression and a type environment, and returns:
-1. An inferred type for the expression
-2. A substitution representing type constraints discovered
+Each derivation below lists the facts the checker records, in order.
 
-Here's how it works for different expression types:
+A variable. With `id : forall t0. t0 -> t0` in scope:
 
-#### 1. Literals
-
-Literals have concrete types:
-```rust
-Int(n) => (Type::Int, empty_substitution)
-Bool(b) => (Type::Bool, empty_substitution)
+```text
+id            look up the scheme forall t0. t0 -> t0
+              instantiate with a fresh t5
+result        t5 -> t5
 ```
 
-#### 2. Variables
+A lambda, `fun x -> x + 1`:
 
-Variables are looked up in the environment. If the variable has a polymorphic type scheme (from a let-binding), it's **instantiated** with fresh type variables:
-
-```parlang
-let id = fun x -> x in id 42
-# Step 1: id has scheme ∀t0. t0 -> t0
-# Step 2: Instantiate to fresh variables: t1 -> t1
-# Step 3: Unify (t1 -> t1) with (t2 -> Int) where t2 is the type of 42
-# Result: t1 = Int, so id 42 has type Int
+```text
+x             fresh t0
+x + 1         left operand t0, right operand Int
+              unify t0 with Int        t0 := Int
+              result of + is Int
+result        Int -> Int
 ```
 
-#### 3. Functions (Lambda Abstractions)
+An application, `(fun x -> x + 1) 41`:
 
-For `fun x -> body`:
-1. Create a fresh type variable `tₓ` for parameter `x`
-2. Add `x: tₓ` to the environment
-3. Infer the type of `body` to get `tbody` and substitution `s`
-4. Result type: `s(tₓ) -> tbody`
-
-Example:
-```parlang
-fun x -> x + 1
-# Step 1: Assign x type variable t0
-# Step 2: Infer x + 1
-#   - x has type t0
-#   - 1 has type Int
-#   - + requires both operands to be Int
-#   - Unify t0 with Int gives {t0 → Int}
-# Result: Int -> Int
+```text
+function      Int -> Int               (as above)
+argument      41 : Int
+result        fresh t1
+              unify Int -> Int with Int -> t1
+              Int = Int, t1 := Int
+result        Int
 ```
 
-#### 4. Function Application
+A let with generalisation, `let id = fun x -> x in (id 1, id true)`:
 
-For `f arg`:
-1. Infer type of `f` to get `tf` and substitution `s1`
-2. Apply `s1` to environment and infer type of `arg` to get `targ` and `s2`
-3. Create fresh type variable `tresult` for the result
-4. Unify `s2(s1(tf))` with `s2(targ) -> tresult`
-5. Result: `s3(tresult)` where `s3` is the unification result
-
-Example:
-```parlang
-(fun x -> x + 1) 42
-# Step 1: Infer (fun x -> x + 1) gives Int -> Int
-# Step 2: Infer 42 gives Int
-# Step 3: Create fresh variable t0 for result
-# Step 4: Unify (Int -> Int) with (Int -> t0)
-# Step 5: Result t0 = Int
+```text
+fun x -> x    x : t0, type t0 -> t0
+generalise    t0 is not free in the environment
+              id : forall t0. t0 -> t0
+id 1          instantiate t1 -> t1, unify with Int -> t2
+              t1 := Int, t2 := Int
+id true       instantiate t3 -> t3, unify with Bool -> t4
+              t3 := Bool, t4 := Bool
+result        (Int, Bool)
 ```
 
-#### 5. Let-Bindings
+An if expression, `fun b -> if b then 1 else 2`:
 
-For `let x = value in body`:
-1. Infer type of `value` to get `tvalue` and substitution `s1`
-2. Apply `s1` to environment
-3. **Generalize** `tvalue` to create a polymorphic type scheme
-   - Find all free type variables in `tvalue` not in the environment
-   - Create scheme `∀t1 t2 ... tn. tvalue`
-4. Add `x: scheme` to environment
-5. Infer type of `body` with extended environment
-
-**Generalization Example:**
-```parlang
-let id = fun x -> x in body
-# Step 1: Infer (fun x -> x) gives t0 -> t0
-# Step 2: Generalize: no type variables in environment
-#         Create scheme ∀t0. t0 -> t0
-# Step 3: In body, each use of id gets fresh type variables
+```text
+b             fresh t0
+condition     unify t0 with Bool       t0 := Bool
+branches      then 1 : Int, else 2 : Int
+              unify Int with Int
+result        Bool -> Int
 ```
 
-#### 6. If-Expressions
+The two branches of an `if` must have the same type. The condition must
+be `Bool`.
 
-For `if cond then e1 else e2`:
-1. Infer type of `cond` and unify with `Bool`
-2. Infer type of `e1`
-3. Infer type of `e2`
-4. Unify types of `e1` and `e2` (branches must have same type)
-5. Return the unified type
+## Type Schemes
 
-#### 7. Binary Operations
+A type scheme is a type with some variables quantified, such as
+`forall t0. t0 -> t0`. Names bound by `let` (local or top-level) have
+schemes. Lambda parameters and `rec` names have plain types.
 
-For `e1 + e2`:
-1. Infer types of `e1` and `e2`
-2. Unify both with the expected operand type (Int for arithmetic)
-3. Return result type (Int for arithmetic, Bool for comparisons)
+### Generalisation
 
-## Type Schemes and Polymorphism
-
-### Type Schemes
-
-A type scheme represents a polymorphic type:
-```
-∀t0 t1 ... tn. Type
-```
-
-The type variables `t0, t1, ..., tn` are universally quantified, meaning they can be replaced with any concrete types.
-
-### Generalization
-
-Generalization converts a type into a type scheme by quantifying over free type variables:
-
-```rust
-fn generalize(env: &TypeEnvironment, t: &Type) -> TypeScheme {
-    let free_in_env = env.free_type_vars();
-    let free_in_type = t.free_type_vars();
-    let quantified = free_in_type - free_in_env;
-    TypeScheme::poly(quantified, t.clone())
-}
-```
-
-Example:
-```parlang
-# Environment: {}
-# Type: t0 -> t0
-# Free in env: {}
-# Free in type: {t0}
-# Generalize to: ∀t0. t0 -> t0
-```
+After the checker infers the right-hand side of a `let`, it
+generalises the type. It quantifies every variable that is free in the
+type but not free in the environment. ParLang has no value
+restriction, so any `let` right-hand side is generalised. In the
+implementation this is `TypeEnv::generalize` (and
+`generalize_constrained` when class constraints are involved).
 
 ### Instantiation
 
-Instantiation replaces quantified type variables with fresh ones:
+Each use of a name with a scheme replaces the quantified variables
+with fresh type variables (`TypeEnv::instantiate`). This is why two
+uses of `id` can have different types.
 
-```rust
-fn instantiate(scheme: &TypeScheme, env: &mut TypeEnvironment) -> Type {
-    let mut subst = HashMap::new();
-    for var in &scheme.vars {
-        subst.insert(var.clone(), env.fresh_var());
-    }
-    apply_subst(&subst, &scheme.ty)
-}
-```
+## Unification Rules
 
-Example:
-```parlang
-# Scheme: ∀t0. t0 -> t0
-# Instantiate to: t5 -> t5 (where t5 is fresh)
-# Next instantiation: t6 -> t6 (where t6 is fresh)
-```
+The unifier (`unify`) handles these cases:
 
-## Unification Algorithm
+- Equal base types (`Int`, `Bool`, `Char`, `Float`, `()`) unify.
+- A type variable unifies with any type by binding it, after the occurs
+  check below. A variable unifies with itself without a binding.
+- Function types unify their argument and result types in turn.
+- Applied types such as `Option t0` unify when the type names match
+  and the arguments unify pairwise.
+- Tuples unify when they have the same arity, component by component.
+- Records unify only when they have exactly the same field names. The
+  field types then unify pairwise. Records are closed.
+- An applied type variable, such as `f a` in a higher-kinded class,
+  unifies with an applied type such as `List Int` by binding `f` to the
+  type constructor.
 
-Unification finds a substitution that makes two types equal:
-
-```rust
-fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError>
-```
-
-### Cases
-
-1. **Type Variable with Any Type**
-   ```
-   unify(t0, T) = {t0 → T} if t0 ∉ free_vars(T)  (occurs check)
-   unify(t0, T) = error if t0 ∈ free_vars(T)     (infinite type)
-   ```
-
-2. **Concrete Types**
-   ```
-   unify(Int, Int) = {}
-   unify(Bool, Bool) = {}
-   unify(Int, Bool) = error
-   ```
-
-3. **Function Types**
-   ```
-   unify(T1 -> T2, T3 -> T4) = 
-     let s1 = unify(T1, T3)
-     let s2 = unify(s1(T2), s1(T4))
-     compose(s2, s1)
-   ```
-
-4. **Record Types**
-   ```
-   unify({f1: T1, ...}, {f1: T2, ...}) =
-     unify each field type and compose substitutions
-   ```
-
-5. **Sum Types**
-   ```
-   unify(Option T1, Option T2) = unify(T1, T2)
-   unify(Option T1, List T2) = error (different constructors)
-   ```
+Any other pair fails with `Cannot unify types: A and B`.
 
 ### Occurs Check
 
-The occurs check prevents infinite types:
-```parlang
-# Without occurs check, this would create t0 = t0 -> Int
-let f = fun x -> x x in ...  # Error: cannot construct infinite type
-```
-
-## Generic Types (Sum Types)
-
-Generic types like `Option a`, `List a`, `Either a b` are handled through:
-
-1. **Constructor Registration**: Each constructor is registered with its type parameters
-2. **Type Instantiation**: When a constructor is used, type parameters are instantiated with fresh variables
-3. **Type Unification**: Type arguments are unified during type checking
-
-Example:
-```parlang
-data Option a = Some a | None in
-let x = Some 42 in x
-
-# Step 1: Register constructors
-#   - Some: ∀a. a -> Option a
-#   - None: ∀a. Option a
-# Step 2: Infer Some 42
-#   - Instantiate Some: t0 -> Option t0 (where t0 is fresh)
-#   - Infer 42: Int
-#   - Unify t0 with Int: {t0 → Int}
-#   - Result: Option Int
-```
-
-## Error Handling
-
-The type checker can produce several types of errors:
-
-1. **Unification Error**: Types cannot be unified
-   ```parlang
-   if 1 then 2 else 3
-   # Error: Cannot unify Int and Bool
-   ```
-
-2. **Unbound Variable**: Variable not in scope
-   ```parlang
-   x + 1  # Error: Unbound variable: x
-   ```
-
-3. **Infinite Type**: Occurs check failure
-   ```parlang
-   let f = fun x -> x x in f
-   # Error: Cannot construct infinite type
-   ```
-
-4. **Constructor Arity Mismatch**: Wrong number of arguments
-   ```parlang
-   data Option a = Some a | None in
-   Some 1 2  # Error: Constructor Some expects 1 argument, got 2
-   ```
-
-## Performance Characteristics
-
-### Time Complexity
-
-- **Unification**: O(n) where n is the size of the types
-- **Inference**: O(n × m) where n is expression size and m is average type size
-- **Generalization**: O(k) where k is the number of free type variables
-
-### Space Complexity
-
-- **Environment**: O(v) where v is the number of variables in scope
-- **Substitutions**: O(t) where t is the number of type variables
-- **Type Representation**: O(d) where d is type depth
-
-### Optimization Opportunities
-
-1. **Environment Cloning**: Currently clones on each scope extension
-   - Could use persistent data structures (im-rs crate)
-   - Or use reference counting with Rc<HashMap>
-
-2. **Substitution Composition**: Frequently used operation
-   - Could cache or use structure sharing
-   - Memoization might help in some cases
-
-3. **Free Variable Calculation**: Recalculated multiple times
-   - Could be cached or memoized
-   - Use incremental computation
-
-## Current Limitations
-
-### 1. Recursive Functions
-
-Recursive functions (using the `rec` keyword) are type-checked, but the
-recursive name is bound monomorphically (one fresh type variable, no
-generalization), so polymorphic recursion is not supported:
+A variable cannot be bound to a type that contains it, because the
+result would be infinite. Self-application is the classic example:
 
 ```parlang
-rec factorial -> fun n ->
-    if n == 0 then 1 else n * factorial (n - 1)
-# Inferred type: Int -> Int
+fun x -> x x
 ```
 
-**Future**: Polymorphic recursion (letting the recursive name be generalized
-and used at multiple types within its own body) could be added through
-explicit type annotations on the recursive binding.
+This is rejected with a message of the shape
+`Occurs check failed: t0 occurs in t0 -> t1`. The variable numbers
+may differ.
 
-### 2. Pattern Matching
+## Data Types
 
-Pattern matching is partially supported:
-- Patterns are type-checked against the scrutinee type and arm bodies are unified; a constructor without a `data` declaration is an `UnknownConstructor` type error
-- Exhaustiveness is checked at evaluation time only (never by the type
-  checker); it prints a warning to stderr and never halts evaluation, and it
-  analyses only booleans and sum-type constructors (integers, tuples, and
-  records use a conservative catch-all rule; char literals are not analysed)
-- No redundancy checking
+Each constructor of a `data` declaration gets a scheme. With the
+prelude `Option`, the constructor `Some` has the scheme
+`forall t0. t0 -> Option t0`, and `None` has `forall t0. Option t0`.
+Using a constructor instantiates its scheme, just like a variable.
+A `match` arm on a constructor pattern instantiates the scheme too, and
+unifies the result with the scrutinee type.
 
-**Future**: Full pattern matching would require:
-- Case analysis to ensure all variants are covered
-- Detection of unreachable patterns
-- Better type refinement in pattern contexts
+A constructor pattern with the wrong number of arguments is an error:
+`Constructor 'Some' expects 1 arguments, but got 2`.
 
-### 3. Closed Record Types
+## Type Classes and Constraints
 
-Records are handled structurally, but record types are closed and exact:
-```parlang
-fun p -> p.age
-# Rejected: `p` is an unconstrained type variable, so inference reports
-# RecordExpected rather than inferring a record type from the field access.
+Some operators create wanted constraints. `==` and `!=` require `Eq`.
+`<`, `<=`, `>` and `>=` require `Ord`. Class methods add the
+constraints of their class. The checker solves each constraint against
+the known instances: built-in, derived, prelude and user instances.
 
-let p = { age: 30 } in p.age
-# Accepted: `p` has the exact record type { age: Int }.
-```
-
-### 4. Type Annotations
-
-Type annotations are supported on `let` bindings and on parenthesised lambda parameters:
-```parlang
-let x : Int = 42        # Supported
-fun (x : Int) -> x + 1  # Supported (the parameter must be parenthesised)
-fun (o : Option Int) -> o  # Supported when Option is a declared data type
-```
-
-The following are not supported:
-```parlang
-(42 : Int)              # Standalone expression annotations: not supported
-fun x : Int -> x + 1    # Unparenthesised parameter annotations: not supported
-```
-
-**Future**: Extend annotation syntax (expression annotations) to:
-- Improve error messages
-- Allow early error detection
-- Document code better
-
-## Best Practices
-
-### 1. Write Type-Focused Code
-
-Design expressions to make type inference easier:
-```parlang
-# Good: Clear intent
-let is_positive = fun x -> x > 0 in
-let result = is_positive 5 in result
-
-# Avoid: Ambiguous intermediate results
-let f = fun x -> if x then 1 else 0 in ...
-```
-
-### 2. Use Let-Bindings for Polymorphism
-
-Leverage let-polymorphism for generic functions:
-```parlang
-# Polymorphic identity
-let id = fun x -> x in
-let a = id 42 in
-let b = id true in
-(a, b)
-```
-
-### 3. Annotate Complex Types
-
-Use type annotations (on `let` bindings and parenthesised lambda parameters) for:
-- Public function interfaces
-- Complex recursive functions
-- Documentation purposes
-
-### 4. Understand Error Messages
-
-Type errors provide information about:
-- What types were expected
-- What types were found
-- Where the unification failed
+When a `let` is generalised, constraints on quantified variables are
+kept in the scheme:
 
 ```parlang
-> 1 + true
-Type error: Cannot unify types: Bool and Int
-# Explanation: + expects Int, but true is Bool
+let same = fun a -> fun b -> a == b in same 1 2
+-- same : forall t0. Eq t0 => t0 -> t0 -> Bool  (inferred, not output)
 ```
 
-## Examples
+A constraint with no instance fails with, for example,
+`no instance for Ord Bool`. A constraint on a variable that is neither
+quantified nor fixed by the rest of the program is reported as an
+`ambiguous type variable in constraint` error.
 
-### Example 1: Polymorphic Identity
+The program result must have a `Show` instance. If the result type
+still contains unresolved variables, they default to `()` for printing.
+So a body of `Nil` prints `[]`.
+
+## Arithmetic and Defaulting
+
+The operators `+`, `-`, `*` and `/` need two operands of the same type,
+either `Int` or `Float`. Nothing is converted automatically. Mixing
+them fails with `Cannot unify types`. If neither operand type is known,
+the operator defaults to `Int`:
 
 ```parlang
-let id = fun x -> x in
-let a = id 42 in
-let b = id true in
-b
+fun a -> fun b -> a + b
+-- inferred type (not output): Int -> Int -> Int
 ```
 
-Type inference steps:
-1. Infer `fun x -> x`: `t0 -> t0`
-2. Generalize: `∀t0. t0 -> t0`
-3. Instantiate for `id 42`: `t1 -> t1`, unify with `t2 -> Int`
-   - Result: `t1 = Int`, so `id 42` has type `Int`
-4. Instantiate for `id true`: `t3 -> t3`, unify with `t4 -> Bool`
-   - Result: `t3 = Bool`, so `id true` has type `Bool`
-5. Final result: `Bool`
+The operator `(+)` used as a value also has type `Int -> Int -> Int`.
+For `Float` arithmetic, give one operand a known `Float` type, or use a
+section such as `(+ 1.5)`.
 
-### Example 2: Higher-Order Functions
+Annotating the whole binding does not help: the body is inferred
+first, `a + b` defaults to `Int`, and the binding is then rejected
+because `Int` does not unify with the `Float` annotation. Annotating a
+parameter does help, because its type is known before the body is
+checked: `fun (a : Float) -> fun b -> a + b` has type
+`Float -> Float -> Float`.
 
-```parlang
-let apply = fun f -> fun x -> f x in
-let increment = fun x -> x + 1 in
-apply increment 41
-```
+## Pattern Matching
 
-Type inference steps:
-1. Infer `fun f -> fun x -> f x`:
-   - `f` has type `t0`
-   - `x` has type `t1`
-   - `f x` requires unifying `t0` with `t1 -> t2`
-   - Result: `(t1 -> t2) -> t1 -> t2`
-2. Generalize: `∀t1 t2. (t1 -> t2) -> t1 -> t2`
-3. Infer `increment`: `Int -> Int`
-4. Instantiate `apply` and unify with `(Int -> Int) -> ...`
-   - Result: `(Int -> Int) -> Int -> Int`
-5. Apply to `increment` and `41`: `Int`
+The scrutinee of a `match` is inferred first. Each pattern is then
+typed against it. Variables in a pattern are bound to the matching
+component types. Literal patterns (`Int`, `Char`, `Bool`) unify the
+literal type with the scrutinee, and there are no `Float` patterns. All
+arm bodies must have one type. After inference, the match is checked
+for exhaustiveness. See
+[EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md).
 
-### Example 3: Generic Data Types
+## Error Messages
 
-```parlang
-data Option a = Some a | None in
-let map_option = fun f -> fun opt ->
-    match opt with
-    | Some x -> Some (f x)
-    | None -> None
-in
-let result = map_option (fun x -> x + 1) (Some 41) in
-result
-```
+- `Cannot unify types: Int and Bool` - two types must be equal but are
+  not, as in `if 1 then 2 else 3`. The order of the two types may vary.
+- `Occurs check failed: t0 occurs in t0 -> t1` - an infinite type, as
+  in `fun x -> x x`. The variable numbers may differ.
+- `Unbound variable: x` - an unknown name in the REPL. In file mode,
+  the module linker reports first that the name is not in scope.
+- `Constructor 'Some' expects 1 arguments, but got 2` - a constructor
+  pattern with the wrong arity.
+- `no instance for Show (t0 -> t0)` - a missing instance, here a
+  function used as the program result.
+- `ambiguous type variable in constraint ...` - a constraint that
+  nothing determines.
+- `Expected record type, got t0` - a field access on a value whose
+  record type is not known yet, as in `fun p -> p.age`.
+- `Field 'f' not found. Available fields: [...]` - a field access on a
+  record without that field.
+- `Non-exhaustive match: missing false` - a `match` that does not cover
+  every value.
 
-Type inference steps:
-1. Register constructors:
-   - `Some: ∀a. a -> Option a`
-   - `None: ∀a. Option a`
-2. Infer `map_option` body:
-   - `f` has type `t0 -> t1`
-   - `opt` has type `Option t0`
-   - `f x` has type `t1`
-   - `Some (f x)` has type `Option t1`
-   - Result: `(t0 -> t1) -> Option t0 -> Option t1`
-3. Apply to arguments and unify types
-4. Final result: `Option Int`
+In file mode these are prefixed with `type error:`. In the REPL they
+are prefixed with `Type error:`.
 
-## References
+## Limitations
 
-### Academic Papers
+- `rec` is monomorphic: the recursive name has one type inside its own
+  body, so polymorphic recursion is not possible.
+- Records cannot be lambda parameters, because field access needs a
+  known record type and annotations have no record form.
+- Annotations have no record, tuple or unit types.
+- Arithmetic on unknown operands defaults to `Int`.
+- Type aliases take no parameters.
 
-1. **Principal Type-Schemes for Functional Programs**  
-   Luis Damas and Robin Milner (1982)  
-   The original Algorithm W paper
+## Implementation Map
 
-2. **A Theory of Type Polymorphism in Programming**  
-   Robin Milner (1978)  
-   Foundational work on polymorphic type systems
+- `crates/parlang/src/types.rs` - `Type`, `TypeVar`, `TypeScheme`
+- `crates/parlang/src/typechecker.rs` - `TypeEnv` (`instantiate`,
+  `generalize`, `generalize_constrained`), `unify`, `infer`,
+  `infer_binop`, `infer_match`, `infer_rec`, `typecheck`,
+  `typecheck_program`
+- `crates/parlang/src/typed_ast.rs` - `typed_program_to_text`
+- `crates/parlang/src/match_coverage.rs` - `check_match`
+- `crates/parlang/src/derive.rs` - `validate_deriving`,
+  `derive_instances`
+- `crates/parlang/src/parser.rs` - `type_annotation`
+- Tests in `crates/parlang/tests/`: `type_inference_tests.rs`,
+  `type_annotation_tests.rs`, `typechecker_advanced_tests.rs`,
+  `type_alias_tests.rs`, `generic_types_tests.rs`,
+  `sum_type_tests.rs`, `top_level_decl_tests.rs`,
+  `examples_execution_tests.rs`
 
-### Books
+## See Also
 
-1. **Types and Programming Languages**  
-   Benjamin C. Pierce  
-   Chapter 22: Type Reconstruction
+- [TYPE_SYSTEM.md](TYPE_SYSTEM.md) - the types of ParLang
+- [TYPE_ANNOTATIONS.md](TYPE_ANNOTATIONS.md) - optional annotations
+- [EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md) - match checks
+- [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) - the normative reference
+- [MODULE_TYPECHECKER.md](MODULE_TYPECHECKER.md) - checker internals
 
-2. **Practical Foundations for Programming Languages**  
-   Robert Harper  
-   Chapters on type inference
+Further reading:
 
-### Online Resources
-
-1. **Write You a Haskell**: Stephen Diehl's tutorial on implementing type inference
-2. **Algorithm W Step by Step**: Martin Grabmüller's detailed walkthrough
-3. **Hindley-Milner in Rust**: Various implementations on GitHub
-
-## Implementation Notes
-
-The ParLang type checker is implemented in `crates/parlang/src/typechecker.rs` with:
-- Clear separation of concerns (unify, infer, generalize, instantiate)
-- Comprehensive error handling
-
-Key design decisions:
-- Uses HashMap for substitutions (efficient for sparse mappings)
-- Immutable type representations (easier to reason about)
-- Separate TypeScheme type for polymorphic types
-- Occurs check with cycle detection to prevent infinite recursion
-
-See [MODULE_TYPECHECKER.md](MODULE_TYPECHECKER.md) for implementation details.
+- Hindley, R. (1969). The principal type-scheme of an object in
+  combinatory logic.
+- Milner, R. (1978). A Theory of Type Polymorphism in Programming.
+- Damas, L. and Milner, R. (1982). Principal type-schemes for
+  functional programs.
+- Pierce, B. C. (2002). Types and Programming Languages.

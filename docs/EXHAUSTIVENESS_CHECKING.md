@@ -20,8 +20,8 @@ Coverage is decided per type:
   omits.
 - Data types are covered by their declared constructors, each with its
   payload covered.
-- `Int`, `Char` and `Float` literals never complete a match. Add a variable or
-  `_` arm.
+- `Int` and `Char` literals never complete a match. Add a variable or `_`
+  arm. There are no `Float` patterns.
 - Nested patterns are checked position by position, so `Some (Some n)` plus
   `None` still misses `Some None`.
 
@@ -36,7 +36,6 @@ Coverage is decided per type:
 Rejected:
 
 ```parlang
-data Option a = Some a | None;
 let f = fun o -> match o with
 | Some (Some n) -> n
 | None -> 0
@@ -48,7 +47,6 @@ Error: `Non-exhaustive match: missing Some None`
 Accepted:
 
 ```parlang
-data Option a = Some a | None;
 let f = fun o -> match o with
 | Some (Some n) -> n
 | Some None -> 1
@@ -58,13 +56,25 @@ in f None
 
 ## Unknown constructors
 
-Every constructor in a pattern or expression needs a `data` declaration in
-scope. Otherwise type checking fails with `UnknownConstructor`.
+Every constructor in a pattern or expression must be in scope. It can be
+declared by a `data` declaration in the program, imported, or provided by
+the implicit prelude (`Nil`, `Cons`, `None`, `Some`). `LT`, `EQ` and `GT`
+are built in. Otherwise the program is rejected before it runs: in file
+mode the module linker reports that the name is not in scope, and the
+type checker reports `UnknownConstructor`.
 
 ## Runtime
 
 `EvalError::PatternMatchNonExhaustive` can only occur when code is evaluated
 without type checking, through the library `eval` API.
+
+The Core pipeline has its own backstops. The Core lint rejects a
+non-exhaustive case with `LintError::NonExhaustiveCase`, and the Core
+evaluator reports an error when no case alternative matches. A
+well-typed program cannot reach either one.
+
+The checker does not report redundant or unreachable arms. An arm that
+can never match is accepted.
 
 ## See also
 

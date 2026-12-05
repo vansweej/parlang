@@ -1,929 +1,450 @@
 # Type System
 
-ParLang uses a Hindley-Milner type system with automatic type inference.
+ParLang is statically typed. Every program is type checked with
+Hindley-Milner inference before it runs, so most programs need no type
+annotations at all. This guide is a tour of the types you work with
+and how the checker treats them.
 
 ## Overview
 
-The type system is mandatory: all expressions are type-checked before evaluation in both the REPL and file/CLI modes, catching type errors at compile time rather than runtime.
+Running a program goes through four stages: parsing, module linking
+(imports plus the implicit prelude), type checking, and evaluation.
+Type checking is mandatory in both file mode and the REPL. It uses
+Algorithm W, checks every match for exhaustiveness, and checks that
+the program result can be shown. A program that fails any of these
+checks is never evaluated.
 
-## Basic Types
+A well-typed program cannot apply a non-function, add a number to a
+boolean, access a missing record field, or fall off the end of a
+match. Runtime errors remain possible for integer overflow, division
+by zero and very deep recursion.
 
-ParLang has six basic types:
+The normative rules live in section 4 of
+[LANGUAGE_SPEC.md](LANGUAGE_SPEC.md); the inference algorithm is
+explained in [TYPE_INFERENCE.md](TYPE_INFERENCE.md).
 
-- **Int**: Integer values (e.g., `42`, `-10`, `0`)
-- **Bool**: Boolean values (`true`, `false`)
-- **Char**: Character values (e.g., `'a'`, `'Z'`, `'\n'`)
-- **Float**: Floating point values (e.g., `3.14`, `-2.5`, `0.0`)
-- **Unit** (`()`): The unit type, representing the empty tuple
+## Base Types
 
-### Integer Type
+### Int
 
-The `Int` type represents 64-bit signed integers.
+Signed 64-bit integers such as `0`, `42` and `-7`. Arithmetic uses
+`+ - * /` and is checked: overflow is a runtime error and a literal
+that does not fit is a parse error. Division by zero is a runtime
+error.
 
-**Syntax:**
 ```parlang
-42       # positive integer
--10      # negative integer
-0        # zero
+1 + 2 * 3
+-- prints: 7
 ```
 
-**Supported Operations:**
-- Arithmetic: `+`, `-`, `*`, `/`
-- Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`
+### Float
 
-### Boolean Type
+Floating-point numbers written as digits, a dot and digits, such as
+`2.5` or `-0.5`; there is no exponent form. Both operands of an
+arithmetic operator must have the same type, so `1 + 2.5` is a type
+error.
 
-The `Bool` type represents boolean truth values.
-
-**Syntax:**
 ```parlang
-true     # true value
-false    # false value
+2.5 + 1.0
+-- prints: 3.5
 ```
 
-**Supported Operations:**
-- Equality: `==`, `!=`
+### Bool
 
-### Character Type
+The values `true` and `false`, produced by comparisons and consumed by
+`if`. Bool supports `==` and `!=` but has no ordering.
 
-The `Char` type represents single Unicode characters.
-
-**Syntax:**
 ```parlang
-'a'      # lowercase letter
-'Z'      # uppercase letter
-'0'      # digit
-' '      # space
-'\n'     # newline (escape sequence)
-'\t'     # tab (escape sequence)
-'\''     # single quote (escape sequence)
-'\\'     # backslash (escape sequence)
+if 3 < 4 then true else false
+-- prints: true
 ```
 
-**Supported Operations:**
-- Equality: `'a' == 'b'`, `'a' != 'b'`
-- Ordering: `'a' < 'b'`, `'z' > 'a'`, `'m' <= 'n'`, `'x' >= 'w'`
+### Char
 
-**Type Inference:**
+Single characters in single quotes, such as `'a'`. The escapes `\n`,
+`\t`, `\r`, `\\`, `\'` and `\"` are supported. A Char result prints
+with its quotes.
+
 ```parlang
-> 'a'
-Type: Char
 'a'
-
-> fun c -> c
-Type: t0 -> t0
-
-> fun c -> c == 'a'
-Type: Char -> Bool
+-- prints: 'a'
 ```
 
-**Pattern Matching:**
-Char literals can be used in pattern matching:
-```parlang
-> match 'a' with | 'a' -> 1 | 'b' -> 2 | _ -> 3
-Type: Int
-1
-```
+### Unit
 
-### Floating Point Type
-
-The `Float` type represents 64-bit floating point numbers (IEEE 754 double precision).
-
-**Syntax:**
-```parlang
-3.14     # positive float
--2.5     # negative float
-0.0      # zero
-123.456  # multi-digit float
-```
-
-**Supported Operations:**
-- Arithmetic: `+`, `-`, `*`, `/`
-- Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`
-
-**Type Inference:**
-```parlang
-> 3.14
-Type: Float
-3.14
-
-> fun x -> x + 1.0
-Type: Float -> Float
-
-> 2.5 < 3.5
-Type: Bool
-true
-```
-
-**Important Notes:**
-- Float and Int are separate types and cannot be mixed in arithmetic operations
-- Floating point comparisons may have precision issues due to the nature of IEEE 754
-- Direct equality comparison (`==`, `!=`) of floats can produce unexpected results due to rounding errors
-- For comparing floats, consider using a tolerance-based approach in your code
-- Division by zero returns an error
-
-**Examples:**
-```parlang
-> 1.5 + 2.5
-Type: Float
-4.0
-
-> 10.0 / 4.0
-Type: Float
-2.5
-
-> let pi = 3.14159 in pi * 2.0
-Type: Float
-6.28318
-```
-
-### String Type
-
-The `String` type is a type alias for `List Char`, representing strings as lists of characters. ParLang provides syntactic sugar for string literals.
-
-**Type Definition:**
-```parlang
-type String = List Char
-```
-
-**Syntax:**
-```parlang
-"hello"         # String literal
-"world"         # Another string
-""              # Empty string
-"hello\nworld"  # String with escape sequences
-```
-
-**String literals are syntactic sugar** - they automatically desugar to `List Char` at parse time:
-```parlang
-"abc"
-# Desugars to: Cons('a', Cons('b', Cons('c', Nil)))
-```
-
-**Supported Escape Sequences:**
-- `\n` - newline
-- `\t` - tab
-- `\r` - carriage return
-- `\\` - backslash
-- `\"` - double quote
-- `\'` - single quote
-- `\0` - null character
-
-**Type Inference:**
-```parlang
-> "hello"
-Type: List Char
-"hello"
-
-> let greet = fun name -> "Hello" in greet "World"
-Type: List Char
-"Hello"
-```
-
-**String Operations:**
-
-ParLang provides a comprehensive string standard library in `examples/string.par`:
+`()` is both the unit type and its only value. It marks "no
+interesting result".
 
 ```parlang
-# Load string functions
-load "examples/string.par" in
-
-# String length
-strlen "hello"                    # Result: 5
-
-# String concatenation
-strcat "hello" " world"          # Result: "hello world"
-
-# String equality
-streq "hello" "hello"            # Result: true
-
-# Contains character
-contains "hello" 'e'             # Result: true
-
-# Take first n characters
-take 3 "hello"                   # Result: "hel"
-
-# Drop first n characters
-drop 2 "hello"                   # Result: "llo"
-
-# String reverse
-strrev Nil "hello"               # Result: "olleh"
-
-# Get character at index
-char_at 1 "hello"                # Result: Some('e')
-
-# Map over characters
-strmap toupper_char "hello"      # Transform characters
-
-# Filter characters
-strfilter isVowel "hello"        # Result: "eo"
-
-# String comparison (lexicographic)
-strcmp "abc" "abd"               # Result: -1 (less than)
-strcmp "xyz" "xyz"               # Result: 0 (equal)
-strcmp "zzz" "aaa"               # Result: 1 (greater than)
-```
-
-**Pattern Matching:**
-
-Since strings are lists, you can pattern match on them:
-
-```parlang
-> data List a = Nil | Cons a (List a) in
-  match "hello" with
-  | Nil -> "empty"
-  | Cons 'h' rest -> "starts with h"
-  | Cons c rest -> "starts with something else"
-Type: List Char
-"starts with h"
-```
-
-**Using Strings with List Operations:**
-
-Since strings are lists, all list operations work:
-
-```parlang
-# Using with existing List type
-data List a = Nil | Cons a (List a) in
-
-# First character
-match "hello" with
-| Cons c _ -> Some c
-| Nil -> None
-# Result: Some('h')
-
-# Map over string
-let strmap = rec map -> fun f -> fun s ->
-  match s with
-  | Nil -> Nil
-  | Cons c rest -> Cons (f c) (map f rest)
-in strmap toupper "hello"
-```
-
-**Implementation Notes:**
-- Strings are immutable (like all values in ParLang)
-- String operations have the same performance characteristics as list operations
-- Empty string `""` desugars to `Nil`
-- Unicode characters are fully supported (Rust's `char` type is Unicode)
-
-**Examples:**
-```parlang
-> "hello"
-Type: List Char
-"hello"
-
-> load "examples/string.par" in strlen "ParLang"
-Type: Int
-7
-
-> load "examples/string.par" in strcat "Hello, " "World!"
-Type: List Char
-"Hello, World!"
-
-> load "examples/string.par" in
-  let s1 = "functional" in
-  let s2 = "functional" in
-  streq s1 s2
-Type: Bool
-true
-```
-
-### Unit Type
-
-The `()` type (pronounced "unit") represents the empty tuple. It has exactly one value: `()`.
-
-The unit type is commonly used to:
-- Represent computations that return no meaningful value (side effects)
-- Serve as the argument type for functions that take no parameters
-- Act as a placeholder when a value is required but no data is needed
-
-**Syntax:**
-```parlang
-()       # The unit value (empty tuple)
-```
-
-**Type Inference:**
-```parlang
-> ()
-Type: ()
 ()
-
-> let u = () in u
-Type: ()
-()
-
-> fun x -> ()
-Type: t0 -> ()
+-- prints: ()
 ```
 
-**Use Cases:**
+### Ordering
 
-1. **Functions with no arguments:**
+A built-in data type with the constructors `LT`, `EQ` and `GT`. It is
+the result type of `compare` and supports Eq, Ord and Show. You cannot
+declare your own `Ordering`; that is a duplicate type name error.
+
 ```parlang
-> let getAnswer = fun u -> 42 in getAnswer ()
-Type: Int
-42
+let cmp = fun a -> fun b -> if a < b then LT else GT;
+cmp 1 2
+-- prints: LT
 ```
 
-2. **Functions returning unit:**
+## Strings
+
+ParLang has no separate string type and no `String` type name. A string
+literal is a `List Char` built from the prelude constructors: `"ab"`
+is `Cons 'a' (Cons 'b' Nil)`. Types print as `List Char`, and a string
+result prints quoted.
+
+Because strings are lists, the prelude list functions work on them:
+`length`, `append`, `reverse`, `filter`, `map`, `foldr`, `foldl`,
+`concat`, `head` and `tail`.
+
 ```parlang
-> fun x -> ()
-Type: t0 -> ()
+reverse "abc"
+-- prints: "cba"
 ```
 
-3. **Unit in conditionals:**
-```parlang
-> if true then () else ()
-Type: ()
-()
-```
-
-**Important Notes:**
-- The unit type has only one value: `()`
-- It's distinct from other types like `Int`, `Bool`, etc.
-- Empty tuples `()` are automatically inferred as unit type
-- The unit type is useful for expressing side-effectful operations conceptually
+The example library `crates/parlang/examples/string.par` provides more
+helpers such as `strlen`, `strcat` and `streq`. A program in the same
+directory imports them with `import "string.par";`. See
+[STRINGS.md](STRINGS.md).
 
 ## Function Types
 
-Functions have types of the form `T1 -> T2`, where `T1` is the argument type and `T2` is the return type.
+A function from `A` to `B` has type `A -> B`. Functions are curried: a
+two-argument function takes one argument and returns another function.
+The arrow associates to the right, so `Int -> Int -> Int` means
+`Int -> (Int -> Int)`.
 
-### Examples
-
-```parlang
-fun x -> x + 1
-# Type: Int -> Int
-# Takes an integer, returns an integer
-```
+Functions are values and can be passed to other functions:
 
 ```parlang
-fun x -> if x then 1 else 0
-# Type: Bool -> Int
-# Takes a boolean, returns an integer
+let twice = fun f -> fun x -> f (f x);
+twice (fun n -> n + 1) 5
+-- prints: 7
 ```
 
-### Curried Functions
+Functions have no Show instance, so a program whose result is a
+function is rejected by the type checker with a message like
+`type error: no instance for Show (t0 -> t0)`. The variable names may
+differ.
 
-Functions can be curried, creating higher-order functions:
+## Tuples and Records
+
+A tuple groups a fixed number of values of possibly different types:
+`(1, true)` has type `(Int, Bool)`.
+
+A record groups named fields: `{x: 1, y: false}` has type
+`{x: Int, y: Bool}`. Record types are closed and exact: a record has
+exactly the listed fields. Records print with their fields sorted by
+name.
 
 ```parlang
-fun x -> fun y -> x + y
-# Type: Int -> Int -> Int
-# Equivalent to: Int -> (Int -> Int)
+let p = {y: false, x: 1};
+p
+-- prints: {x: 1, y: false}
 ```
 
-This function takes an integer and returns a function that takes another integer and returns an integer.
+Field access `e.x` and record patterns need the record type to be
+known already, for example from a let-bound record literal or from a
+function that returns a record. Applied to an unresolved type, such as
+a lambda parameter in `fun p -> p.age`, they fail with
+`Expected record type, got t0`. Annotations have no record form, so a
+lambda parameter can never be used as a record. A missing field
+reports the available fields. See [RECORDS.md](RECORDS.md).
 
-## Record Types
+## Data Types and the Prelude
 
-Records are product types with named fields, providing structured data with type-safe field access.
-
-### Basic Record Types
+A `data` declaration introduces a new type with constructors. It can
+be top-level, ending in `;`, or local, written as `data ... in e`. Data
+types can be polymorphic and recursive:
 
 ```parlang
-> { name: 42, age: 30 }
-Type: { age: Int, name: Int }
-{ name: 42, age: 30 }
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving (Show);
+Node Leaf 1 Leaf
+-- prints: Node Leaf 1 Leaf
 ```
 
-Record types show all fields and their types. Fields are displayed in alphabetical order for consistency.
+Constructor applications are curried, like `Some 3` or `Cons 1 Nil`.
+Applying a constructor to the wrong number of arguments is a type error
+such as `Constructor 'Some' expects 1 arguments, but got 2`.
 
-### Record Type Examples
+The implicit prelude provides `List` (`Nil`, `Cons`) and `Option`
+(`None`, `Some`). Declarations in your own program take precedence
+over prelude names. See [PRELUDE.md](PRELUDE.md).
 
-**Simple field access:**
+A program result must have a Show instance. A top-level data type gets
+one from a `deriving` clause:
+
 ```parlang
-> let person = { name: 42, age: 30 } in person.age
-Type: Int
-30
+data Shape = Circle Int | Square Int deriving (Show);
+Circle 3
+-- prints: Circle 3
 ```
 
-**Multiple field accesses:**
-```parlang
-> let p = { x: 10, y: 20, z: 30 } in p.x + p.y
-Type: Int
-30
-```
-
-**Field access on an unconstrained parameter is rejected:**
-```parlang
-> fun r -> r.x
-type error: Expected record type, got t0
-```
-
-**Nested records:**
-```parlang
-> let person = { address: { city: 100 } } in person.address
-Type: { city: Int }
-{ city: 100 }
-```
-
-For more details on record types, see [RECORDS.md](RECORDS.md).
+Only `Eq`, `Ord` and `Show` can be derived, and only on top-level data
+types. A result of a local data type cannot be shown. See
+[ADR 0019](adr/0019-built-in-ord-show-and-deriving.md).
 
 ## Type Aliases
 
-Type aliases allow you to define alternative names for existing types, making code more readable and self-documenting.
-
-### Syntax
-
-```parlang
-type AliasName = TypeExpression in expression
-```
-
-### Examples
-
-**Simple type alias:**
-```parlang
-> type MyInt = Int in 42
-Type: Int
-42
-```
-
-**Function type alias:**
-```parlang
-> type IntFunc = Int -> Int in fun x -> x + 1
-Type: Int -> Int
-<function x>
-```
-
-**Complex function type alias:**
-```parlang
-> type Predicate = Int -> Bool in fun x -> x > 0
-Type: Int -> Bool
-<function x>
-```
-
-**Higher-order function type alias:**
-```parlang
-> type Transform = (Int -> Int) -> Int in fun f -> f 42
-Type: (Int -> Int) -> Int
-<function f>
-```
-
-### Scoping
-
-Type aliases are scoped to the expression that follows them:
+A type alias gives a name to an existing type: top-level
+`type Name = Int;` or local `type F = Int -> Int in e`. The right-hand
+side may use only `Int`, `Bool`, arrows, parentheses and other alias
+names. Aliases take no parameters and are transparent: an alias and the
+type it names are interchangeable.
 
 ```parlang
-type MyInt = Int in
-  let x = 10 in
-  x + 32
-# Result: 42
+type Num = Int;
+let n : Num = 3;
+n + 1
+-- prints: 4
 ```
-
-### Nested Type Aliases
-
-You can define multiple type aliases by nesting them:
-
-```parlang
-type IntFunc = Int -> Int in
-type BoolFunc = Bool -> Bool in
-  let f = fun x -> x + 1 in
-  f 41
-# Result: 42
-```
-
-### Transparency
-
-Type aliases are transparent - they don't create new types, just alternative names:
-
-```parlang
-> type MyInt = Int in type YourInt = Int in 42
-Type: Int
-42
-```
-
-Both `MyInt` and `YourInt` are just names for `Int` - they're interchangeable.
-
-### Usage Notes
-
-- Type aliases are evaluated at type-checking time, not runtime
-- They help document the intent of your code without changing semantics
-- Useful for documenting function signatures and complex types
-- Type aliases have no runtime overhead
 
 ## Type Inference
 
-Types are inferred automatically without annotations. The type checker uses Algorithm W, a variation of the Hindley-Milner algorithm.
-
-### Examples
+The checker uses Algorithm W. Every `let` and top-level `let` is
+generalised, so one definition can be used at several types:
 
 ```parlang
-> let double = fun x -> x + x in double 21
-Type: Int
+let id = fun x -> x;
+(id 1, id true)
+-- prints: (1, true)
+```
+
+Recursive functions use `rec`. A `rec` binding is monomorphic inside
+its own body:
+
+```parlang
+let fact = rec f -> fun n -> if n == 0 then 1 else n * f (n - 1);
+fact 5
+-- prints: 120
+```
+
+A composition helper `fun f -> fun g -> fun x -> f (g x)` gets a fully
+polymorphic type built from three type variables, without any
+annotation. See [TYPE_INFERENCE.md](TYPE_INFERENCE.md).
+
+## Type Annotations
+
+Annotations are optional. They can appear in the forms
+`let x : T = e;`, `fun (x : T) -> e` (parentheses required), and in
+class method signatures. Lowercase type variables in an annotation are
+flexible: the checker may specialise them. There is no annotation
+syntax for tuples, records or unit, and no constraints (`=>`). See
+[TYPE_ANNOTATIONS.md](TYPE_ANNOTATIONS.md).
+
+## Type Classes
+
+Type classes describe operations that only some types support. A
+function that uses a class method gets a constraint on its type.
+Classes are implemented by dictionary passing.
+
+### Eq, Ord and Show
+
+Three classes are built in:
+
+- `Eq` provides `==` and `!=`.
+- `Ord` provides `<`, `<=`, `>`, `>=` and `compare`. `compare`
+  returns a value of the built-in type `Ordering` (`LT`, `EQ` or
+  `GT`). `Ord` requires `Eq`.
+- `Show` provides `show`, which turns a value into a string (a
+  `List Char`).
+
+`Int`, `Char`, `Float`, `Ordering` and `()` have `Eq` and `Ord`
+instances. `Bool` has `Eq` but no `Ord`, so `true < false` fails with
+`no instance for Ord Bool`. `Show` covers `Int`, `Float`, `Char`,
+`Bool`, `Ordering`, `()` and `List a` when `a` has `Show`.
+
+Tuples (two or more components) and non-empty records get structural
+instances when every component has one. Tuples compare from left to
+right. Records compare field by field in field-name order. Functions
+and the empty record `{}` have no instances. Strings compare
+lexicographically. Float equality is exact.
+
+```parlang
+compare 1 2
+-- prints: LT
+```
+
+```parlang
+(1, 'a') < (1, 'b')
+-- prints: true
+```
+
+```parlang
+show 42
+-- prints: "42"
+```
+
+### Deriving
+
+A top-level `data` declaration can derive `Eq`, `Ord` and `Show`.
+Write `deriving` and the class names after the constructors. For a
+single class you can leave out the parentheses: `deriving Ord`. Local
+`data ... in e` declarations cannot derive. `Ord` requires `Eq`,
+derived or written by hand. A rejected clause reports
+`cannot derive C for T: reason`.
+
+```parlang
+data Color = Red | Green | Blue deriving (Eq, Ord, Show);
+(Red < Blue, show Green)
+-- prints: (true, "Green")
+```
+
+Constructors are ordered as they are declared. For the design, see
+[ADR 0019](adr/0019-built-in-ord-show-and-deriving.md).
+
+### User-Defined Classes
+
+A class declares method signatures over one type parameter. An
+instance supplies the method bodies for one type. Both declarations are
+top-level and end with `;`:
+
+```parlang
+class Size a where { size : a -> Int };
+instance Size Bool where { size = fun b -> if b then 1 else 0 };
+size true + size false
+-- prints: 1
+```
+
+To give a class a superclass, add a context before its name, for
+example `class Eq a => Ord2 a where { lte : a -> a -> Bool };`.
+An instance can have a context too: `instance Ctx => Name T where`.
+Do not redeclare `Eq`, `Ord` or `Show`. Doing so reports an error such
+as `Duplicate class: Eq`.
+
+### Constructor Classes
+
+A class parameter can stand for a type constructor such as `Option` or
+`List`. In method signatures, apply it to a type, as in `f a`. Kinds are
+inferred. A mismatch reports `Kind mismatch for T: expected kind k,
+found k`. The prelude defines `Functor` (`map`), `Applicative`
+(`pure`, `ap`) and `Monad` (`bind`), with instances for `Option` and
+`List`.
+
+```parlang
+map (fun x -> x + 1) (Some 3)
+-- prints: Some 4
+```
+
+The prelude also defines the operators `>>=`, `<$>` and `<*>`.
+For do-notation, see [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md).
+
+### Constraints in Types
+
+You never write constraints. Inference collects them, and
+generalisation keeps the ones on quantified variables. For example,
+`let same = fun x -> fun y -> x == y;` has this scheme:
+
+```text
+forall t0. Eq t0 => t0 -> t0 -> Bool
+```
+
+A constraint on a variable that is neither generalised nor fixed to
+a concrete type is reported as `ambiguous type variable in
+constraint ...`.
+
+## Exhaustiveness
+
+Every `match` is checked during type checking. A missing case is a
+type error that names an example of an unmatched value (a witness),
+such as `type error: Non-exhaustive match: missing false`. Other
+witnesses look like `Some None`, `Cons _ _` or `{x: _, y: _}`.
+
+A match on `Int` or `Char` literals also needs a variable or `_` arm.
+There are no Float patterns. Redundant arms are not reported. See
+[EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md).
+
+## Program Output
+
+The value of the program body is printed with `show`, so the type of
+the body needs a `Show` instance. A body that is a function, or a value
+of a type without `Show` (for example a local data type), is a type
+error such as `no instance for Show T`. A result type that is still
+unknown defaults to `()` for printing. For example, `Nil` prints `[]`.
+
+Some printed forms:
+
+```text
 42
+2.5
+'a'
+"hi"
+[1, 2, 3]
+(1, true)
+{a: 1, b: true}
+Some 3
+()
 ```
-
-The type checker infers:
-1. `x + x` requires `x : Int` (addition works on integers)
-2. Therefore `double : Int -> Int`
-3. `double 21` applies the function, resulting in `Int`
-
-```parlang
-> fun x -> x
-Type: t0 -> t0
-<function x>
-```
-
-The identity function is polymorphic - it can work with any type. The type checker assigns it a type variable `t0` that represents "any type".
-
-## Polymorphic Types
-
-Functions can be polymorphic, meaning they work with multiple types.
-
-### Let-Polymorphism
-
-Let bindings are generalized, allowing polymorphic use:
-
-```parlang
-> let id = fun x -> x in id
-Type: t0 -> t0
-<function x>
-```
-
-The `id` function can be used at different types:
-
-```parlang
-> let id = fun x -> x in let a = id 42 in let b = id true in b
-Type: Bool
-true
-```
-
-Here, `id` is used both at type `Int` (for `id 42`) and type `Bool` (for `id true`).
-
-### Type Schemes
-
-Internally, the type checker represents polymorphic types as type schemes:
-
-- Monomorphic: `Int`, `Bool`, `Int -> Bool`
-- Polymorphic: `forall t0. t0 -> t0` (the identity function)
-
-## Type Checking vs Evaluation
-
-Type checking and evaluation are separate phases:
-
-1. **Type Checking**: Verifies that the program is well-typed
-2. **Evaluation**: Executes the program
-
-Type checking always happens before evaluation. If type checking fails, evaluation is skipped.
-
-## Tracked Type-Inference Debt
-
-Type checking is now mandatory. Only one Algorithm W inference arm remains a
-vacuous stub: it returns a fresh, unconstrained type variable instead of doing
-real inference, so programs relying solely on it are accepted without genuine
-verification. Implementing it is deferred to later Arc B/F work. The guard
-test in `crates/parlang/tests/mandatory_typecheck_guard.rs` covers the
-well-typed programs that reach the binary run paths today.
-
-One leniency remains in otherwise-checked arms: constructors used without a
-`data` declaration (including the `Cons`/`Nil` that string literals desugar
-to) receive a fresh type variable rather than constraining the match
-scrutinee.
-
-- `Load` — `load "file.par"` module inference
 
 ## Type Errors
 
-The type checker provides clear error messages when types don't match:
+Errors start with a prefix that names the stage. In file mode the
+prefixes are `Parse error:`, `module error:`, `type error:` and
+`Error:` (runtime). The REPL uses `Type error:`, `Evaluation error:`
+and `Module error:`. Common type errors:
 
-### Unbound Variable
+- `Cannot unify types: ...` - two types must be equal but are not
+  (mixed Int/Float arithmetic, an annotation mismatch).
+- `Unbound variable: x` - a name is not defined. In file mode, the
+  module linker reports that the name is not in scope instead.
+- `Occurs check failed: ...` - a type would have to contain itself.
+- `Expected record type, got t0` - field access on a value whose
+  record type is not known yet.
+- `Field 'f' not found. Available fields: [...]` - wrong field name.
+- `Constructor 'C' expects N arguments, but got M` - arity mismatch.
+- `no instance for C T` - a missing class instance.
+- `Non-exhaustive match: missing ...` - a missing match case.
+- `Duplicate type name: T`, `Duplicate constructor: C`,
+  `Duplicate class: C`, `Duplicate instance: ...` - a name or instance
+  is declared twice.
 
-```parlang
-> x + 1
-Type error: Unbound variable: x
-```
+## Using the Type Checker
 
-### Type Mismatch
+In the REPL, a showable result is printed after a `Type:` line:
 
-```parlang
-> 1 + true
-Type error: Cannot unify types: Bool and Int
-```
-
-The type checker expected both arguments to `+` to be integers, but found a boolean.
-
-### If Condition Must Be Boolean
-
-```parlang
-> if 1 then 2 else 3
-Type error: Cannot unify types: Int and Bool
-```
-
-The condition in an `if` expression must be a boolean.
-
-### If Branches Must Have Same Type
-
-```parlang
-> if true then 1 else false
-Type error: Cannot unify types: Int and Bool
-```
-
-Both branches of an `if` expression must have the same type.
-
-## Supported Expressions
-
-The type system supports:
-
-- Literals: `42`, `true`, `false`
-- Variables: `x`, `foo`
-- Binary operations: `+`, `-`, `*`, `/`, `<`, `<=`, `>`, `>=`, `==`, `!=`
-- If expressions: `if cond then expr1 else expr2`
-- Let bindings: `let x = expr1 in expr2`
-- Functions: `fun x -> expr`
-- Function application: `f x`
-- Type aliases: `type Name = Type in expr`
-
-## Limitations
-
-### Recursive Functions
-
-Recursive functions (using `rec`) are supported by the type checker, though without polymorphic recursion (the recursive name is bound to a single monomorphic type during inference):
-
-```parlang
-> rec factorial -> fun n -> if n == 0 then 1 else n * factorial (n - 1)
-Type: Int -> Int
-<function factorial>
-```
-
-The type checker uses **fixpoint typing** to infer the types of recursive functions. It:
-1. Creates a fresh type variable for the recursive function
-2. Adds the function name to the environment before checking the body
-3. Infers the body type with the recursive name available
-4. Unifies the inferred type with the assumed type
-
-**Examples:**
-
-```parlang
-# Factorial
-> let fact = rec f -> fun n -> if n == 0 then 1 else n * f (n - 1) in fact 5
+```text
+> 1 + 2
 Type: Int
-3628800
-
-# Fibonacci
-> rec fib -> fun n -> if n <= 1 then n else fib (n - 1) + fib (n - 2)
-Type: Int -> Int
-<function fib>
-
-# Type error: wrong argument type
-> rec f -> fun n -> if n == 0 then 1 else f true
-Type error: Cannot unify types: Bool and Int
+3
 ```
 
-**Note:** Recursive functions are monomorphic (not generalized like let-bound functions), so a recursive identity function `rec f -> fun x -> x` cannot be used at multiple types within the same scope.
-
-### Tuples and Pattern Matching
-
-Tuples, tuple projection, and match expressions are type-checked: tuple construction infers a `Type::Tuple`, projection requires an already-known tuple type, and each match arm's pattern is typed against the scrutinee while arm bodies are unified into one result type. A constructor without a `data` declaration is an `UnknownConstructor` type error, and `load` is not type-checked.
-
-## Usage
-
-### In the REPL
-
-Type checking runs automatically. Just start the REPL:
-
-```bash
-cargo run
-```
-
-The REPL displays the inferred type before evaluating:
-
-```parlang
-> fun x -> x + 1
-Type: Int -> Int
-<function x>
-```
-
-### In Code
-
-Use the `typecheck` function from the library:
-
-```rust
-use parlang::{parse_expr, typecheck};
-
-let program = "fun x -> x + 1";
-let expr = parse_expr(program).expect("Parse error");
-let ty = typecheck(&expr).expect("Type error");
-println!("Type: {}", ty); // prints "Type: Int -> Int"
-```
-
-## Type System Guarantees
-
-The Hindley-Milner type system provides strong guarantees:
-
-1. **Soundness**: If a program type checks, it won't have type errors at runtime
-2. **Completeness**: The algorithm always terminates (no infinite loops in type checking)
-3. **Principal Types**: The inferred type is the most general type possible
-4. **Decidability**: Type checking always succeeds or fails in finite time
-
-## References
-
-- Damas, Luis; Milner, Robin (1982). "Principal type-schemes for functional programs"
-- Pierce, Benjamin C. "Types and Programming Languages" (2002), Chapter 22
-- Algorithm W implementation
-
-## Examples
-
-### Simple Arithmetic
-
-```parlang
-> 1 + 2 * 3
-Type: Int
-7
-```
-
-### Higher-Order Functions
-
-```parlang
-> let apply = fun f -> fun x -> f x in apply (fun n -> n + 1) 41
-Type: Int
-42
-```
-
-### Polymorphic Functions
-
-```parlang
-> let compose = fun f -> fun g -> fun x -> f (g x) in compose
-Type: t2 -> (t1 -> t2) -> t1 -> t2
-<function f>
-```
-
-The `compose` function is polymorphic and can compose functions of various types.
-
-### Constant Function
-
-```parlang
-> let const = fun x -> fun y -> x in const 42 true
-Type: Int
-42
-```
-
-The `const` function ignores its second argument and returns the first. It's polymorphic: `forall a, b. a -> b -> a`.
-
-## Known Limitations
-
-While ParLang's type system is robust and well-implemented, there are some known limitations:
-
-### 1. Recursive Functions Have No Polymorphic Recursion
-
-The type checker infers types for recursive functions defined with the `rec`
-keyword, but the recursive name is bound *monomorphically*: it is given one
-fresh type variable (no generalization), so polymorphic recursion is not
-available.
-
-```parlang
-rec factorial -> fun n ->
-    if n == 0 then 1 else n * factorial (n - 1)
-# Inferred type: Int -> Int
-```
-
-The `rec` body need not be a function: `rec x -> 42` infers `Int`, and
-`rec x -> x` type-checks to a bare type variable. A `rec` expression is
-rejected only by ordinary Hindley-Milner failure — for example `rec f -> f f`
-yields `OccursCheckFailed`, and a body whose branches disagree yields
-`UnificationError`.
-
-**Note**: Type checking can no longer be disabled; inference runs before every
-evaluation.
-
-**Future Plans**: Support polymorphic recursion (generalizing the recursive
-binding), which currently requires an explicit annotation elsewhere.
-
-### 2. Pattern Matching Type Checking is Incomplete
-
-While pattern matching works at runtime, the type checker has limited support:
-- Patterns are type-checked against the scrutinee type; a constructor without a `data` declaration is an `UnknownConstructor` type error
-- Exhaustiveness is checked at evaluation time only (never by the type
-  checker): a warning is printed to stderr and evaluation always continues.
-  Coverage is analysed only for booleans and sum-type constructors; integer
-  literals, tuples, and records fall back to a conservative "non-exhaustive
-  unless a catch-all is present" rule, and char literals are not analysed at
-  all (a char-only match without a catch-all is silently treated as
-  exhaustive).
-- No redundancy checking (won't warn about unreachable patterns)
-
-```parlang
-# This typechecks but might fail at runtime if value is 0
-match value with
-| 1 -> "one"
-| 2 -> "two"
-# Missing case for other values - no warning
-```
-
-**Future Plans**: Add redundancy checking (unreachable-pattern detection) and
-extend exhaustiveness analysis beyond booleans and sum-type constructors.
-
-### 3. Records Are Closed and Exact-Match
-
-Record field access requires the record type to be known exactly:
-
-```parlang
-fun p -> p.age
-# Rejected: the type of `p` is still an unconstrained type variable, so
-# inference reports RecordExpected.
-
-let p = { age: 30 } in p.age
-# Accepted: `p` has the exact record type { age: Int }.
-```
-
-This means a function expecting `{age: Int}` won't accept `{age: Int, name: String}`.
-
-### 4. Type Annotations Are Limited
-
-Value-level type annotations are optional and supported only on `let` bindings (the expression form `let x : Int = 42 in ...` and the top-level form `let x : Int = 42;`) and on parenthesised lambda parameters (`fun (x : Int) -> x + 1`). Applied types such as `Option Int` are accepted in annotations and are kind-checked: the head may be a declared data type or a type variable (`f a`), and a data type may be partially applied where a type constructor is expected (`Wrap Option Int`). `strcmp` in `examples/string.par` uses `List Char` annotations so it is typed `List Char -> List Char -> Int`. See [TYPE_ANNOTATIONS.md](TYPE_ANNOTATIONS.md).
-
-```parlang
-# These are not supported:
-(42 : Int)                    # annotation on an arbitrary expression
-fun x : Int -> x + 1          # unparenthesised parameter annotation
-let (f : Int -> Int) = ...    # parenthesised let binder
-```
-
-**Benefits of Type Annotations**:
-- Better error messages (errors at annotation, not at use site)
-- Documentation in code
-- Early error detection
-- Can guide inference in ambiguous cases
-
-Applied types are supported in annotations, including type-variable heads (`f a`) and partially applied constructors (`Wrap Option Int`). Type application is left-associative; parenthesise nested arguments (`List (Option Int)`). Ill-kinded types are a `KindMismatch` error.
-
-**Future Plans**: Allow annotations on arbitrary expressions.
-
-### 5. Performance Considerations
-
-The type checker is efficient for typical programs but has some characteristics to be aware of:
-
-- **Environment Cloning**: Each scope creates a new environment through cloning (O(n) where n = number of bindings)
-- **Deep Type Trees**: Deeply nested generic types may slow down inference
-- **Large Programs**: Type inference is roughly O(expression_size × average_type_size)
-
-**For typical ParLang programs**, these are not issues. For very large programs, consider:
-- Breaking into smaller modules
-- Using simpler type structures where possible
-
-## Advanced Topics
-
-### Type Inference Algorithm
-
-ParLang uses Algorithm W, a constraint-based type inference algorithm. For a detailed explanation of how the algorithm works, see [TYPE_INFERENCE.md](TYPE_INFERENCE.md).
-
-Key concepts:
-- **Unification**: Finding substitutions to make types equal
-- **Generalization**: Creating polymorphic type schemes
-- **Instantiation**: Using polymorphic types with fresh variables
-- **Let-Polymorphism**: Enabling polymorphic let-bound variables
-
-### Debugging Type Errors
-
-When you encounter a type error, the error message will tell you:
-1. What type was expected
-2. What type was actually found
-3. Where the types couldn't be unified
-
-**Example**:
-```parlang
-> if 1 then 2 else 3
-Type error: Cannot unify types: Int and Bool
-```
-
-**Explanation**: The `if` expression expected a `Bool` condition, but received `Int` (the value `1`).
-
-**Tips**:
-1. Work backwards from the error location
-2. Check types of intermediate expressions
-3. Use let-bindings to break complex expressions into parts
-4. Remember that type errors may appear far from the actual mistake
-
-### Type System Guarantees
-
-The Hindley-Milner type system provides strong guarantees:
-
-1. **Soundness**: Well-typed programs won't have type errors at runtime
-   - If an expression has type `T`, evaluation will produce a value of type `T` or diverge
-   - Type errors are caught before execution
-
-2. **Principal Types**: Every typeable expression has a most general type
-   - The inferred type is the most general type possible
-   - All other valid types are instances of the principal type
-
-3. **Type Safety**: No runtime type confusion
-   - Can't add a boolean to an integer
-   - Can't apply a non-function
-   - Records can't access non-existent fields
-
-4. **Let-Polymorphism**: Flexible reuse of functions
-   - Functions can work at multiple types in the same program
-   - No need to duplicate code for different types
-
-### Further Reading
-
-For more information about ParLang's type system:
-
-- **[TYPE_INFERENCE.md](TYPE_INFERENCE.md)** - Detailed explanation of the type inference algorithm
-- **[MODULE_TYPECHECKER.md](MODULE_TYPECHECKER.md)** - Implementation details of the type checker
-- **[GENERIC_TYPES.md](GENERIC_TYPES.md)** - Generic/parameterized types and sum types
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** - Overall system architecture including type checking
-
-Academic references:
-- **Principal Type-Schemes for Functional Programs** (Damas & Milner, 1982)
-- **A Theory of Type Polymorphism in Programming** (Milner, 1978)
-- **Types and Programming Languages** (Pierce, 2002)
+To see the schemes of top-level lets, run
+`parlang FILE --dump --stage typed`. It prints `Program : <ty>` and
+then one line per declaration, such as
+`decl 0: Let id : forall t0. t0 -> t0`. Type variable numbers can
+differ. From Rust, call `parlang::typecheck` for an expression or
+`typecheck_program` for a program. See
+[MODULE_TYPECHECKER.md](MODULE_TYPECHECKER.md).
+
+## Guarantees and Limitations
+
+Well-typed programs never get stuck on a type mismatch. Some runtime
+errors are still possible: division by zero, integer overflow, and
+`recursion limit exceeded` for deep recursion that is not in tail
+position.
+
+Limitations:
+
+- Annotations have no tuple, record or unit forms.
+- A lambda parameter cannot be used as a record.
+- `rec` is monomorphic.
+- Arithmetic on operands of unknown type defaults to `Int`.
+- Type aliases take no parameters.
+- `deriving` works only on top-level `data`.
+- Redundant match arms are not reported.
+
+## See Also
+
+- [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) - the normative reference
+- [TYPE_INFERENCE.md](TYPE_INFERENCE.md) - how inference works
+- [TYPE_ANNOTATIONS.md](TYPE_ANNOTATIONS.md) - writing type annotations
+- [EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md) - match coverage
+- [PRELUDE.md](PRELUDE.md) - the implicit prelude
+- [ADR 0019](adr/0019-built-in-ord-show-and-deriving.md) - Ord, Show and
+  deriving
