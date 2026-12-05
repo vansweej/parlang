@@ -4,29 +4,13 @@ The Types module provides type representations for ParLang's Hindley-Milner type
 
 ## Overview
 
-This module defines the core data structures used to represent types in ParLang, including basic types (Int, Bool), function types, type variables, and type schemes for polymorphic types.
+This module defines the data structures the type checker uses to represent types: base types (Int, Bool, Char, Float, Unit), function types, tuples, records, data types (`SumType`), type variables, applied type variables (`VarApp`), class constraints (`Constraint`) and type schemes (`TypeScheme`). Kinds are not defined here; the type checker uses `parlang_core::Kind`.
 
 ## Data Structures
 
 ### `Type` Enum
 
-The main type representation:
-
-```rust
-pub enum Type {
-    Int,                        // Integer type
-    Bool,                       // Boolean type
-    Char,                       // Character type
-    Float,                      // Floating point type
-    Unit,                       // Unit type
-    Fun(Box<Type>, Box<Type>),  // Function type: T1 -> T2
-    Var(TypeVar),               // Type variable for polymorphism
-    Record(HashMap<String, Type>), // Record type
-    SumType(String, Vec<Type>), // Generic sum type
-    VarApp(TypeVar, Vec<Type>), // Applied type variable (f a)
-    Tuple(Vec<Type>),           // Tuple type: (T1, T2, ...)
-}
-```
+`Type` (`enum Type` in `crates/parlang/src/types.rs`) has eleven variants. In source order they are `Int`, `Bool`, `Char`, `Float`, `Unit`, `Fun(Box<Type>, Box<Type>)`, `Var(TypeVar)`, `Record(HashMap<String, Type>)`, `SumType(String, Vec<Type>)`, `Tuple(Vec<Type>)` and `VarApp(TypeVar, Vec<Type>)`.
 
 **Variants:**
 - `Int`: Represents 64-bit signed integer values (e.g., `42`, `-10`)
@@ -39,6 +23,7 @@ pub enum Type {
 - `Record(fields)`: Represents record types with named fields
 - `SumType(name, args)`: Represents generic algebraic data types
 - `Tuple(elements)`: Represents tuple types of arity two or more, displayed as `(Int, Bool)`; the empty tuple is `Unit`
+- `VarApp(var, args)`: A type variable applied to one or more type arguments, such as `f a` in a constructor class; `apply_type_args` builds it and keeps applications flat
 
 **Examples:**
 ```rust
@@ -69,13 +54,7 @@ Type variables are used during type inference to represent unknown types. They a
 
 Represents a polymorphic type scheme (∀α.τ):
 
-```rust
-pub struct TypeScheme {
-    pub vars: Vec<TypeVar>,  // Quantified type variables
-    pub ty: Type,            // The type
-    pub constraints: Vec<Constraint>, // Always empty for now
-}
-```
+`TypeScheme` (`crates/parlang/src/types.rs`) has three public fields: `vars` (the quantified `TypeVar`s), `ty` (the `Type`) and `constraints` (the class constraints over the quantified variables, as a `Vec<Constraint>` sorted by rendering).
 
 Type schemes allow us to express polymorphic types by quantifying over type variables.
 
@@ -107,7 +86,7 @@ pub struct Constraint {
 
 `Constraint` implements `Display` as the class name followed by its arguments separated by spaces: `Eq t0`, `Pair t0 t1`.
 
-`TypeScheme` carries a `constraints: Vec<Constraint>` field. It holds the class constraints of a scheme (M2.2, ADR 0013), which dictionary insertion consumes (ADR 0014).
+`TypeScheme` carries a `constraints: Vec<Constraint>` field. It holds the class constraints of a scheme (M2.2, ADR 0013), which dictionary insertion consumes (ADR 0014). The type checker fills it: a class method gets a scheme constrained by its class (`class_method_scheme`), and `generalize_constrained` quantifies the constraints left on a generalised `let` binding. Only the `mono` and `poly` constructors below start with no constraints.
 
 Constructors:
 - `TypeScheme::mono(ty)`: a monomorphic scheme with no quantified variables and no constraints
@@ -139,14 +118,17 @@ Type::Fun(Fun(Int, Bool),
 
 Function arguments are parenthesized when they are themselves function types to maintain clarity. Type arguments are parenthesized when they are applied types or function types, so nested types print unambiguously: `List (Option Int)`, `Wrap Option Int`, `List (Int -> Int)`.
 
+Records print their fields sorted by name, as `{x: Int, y: Bool}`. Tuples print as `(Int, Bool)`. A type variable prints as `t` followed by its number (`t0`), and an applied type variable prints its arguments after it, as `t0 Int`.
+
 ### TypeScheme Display
 
-```rust
-TypeScheme { vars: vec![], ty: Int }                    // "Int"
-TypeScheme { vars: vec![TypeVar(0)], 
-             ty: Fun(Var(0), Var(0)) }                  // "forall t0. t0 -> t0"
-TypeScheme { vars: vec![TypeVar(0), TypeVar(1)],
-             ty: Fun(Var(0), Var(1)) }                  // "forall t0, t1. t0 -> t1"
+A scheme without quantified variables prints as its type. Otherwise it prints `forall`, the variables separated by commas, a dot, then any constraints followed by `=>`, then the type (`impl Display for TypeScheme` in `types.rs`):
+
+```text
+Int
+forall t0. t0 -> t0
+forall t0, t1. t0 -> t1
+forall t0. Eq t0 => t0 -> t0 -> Bool
 ```
 
 ## Implementation Details
@@ -163,6 +145,8 @@ Beyond that the derivations differ:
 - `Hash`: derived for `TypeVar` only
 - `PartialOrd`, `Ord`: derived for `TypeVar` only (used in generalization)
 - `Display`: implemented for `Type`, `TypeScheme` and `Constraint`, but not `TypeVar`
+
+`Constraint` derives `Debug`, `Clone`, `PartialEq` and `Eq`.
 
 ## Usage Examples
 
@@ -225,6 +209,9 @@ The type representations support:
 4. **Type Schemes**: For expressing polymorphic types with universal quantification
 5. **Record Types**: Structured data with named fields
 6. **Sum Types**: Algebraic data types with constructors
+7. **Tuple Types**: Fixed-size products of two or more types
+8. **Applied Type Variables**: `VarApp`, for constructor classes whose parameter takes type arguments
+9. **Class Constraints**: `Constraint` values carried by type schemes
 
 ## Testing
 
@@ -245,6 +232,7 @@ cargo test types::tests
 
 - **[Type Checker Module](MODULE_TYPECHECKER.md)**: Uses these types for inference
 - **[Syntax Tree Guide](SYNTAX_TREE.md)**: Expressions that are type-checked
+- **[Type System](TYPE_SYSTEM.md)**: The user-level guide to types and classes
 
 ## References
 
