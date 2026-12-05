@@ -224,6 +224,142 @@ data Color = Red | Green deriving (Eq, Ord, Show);
 compare Red Green
 ```
 
+## Strings and Program Output
+
+String literals are typed through the constructors named in
+`Program::strings` (`StringNames`, see `ast.rs`). By default these are
+`Cons` and `Nil` from the prelude `List`. The module linker renames them
+when needed. The names are copied into `env.strings`. If `show` is used and
+no data type with one type parameter owns both constructors, checking fails
+with `NoStringType`.
+
+`typecheck_program_output_with_env` checks the program body for output:
+
+- If the body's type prints natively (`output::prints_natively`), the body
+  is checked as it is. Native types are `Int`, `Bool`, `Char`, `Float`,
+  `Unit`, `Ordering`, and tuples or non-empty records of those types.
+- Any other body is checked as `show` applied to the body, so the printed
+  result is the text that `show` returns.
+- Output defaulting: a first-order type variable in the shown type defaults
+  to `Unit` when every remaining constraint on it is `Show`, `Eq` or `Ord`
+  at a bare variable. This works like GHCi's extended defaulting and is
+  used only for output.
+- A body whose type has no `Show` instance, such as a function, fails with
+  `NoInstance` (`no instance for Show ...`).
+
+The function returns the type before defaulting. If checking fails, the
+environment is left unchanged.
+
+## Exhaustiveness
+
+`check_arm_coverage` calls `match_coverage::check_match` on every `match`.
+If a case is missing, checking fails with the type error
+`NonExhaustiveMatch`. The error carries witness patterns, and its message
+reads `Non-exhaustive match: missing p1, p2`. The check is static: it runs
+at type-check time, before evaluation starts.
+
+## Seeing Inferred Types
+
+```bash
+parlang prog.par --dump --stage typed
+```
+
+This command prints the typed AST through `typed_ast::typed_program_to_text`.
+The root line is `Program : <type>`. Each node is printed as
+`<role>: <Label> : <type>`, and each let declaration and class method
+shows its type scheme.
+For example, for this program:
+
+```parlang
+-- identity, then use it
+let id = fun x -> x;
+id 1
+```
+
+the output contains a line with `decl 0: Let id : forall t`.
+`--dump-dot --stage typed` draws the same tree as a graph (see
+`MODULE_DOT.md`). The surface REPL also prints `Type: <type>` for each
+input that has a body (see `CLI_AND_REPL.md`).
+
+## Type Errors
+
+In file mode and in the Core REPL, messages are prefixed with
+`type error: `. In the surface REPL, the prefix is `Type error: ` (see
+`CLI_AND_REPL.md`).
+
+| # | Variant | Message |
+|---|---------|---------|
+| 1 | `UnboundVariable` | Unbound variable: {name} |
+| 2 | `UnificationError` | Cannot unify types: {t1} and {t2} |
+| 3 | `OccursCheckFailed` | Occurs check failed: t{n} occurs in {ty} |
+| 4 | `RecursionRequiresAnnotation` | Recursive functions require type annotations |
+| 5 | `FieldNotFound` | Field '{f}' not found. Available fields: [...] |
+| 6 | `RecordExpected` | Expected record type, got {got} |
+| 7 | `RecordFieldMismatch` | Record types have different fields |
+| 8 | `ConstructorArityMismatch` | Constructor '{n}' expects {e} arguments, but got {a} |
+| 9 | `TypeAliasCycle` | Type alias cycle detected: a -> b |
+| 10 | `DuplicateTypeName` | Duplicate type name: {n} |
+| 11 | `DuplicateConstructor` | Duplicate constructor: {n} |
+| 12 | `TupleIndexOutOfBounds` | Tuple index {i} out of bounds for tuple of arity {n} |
+| 13 | `TupleExpected` | Expected tuple type, got {got} |
+| 14 | `UnknownConstructor` | Unknown constructor: {n} |
+| 15 | `TypeConstructorArityMismatch` | Type constructor '{n}' expects {e} type arguments, ... |
+| 16 | `TypeAliasInDataPayload` | Type alias in data payload is not supported yet: {n} |
+| 17 | `KindMismatch` | Kind mismatch for {ty}: expected kind {e}, found {f} |
+| 18 | `NonExhaustiveMatch` | Non-exhaustive match: missing {a, b} |
+| 19 | `NoInstance` | no instance for {c} |
+| 20 | `AmbiguousConstraint` | ambiguous type variable in constraint {c} |
+| 21 | `DuplicateClass` | Duplicate class: {n} |
+| 22 | `DuplicateMethod` | Duplicate class method: {n} |
+| 23 | `MethodSignatureMissingClassParam` | Method '{m}' of class {c} does not mention ... |
+| 24 | `UnknownClass` | Unknown class: {n} |
+| 25 | `InvalidInstanceHead` | Invalid instance head in {i}: expected a type constructor ... |
+| 26 | `TypeSynonymInstance` | Type synonym in instance head: {i} |
+| 27 | `DuplicateInstance` | Duplicate instance: {i} |
+| 28 | `InvalidInstanceContext` | Instance context {c} must constrain a type variable ... |
+| 29 | `InvalidSuperclassContext` | Superclass context {c} must constrain the class parameter once |
+| 30 | `UnknownInstanceMethod` | Instance {i} defines '{m}', which is not a method of its class |
+| 31 | `DuplicateInstanceMethod` | Instance {i} defines method '{m}' more than once |
+| 32 | `MissingInstanceMethod` | Instance {i} does not define method '{m}' |
+| 33 | `InstanceMethodTooSpecific` | Method '{m}' of instance {i} is less polymorphic ... |
+| 34 | `UnresolvedImport` | unresolved import "{p}": imports are linked by the module loader ... |
+| 35 | `NoStringType` | show needs a string type: no data type with one type parameter ... |
+| 36 | `CannotDerive` | cannot derive {class} for {ty}: {reason} |
+
+The checker never constructs `RecursionRequiresAnnotation`; the variant
+exists but is unused. `UnresolvedImport` is an invariant guard: imports are
+linked by the module loader before type checking, so it should not occur.
+
+## Limitations
+
+- There is no polymorphic recursion.
+- There is no `Num` class. Arithmetic works on `Int` or `Float`, and
+  defaults to `Int`.
+- Constraints are reduced only by instance and superclass resolution. No
+  other constraint simplification is done.
+- Classes take exactly one type parameter. Multi-parameter classes are not
+  supported.
+- The REPL has no `:type` command. Use `--dump --stage typed` instead.
+
+## Testing
+
+`typechecker.rs` contains more than 100 `#[test]` functions in its in-file
+test module. The integration tests in `crates/parlang/tests` that cover the
+type checker are:
+`typechecker_advanced_tests`, `type_inference_tests`, `type_annotation_tests`,
+`type_alias_tests`, `generic_types_tests`, `exhaustiveness_tests`,
+`exhaustiveness_advanced_tests`, `exhaustiveness_proof_tests`,
+`sum_type_tests`, `data_keyword_tests`, `record_tests`,
+`top_level_decl_tests`, `error_edge_cases_tests` and `cli_tests`.
+
+```bash
+cargo test -p parlang --lib typechecker::tests
+cargo test -p parlang --test type_inference_tests
+```
+
+Run these commands through the memory-contained wrapper described in
+`AGENTS.md`.
+
 ## See Also
 
 - [Types Module](MODULE_TYPES.md)
