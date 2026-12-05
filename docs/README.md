@@ -21,10 +21,10 @@ Welcome to the comprehensive documentation for ParLang, a small ML-alike functio
 - [Editor Support](EDITOR_SUPPORT.md) - Neovim (tree-sitter) and bat syntax highlighting
 
 ### Module Documentation
-- [AST Module](MODULE_AST.md) - Abstract syntax tree data structures
-- [Parser Module](MODULE_PARSER.md) - Parser implementation using combinators
+- [Syntax Tree Guide](SYNTAX_TREE.md) - Surface syntax tree: programs, declarations, expressions and patterns
+- [Parser Guide](PARSER_GUIDE.md) - Parser entry points, lexical rules, precedence and two-pass fixity
 - [Evaluator Module](MODULE_EVAL.md) - Expression evaluation and runtime
-- [Main Module](MODULE_MAIN.md) - CLI and REPL interface
+- [CLI and REPL Guide](CLI_AND_REPL.md) - Command-line flags, file mode, REPLs, dumps, trace and kernel-check
 - [Elaboration Module](MODULE_ELABORATE.md) - Surface-to-Core elaboration from the typed AST
 - [Module System](MODULE_MODULES.md) - Import graph loading, interfaces, name resolution and linking
 
@@ -96,29 +96,27 @@ API documentation for the AST, parser, and evaluator modules and error handling 
 
 ## 🔧 Module Documentation
 
-### [AST Module](MODULE_AST.md)
-**Exports**: `Expr`, `BinOp`
+### [Syntax Tree Guide](SYNTAX_TREE.md)
+**Exports**: `Program`, `Decl`, `Expr`, `Pattern`, `TypeAnnotation`, `ImportDecl` and related types
 
-Documents the Abstract Syntax Tree data structures:
-- Expression types and variants
-- Binary operators
-- Display trait implementation
-- AST construction examples
-- Design considerations
+Documents the surface syntax tree in `ast.rs`:
+- Programs, declarations, module headers and imports
+- Expression variants and desugared forms
+- Patterns and type syntax
+- Printing the tree and what to update when it changes
 
-**Mermaid Diagrams**: Expression tree visualizations, type hierarchies
+**Mermaid Diagrams**: from source text to the typed tree and Core
 
-### [Parser Module](MODULE_PARSER.md)
-**Exports**: `parse_expr()` and `parse_program()` functions
+### [Parser Guide](PARSER_GUIDE.md)
+**Exports**: `parse_program()`, `parse_program_with_fixities()` and `parse_expr()` (the module loader also uses `parse_outline()`)
 
-Documents the parser implementation:
-- Parser combinator approach
-- Atomic and composite parsers
-- Operator precedence handling
-- Error handling
-- Testing strategy
+Documents the parser:
+- Entry points, lexical structure and program structure
+- Expression layers and operator precedence
+- Fixity declarations, sections and the two-pass parse
+- Errors, tests worth reading and how to extend the parser
 
-**Mermaid Diagrams**: Parser architecture, parsing pipeline, precedence hierarchy
+**Mermaid Diagrams**: the two-pass parse with the module loader
 
 ### [Evaluator Module](MODULE_EVAL.md)
 **Exports**: `eval()`, `Value`, `Environment`, `EvalError`
@@ -132,17 +130,17 @@ Documents the interpreter/evaluator:
 
 **Mermaid Diagrams**: Evaluation flows, closure handling, environment structure
 
-### [Main Module](MODULE_MAIN.md)
+### [CLI and REPL Guide](CLI_AND_REPL.md)
 **Exports**: Binary executable
 
-Documents the CLI/REPL interface:
-- REPL mode (interactive)
-- File execution mode
-- Command-line argument handling
-- Error reporting
-- User interaction patterns
+Documents the `parlang` command-line tool:
+- File mode, program output, errors and exit status
+- The surface and Core REPLs
+- Dumps, trace and kernel-check
+- Import resolution and PARLANG_PATH
+- The parlang-driver runner
 
-**Mermaid Diagrams**: CLI flows, REPL loop, error handling
+**Mermaid Diagrams**: CLI mode dispatch
 
 ## 🎯 Quick Navigation
 
@@ -172,7 +170,7 @@ Documents the CLI/REPL interface:
 **Implement a similar language**
 1. Study [Language Specification](LANGUAGE_SPEC.md)
 2. Analyze [Architecture Guide](ARCHITECTURE.md)
-3. Review [Parser Module](MODULE_PARSER.md) for parser combinators
+3. Review [Parser Guide](PARSER_GUIDE.md) for parser combinators
 4. Study [Evaluator Module](MODULE_EVAL.md) for semantics
 
 ## 🔍 Mermaid Diagram Index
@@ -194,10 +192,10 @@ The documentation includes Mermaid diagrams visualizing:
 - Operator precedence diagrams
 
 **Module Implementation**
-- Parser pipeline and precedence (MODULE_PARSER.md)
-- AST structure and trees (MODULE_AST.md)
+- Two-pass parse with the module loader (PARSER_GUIDE.md)
+- From source text to Core (SYNTAX_TREE.md)
 - Evaluation flows and closures (MODULE_EVAL.md)
-- CLI and REPL flows (MODULE_MAIN.md)
+- CLI mode dispatch (CLI_AND_REPL.md)
 
 ## 📝 Contributing to Documentation
 
