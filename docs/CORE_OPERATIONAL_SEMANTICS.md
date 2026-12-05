@@ -6,9 +6,13 @@
 
 ## Overview
 
-The Arc C evaluator gives a **big-step, call-by-value, environment-based**
-operational semantics for the Arc B Core `Term` IR. It is realized by
-`parlang-core::eval`. This follows TAPL Ch. 5 (call-by-value operational
+The rules below give the reference **big-step, call-by-value,
+environment-based** operational semantics for the Arc B Core `Term` IR.
+The executable evaluator is the small-step CEK machine in
+`crates/parlang-core/src/machine.rs`: `parlang_core::eval::eval` simply
+calls `machine::run` with no fuel limit, and the machine implements these
+big-step rules (see "CEK machine transitions" below for the mapping).
+This follows TAPL Ch. 5 (call-by-value operational
 semantics), Ch. 6 (nameless/De Bruijn representation), Ch. 7 (an ML
 implementation of the evaluator), and BRICS-RS-03-13 (Danvy, "A Rational
 Deconstruction of Landin's SECD Machine").
@@ -35,16 +39,20 @@ This maps to the Rust `Value` enum:
 - `Unit`
 - `Char(char)`
 - `Float(f64)`
-- `Closure { param, body, env }`
-- `RecClosure { name, param, body, env }` — a distinct variant from
-  `Closure`, carrying the recursive binding's name.
+- `Closure(Box<ClosureData>)`: a function closure; the boxed struct
+  holds the parameter, the body and the captured environment.
+- `RecClosure(Box<RecClosureData>)`: a distinct variant from `Closure`
+  whose boxed struct also carries the recursive binding's name.
 - `Con(name, Vec<Value>)`
 
 ## Environments
 
 ρ is a finite map from names to values. Environments are persistent:
-extending an environment produces a new environment via clone-and-extend,
-leaving the original unchanged: `extend(&self, name, value) -> Environment`.
+an environment is an `Rc`-shared scope chain (`head: Option<Rc<Scope>>`).
+Extending it pushes one new scope that points at the shared parent, an O(1)
+operation that leaves the original unchanged:
+`extend(&self, name, value) -> Environment`. Lookup walks the chain from
+the newest scope outward.
 
 ## Evaluation rules
 
@@ -115,6 +123,13 @@ mismatch fails with `TypeMismatch`. There is no default alternative: `Case`
 tables produced by elaboration cover the complete constructor family (Wadler
 1987, ch. 5).
 
+### `TyLam` and `TyApp`
+
+Type abstractions and type applications are erased at run time. Evaluating
+a `TyLam` or `TyApp` yields the same value as its body or function term.
+The CEK machine steps through them with an `Erase` transition (trace label
+`erase`) and does not change the value.
+
 ### `Con` reserved-name rules (Option A)
 
 - **`Con("if", [c, thn, els])`**: `c ⇓ Bool(b)`; if `b` is `true`, evaluate
@@ -136,6 +151,34 @@ tables produced by elaboration cover the complete constructor family (Wadler
 - A generic `Con(name, args)` with a non-reserved `name` evaluates all `args`
   strictly, left-to-right, and yields `Con(name, [v..])`.
 
+### Reserved primitives and show primitives
+
+The reserved primitives are `if`, `+`, `-`, `*`, `/`, `<`, `eq`,
+`$show_len`, `$show_at`, `$show_str_len`, and `$show_str_at`. Each
+primitive is a `Con` node with a reserved name, must be fully applied, and
+takes no type arguments. `if` has arity 3, `$show_len` and `$show_str_len`
+have arity 1, and all others have arity 2.
+
+The show primitives let generated `Show` code build a `List Char` from a
+primitive value:
+
+- `$show_len v => n`: `n : Int` is the length of the show text of an
+  `Int`, `Float`, or `Char` value `v`. An `Int` shows as its decimal
+  digits, including a minus sign. A `Float` shows in Rust Debug form, such
+  as `1.0`, `1e20`, `NaN`, or `inf`. A `Char` shows as a quoted literal
+  such as `'a'`, with escapes for newline, tab, carriage return,
+  backslash, and single quote.
+- `$show_at v i => c`: `c : Char` is the character at index `i` of that
+  show text.
+- `$show_str_len c => n` and `$show_str_at c i => d` do the same for the
+  text of `Char` `c` as it appears inside a shown string. That text escapes
+  double quote, backslash, newline, tab, and carriage return, but leaves a
+  single quote raw.
+
+An index that is negative or out of range fails with `TypeMismatch`,
+displayed as `type mismatch: expected index below N, found I`. A length
+overflow fails with `ArithmeticOverflow`.
+
 ## Errors
 
 `EvalError` variants:
@@ -147,6 +190,7 @@ tables produced by elaboration cover the complete constructor family (Wadler
 - `ArithmeticOverflow`
 - `NotComparable`
 - `NoMatchingAlt`
+- `StepLimit` (displayed `step limit exceeded`): the fuel budget ran out
 
 ## Note on branching laziness
 
@@ -187,6 +231,16 @@ The representative transitions are:
 
 The machine also performs `Erase` for type abstractions and applications and
 records `Halt` only after returning a final value with an empty continuation.
+
+### Fuel
+
+`machine::run(term, env, fuel)` and the tracing entry point take
+`fuel: Option<usize>`. `None` means unbounded. `Some(n)` allows at most `n`
+transitions; when the budget runs out, the run returns `Err(StepLimit)`.
+`parlang trace FILE --fuel N` (default 10000) reports
+`trace error: step limit of N exceeded` when the budget runs out. Its final
+`result:` line comes from a separate untraced run that uses no fuel. The
+`--core` file mode also runs with no fuel limit.
 
 ## References
 
