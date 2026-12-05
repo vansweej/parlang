@@ -17,22 +17,26 @@ The runtime value domain, mirroring `Lit`'s base types plus function and
 constructor values:
 
 - `Int(i64)`, `Bool(bool)`, `Unit`, `Char(char)`, `Float(f64)`
-- `Closure { param, body, env }` — a non-recursive function closure.
-- `RecClosure { name, param, body, env }` — a **distinct** variant from
-  `Closure`. Unlike `Closure`, a `RecClosure` carries the name it was bound
-  under in its originating `LetRec`, so that name can be re-inserted into
-  the environment at every application, enabling recursion of arbitrary
-  depth (see "Recursion" below).
+- `Closure(Box<ClosureData>)` - a non-recursive function closure. The
+  boxed struct `ClosureData` (crates/parlang-core/src/eval.rs) holds the
+  parameter, the body and the captured environment.
+- `RecClosure(Box<RecClosureData>)` - a distinct variant whose boxed
+  struct `RecClosureData` also records the name the closure was bound
+  under in its originating `LetRec`. The machine re-inserts that name at
+  every application, so recursion can go to any depth (see "Recursion").
 - `Con(name, Vec<Value>)` — a constructor application value.
 
 ### `Environment`
 
-A persistent, clone-and-extend environment mapping names to values:
+An immutable scope chain of `Rc`-shared frames mapping names to values
+(crates/parlang-core/src/eval.rs). Scope-chain note: `extend` is O(1)
+and shares the parent chain instead of copying it, and `lookup` walks
+the chain from the innermost binding outward.
 
-- `Environment::new() -> Environment`
-- `lookup(&self, name: &str) -> Option<&Value>`
-- `extend(&self, name: &str, value: Value) -> Environment` — returns a new
-  environment; the receiver is left unchanged (value semantics).
+- `Environment::new()` creates an empty environment.
+- `lookup` returns the innermost value bound to a name, if any.
+- `extend` returns a new environment with one more binding; the receiver
+  is left unchanged.
 
 ### `EvalError`
 
@@ -62,8 +66,9 @@ pub fn eval(term: &Term, env: &Environment) -> EvalResult
 ```
 
 Loads a Core `Term` and `Environment` into the CEK machine and runs it to
-completion with `run(term, env, None)`. This preserves the semantics and error
-messages of the former big-step evaluator.
+completion with `machine::run(term, env, None)`. It is a thin wrapper:
+there is no separate big-step evaluator, and the CEK machine in
+crates/parlang-core/src/machine.rs is the only Core evaluator.
 
 ### `Machine`, `run`, `trace`, `StepLimit`
 
@@ -78,6 +83,17 @@ exhausted.
 `Value` implements `Display` for raw values. `State::readback` reconstructs a
 Core `Term`, so `reduction_terms` offers a textbook term view alongside the raw
 machine trace. See ADR 0008 for the machine derivation and transition model.
+
+### How eval is reached
+
+Entry points: the `--core` file mode calls `run_core` in
+crates/parlang/src/pipeline.rs. It type checks, inserts dictionaries,
+elaborates and lints, then calls `eval` with an empty `Environment` and
+no fuel. `parlang trace FILE --fuel N` uses `machine::trace` (default
+fuel 10000) and reports `trace error: step limit of N exceeded` when
+the fuel runs out. The Core REPL (`CoreSession`) keeps a values
+`Environment` across inputs. Type-class dictionaries are ordinary `Con`
+values, so `eval` needs no class support.
 
 ## Primitive encoding
 
@@ -110,9 +126,30 @@ Slice 6e update: `eq` on mismatched base operands (for example `Int` versus
 in lint-clean Core, so the stricter rule is observable only on hand-built
 ill-typed terms.
 
+### Show primitives
+
+The machine also dispatches the reserved names `$show_len`, `$show_at`,
+`$show_str_len` and `$show_str_at` (`eval_con` and `prim_arity` in
+machine.rs). `$show_len` and `$show_str_len` take one argument and the
+other primitives two (`if` is dispatched separately and takes three).
+`apply_show` computes them with crates/parlang-core/src/show_text.rs:
+
+- `$show_len v` is the length of the show text of an `Int`, `Float` or
+  `Char` value, and `$show_at v i` is its i-th character. `Int` text is
+  decimal with any minus sign. `Float` text is the Rust Debug form
+  (such as `1.0`, `1e20`, `NaN`, `inf`). `Char` text is a quoted literal
+  such as `'a'`, with escapes.
+- `$show_str_len c` and `$show_str_at c i` do the same for the text of
+  a `Char` inside a shown string.
+- Errors: a bad subject or argument shape gives `TypeMismatch`. A
+  negative or out-of-range index gives `TypeMismatch`, displayed as
+  `type mismatch: expected index below N, found I`. A length overflow
+  gives `ArithmeticOverflow`.
+
 ## Recursion
 
-`LetRec` evaluation builds a self-binding recursive closure: `Term::LetRec(n, v, b)`
+`LetRec` evaluation builds a self-binding recursive closure:
+`Term::LetRec(n, ty, v, b)` (name, annotated type, value, body)
 requires `v` to be a `Term::Lam`, wraps it as a `Value::RecClosure` capturing
 the environment at definition time (without pre-inserting `n`), and binds `n`
 to that closure before evaluating `b`. Crucially, the recursive name is
@@ -123,9 +160,11 @@ for the full rationale.
 
 ## List demonstration
 
-List computation is demonstrated via a Church/Scott-encoded list fold
-(`nil`/`cons`/`sum`), which performs genuine computation over encoded lists,
-complementing the strict, direct construction of `Value::Con` values.
+Lists are ordinary data. The implicit surface prelude declares
+`data List a = Nil | Cons a (List a)`. It is linked into each program
+that uses it and elaborated to Core data, so list values are plain
+`Value::Con` values. The golden test crates/parlang-driver/tests/golden.rs
+runs `core_list.par` with `--core`.
 
 ## References
 
