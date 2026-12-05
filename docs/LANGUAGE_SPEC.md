@@ -1270,4 +1270,155 @@ CEK abstract machine. For every program that the surface evaluator
 accepts, Core produces the same printed output (§10). The Core
 chapters of this specification describe the IR and the machine.
 
+## 8. Operators and Fixity
+
+### 8.1 Built-in operators
+
+The ten built-in operators are reserved. They cannot be redefined and
+cannot be given a fixity.
+
+| Operator | Type | Notes |
+|----------|------|-------|
+| `+ - * /` | `a -> a -> a` | `a` is `Int` or `Float` |
+| `== !=` | `a -> a -> Bool` | requires `Eq a` |
+| `< <= > >=` | `a -> a -> Bool` | requires `Ord a` |
+
+Both operands of an operator must have the same type, and no numeric
+conversion takes place. Integer arithmetic is checked (§7.3). As an
+operator value, `(+)` (and likewise `(-)`, `(*)` and `(/)`) has type
+`Int -> Int -> Int`. A plain lambda `fun a -> fun b -> a + b` also defaults to `Int`,
+even under a `Float` annotation. For `Float`, use a section such as
+`(+ 1.5)`.
+
+### 8.2 Precedence and associativity
+
+From tightest to loosest binding:
+
+| Level | Operators | Associativity |
+|-------|-----------|---------------|
+| highest | application, `.` projection | left |
+| 9 | undeclared user operators | left |
+| 7 | `*` `/` | left |
+| 6 | `+` `-` | left |
+| 4 | `==` `!=` `<` `<=` `>` `>=` | none |
+
+An infix chain is resolved by the Haskell 2010 rule. A chain is a
+parse error when it mixes two operators of the same precedence that
+do not share the same associativity, or when it chains a
+non-associative operator, as in `a < b < c`.
+
+### 8.3 User-defined operators
+
+An operator is a maximal run of the characters
+`! # $ % & * + / < = > ? @ \ ^ | ~ :` and `-`. A `-` joins an
+operator only when a digit or another `-` does not follow it, so
+`--` always starts a comment. `.` is never an operator character.
+The spellings `=`, `->`, `<-`, `=>`, `|`, `:`, `\`, `@`, `~` and
+every spelling that starts with `:` are reserved.
+
+- `let (op) = e;` defines an operator. Class method signatures and
+  instance methods also accept `(op)` names.
+- `(op)` is the operator used as a value. This form also works for the
+  built-in operators, and `(==)` keeps its `Eq` constraint.
+- `` a `f` b `` applies the identifier `f` as an infix operator.
+- `a op b` means `(op) a b`. An undefined operator or name is
+  rejected before type checking: in file mode the module linker
+  reports `module error: <m> uses <x>, which is not in scope`; in the
+  REPL it is the type error `Unbound variable: <x>`.
+
+### 8.4 Fixity declarations
+
+```
+fixity ::= ("infixl" | "infixr" | "infix") DIGIT op { "," op } ";"
+op     ::= operator | "`" ident "`"
+```
+
+A fixity declaration is a top-level item. It applies to the whole
+file, including uses that appear before it. Each operator may be
+declared at most once per file. The built-in operators cannot be
+redeclared. In the REPL, fixities persist across inputs, and a later
+declaration of the same operator replaces the earlier one. When a
+module imports an operator into unqualified scope, the operator's
+fixity comes with it. A module's own definition of an operator
+shadows an imported operator of the same name, together with its
+fixity. Example (from `examples/operators.par`):
+
+```parlang
+infixl 1 |>;
+infixl 6 `minus`;
+let (|>) = fun x -> fun f -> f x;
+let minus = fun a -> fun b -> a - b;
+let piped = 3 |> (+ 1) |> (* 10);
+let backtick = 10 `minus` 2 * 3;
+piped + backtick
+```
+
+This prints `44`. Because `*` binds more tightly than `minus`,
+`backtick` evaluates to `4`, and `piped` evaluates to `40`.
+
+### 8.5 Sections
+
+A section is a partially applied operator written in parentheses:
+
+```
+(op e)   ==>  fun y -> y op e
+(e op)   ==>  fun y -> e op y
+```
+
+The variable `y` cannot be written in source code. Sections work
+for built-in, user and backtick operators, as in `(+ 1)`, `(10 -)`
+and `` (`minus` 2) ``. The section operator must bind more loosely
+than every operator inside `e`. `(a * b +)` is valid, but
+`(a + b *)` is an error. A section cannot be a tuple element. Because
+the language has no unary minus, `(- e)` is not a section, and
+`(-1)` is the literal minus one.
+
+## 9. Scoping and Evaluation Order
+
+### 9.1 Lexical scope and shadowing
+
+Every binder (`let`, `fun`, `rec` and pattern variables) is visible
+only inside its own scope. An inner binding of a name shadows an
+outer one for the extent of the inner scope. The outer binding is
+unchanged and becomes visible again after that scope ends.
+
+### 9.2 Top-level declaration scope
+
+The top-level declarations of a file are processed in order. A
+top-level value is visible to the declarations that follow it and to
+the body expression. A reference that appears before a name is
+defined does not see that definition. It resolves to an imported
+name, then to the prelude, and then to a built-in name, or else it
+is rejected as not in scope (§8.3). A recursive function must use
+`rec` to
+refer to itself (§7.5).
+
+### 9.3 Evaluation order
+
+Evaluation is strict. The following orders are fixed:
+
+- An application evaluates the function first and then the arguments
+  from left to right.
+- A built-in operator evaluates its left operand before its right
+  operand. Neither operator short-circuits.
+- `let x = e1 in e2` evaluates `e1` completely before `e2`.
+- `if` evaluates the condition and then only the chosen branch.
+- `match` evaluates the scrutinee once and then only one arm.
+- Tuple elements and record fields are evaluated in the order they
+  are written.
+- Top-level declarations are evaluated in the order they are written,
+  before the body.
+
+Because the language has no side effects other than errors and
+non-termination, these rules only decide which error occurs first,
+or whether evaluation terminates at all.
+
+### 9.4 Non-termination
+
+A program may fail to terminate. Unbounded recursion outside tail
+position stops with `recursion limit exceeded` (§7.5). Unbounded
+recursion in tail position runs in constant evaluator depth and so
+never stops. For example, `(rec loop -> fun x -> loop x) 0` is well
+typed, but evaluating it loops forever.
+
 **End of Specification**
