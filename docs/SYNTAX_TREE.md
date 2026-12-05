@@ -175,7 +175,7 @@ A bare uppercase item never names a constructor. It names a type or a class.
 | `Record` | list of (field, `Expr`) | `{ x: 10, y: 20 }` |
 | `FieldAccess` | record, field name | `person.name` |
 | `TypeDef` | `name`, `type_params`, `constructors`, `body` | `data Color = Red \| Green in Red` |
-| `Constructor` | name, argument list | `Red`, `Some 1` |
+| `Constructor` expression | name, argument list | `Red`, `Some 1` |
 
 `TypeDef` is the expression-level form `data ... in body`. The top-level
 `data ...;` form is `Decl::Data`.

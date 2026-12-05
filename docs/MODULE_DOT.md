@@ -1,576 +1,227 @@
-# DOT Module Documentation
+# DOT Module (crates/parlang/src/dot.rs)
+
+The DOT module turns ParLang syntax trees into Graphviz DOT text, so that
+you can look at how a program was parsed and type-checked. It only builds
+text and never calls Graphviz itself.
 
 ## Overview
 
-The `dot.rs` module provides functionality to convert ParLang Abstract Syntax Trees (ASTs) into Graphviz DOT format for visualization. This allows developers to visualize the structure of ParLang programs, making it easier to understand complex expressions and debug parser behavior.
+DOT is the plain-text graph language that Graphviz reads. ParLang can
+produce three kinds of graph:
 
-**Location**: `crates/parlang/src/dot.rs`  
-**Key Functions**: `ast_to_dot()`, `write_ast_to_dot_file()`, `expr_to_dot()`, `pattern_to_dot()`  
-**External Dependencies**: None (uses standard library only)
+| Graph | Header | Producer |
+|-------|--------|----------|
+| Parsed AST | `digraph AST {` | `program_to_dot` (crates/parlang/src/dot.rs) |
+| Typed AST | `digraph TypedAST {` | `typed_program_to_dot` (crates/parlang/src/dot.rs) |
+| Core IR | `digraph Core {` | `core_to_dot` (crates/parlang-core/src/dot.rs) |
 
-## Purpose
+## Producing Graphs
 
-The DOT module is responsible for:
+Graphs are produced from the command line with `--dump-dot`. This flag
+needs a source file, because there is no stdin mode. It belongs to the
+same `dump_mode` group as the text dump `--dump`. `--stage` chooses the
+pipeline stage and defaults to `parsed`.
 
-1. **AST Serialization**: Converting AST nodes into DOT format
-2. **Graph Generation**: Creating directed graph representations of program structure
-3. **File Output**: Writing DOT files that can be rendered with Graphviz tools
-4. **Node Identification**: Generating unique node IDs for graph construction
-5. **Label Formatting**: Properly escaping and formatting node labels
+| `--stage` | Function used | Header |
+|-----------|---------------|--------|
+| `parsed` | `program_to_dot` | `digraph AST {` |
+| `typed` | `typecheck_program_typed`, then `typed_program_to_dot` | `digraph TypedAST {` |
+| `core` | `pipeline::dump_core`, then `core_to_dot` | `digraph Core {` |
+| `lint` | `pipeline::dump_lint`, then `core_to_dot` | `digraph Core {` |
 
-## Architecture
+If the type check fails at the `typed` stage, the CLI prints
+`type error: ...` and no graph. The `parlang-driver` binary takes the
+same flags.
 
-### Module Structure
+From the CLI, every stage, `parsed` included, receives the linked program
+(`with_file_program` in `main.rs`): imports and the used parts of the
+implicit prelude are linked in, and renamed names are shown demangled. A
+file that imports a module or uses the prelude loses its module, import
+and fixity declarations in that step, so the CLI never draws an Import
+node; Import nodes appear only through the library API.
 
-```mermaid
-graph TD
-    subgraph "Public API"
-        AST_TO_DOT[ast_to_dot]
-        WRITE_FILE[write_ast_to_dot_file]
-    end
-    
-    subgraph "Internal Functions"
-        EXPR_TO_DOT[expr_to_dot]
-        PATTERN_TO_DOT[pattern_to_dot]
-        BINOP_LABEL[binop_label]
-        ESCAPE[escape_label]
-    end
-    
-    subgraph "Helper Types"
-        NODE_GEN[NodeIdGenerator]
-    end
-    
-    AST_TO_DOT --> EXPR_TO_DOT
-    WRITE_FILE --> AST_TO_DOT
-    
-    EXPR_TO_DOT --> NODE_GEN
-    EXPR_TO_DOT --> PATTERN_TO_DOT
-    EXPR_TO_DOT --> BINOP_LABEL
-    EXPR_TO_DOT --> ESCAPE
-    
-    PATTERN_TO_DOT --> NODE_GEN
-    PATTERN_TO_DOT --> ESCAPE
+```text
+parlang crates/parlang/examples/simple.par --dump-dot > ast.dot
+parlang crates/parlang/examples/simple.par --dump-dot --stage typed
+parlang crates/parlang/examples/simple.par --dump-dot --stage core
+dot -Tpng ast.dot -o ast.png
 ```
 
-### Dependencies
+The last command needs Graphviz, which is an external tool.
 
 ```mermaid
-graph LR
-    DOT[dot.rs] --> AST[ast.rs]
-    DOT --> IO[std::io]
-    DOT --> FS[std::fs]
-    
-    AST --> EXPR[Expr]
-    AST --> BINOP[BinOp]
-    AST --> PATTERN[Pattern]
-    AST --> LITERAL[Literal]
+flowchart LR
+  src[Source file] --> parse[Parse]
+  parse --> link[Link imports and prelude]
+  link --> ast[program_to_dot]
+  link --> tc[Type check]
+  tc --> typed[typed_program_to_dot]
+  tc --> elab[Elaborate]
+  elab --> core[core_to_dot]
 ```
 
 ## Public API
 
-### `ast_to_dot()`
+All functions return the DOT text as a `String`. None of them write to
+standard output.
 
-Converts an expression to DOT format string.
+- `program_to_dot(program: &Program) -> String` renders a parsed program
+  with the header `digraph AST`.
+- `typed_program_to_dot(program: &TypedProgram) -> String` renders a
+  type-checked program with the header `digraph TypedAST`. It is marked
+  `#[must_use]`.
+- `ast_to_dot(expr: &Expr) -> String` renders a single expression with the
+  header `digraph AST`.
+- `write_ast_to_dot_file(expr: &Expr, path: &str) -> io::Result<()>`
+  writes the output of `ast_to_dot` to a file.
 
-```rust
-pub fn ast_to_dot(expr: &Expr) -> String
+`crates/parlang/src/lib.rs` re-exports only `program_to_dot` and
+`typed_program_to_dot`. The other two are reachable as `parlang::dot::...`.
+No CLI code calls them; they are used only by tests and a doc
+example. Everything else is private: `expr_to_dot`, `pattern_to_dot`,
+`type_expr_to_dot`, `binop_label`, `escape_label`, the `dot_*` helpers and
+the typed helpers.
+
+## Graph Format
+
+- Header: the output starts with `digraph AST {` or `digraph TypedAST {`,
+  followed by the defaults `node [shape=box, style=rounded];` and
+  `edge [fontsize=10];`, and then a blank line. Core graphs start with
+  `digraph Core {` and have no default lines.
+- Node ids: `NodeIdGenerator` hands out `node0`, `node1`, ... in
+  the order nodes are created. The program root is `node0`. Core graphs use the same
+  `node{n}` scheme.
+- Root: the root node is labelled `Program`. Each declaration hangs off it
+  through an edge labelled `decl {index}`, and the program body through an
+  edge labelled `body`.
+- Edges: edge labels name the child's role, for example `left`, `cond` or
+  `arm 0`.
+- Labels: `\n` inside a label is the two-character DOT line break.
+  `escape_label` escapes backslashes, double quotes and newlines. Char
+  labels get extra escaping.
+
+## Node Labels
+
+Expression nodes:
+
+| Node | Label | Edges |
+|------|-------|-------|
+| Int, Bool, Float | `Int\n{n}`, `Bool\n{b}`, `Float\n{f}` | none |
+| Char | `Char\n'{c}'` | none |
+| Var | `Var\n{name}` | none |
+| BinOp | `BinOp\n{op}` | `left`, `right` |
+| If | `If` | `cond`, `then`, `else` |
+| Let | `Let\n{x}` or `Let\n{x} : {ty}` | `value`, `body` |
+| Fun | `Fun\n{p}` or with `: {ty}` | `body` |
+| App | `App` | `func`, `arg` |
+| Rec | `Rec\n{name}` | `body` |
+| Match | `Match`, children `Arm {i}` | `scrutinee`, `arm {i}` |
+| Arm | `Arm {i}` | `pattern`, `result` |
+| Tuple | `Tuple` | `elem {i}` |
+| TupleProj | `TupleProj\n{i}` | `tuple` |
+| TypeAlias | `TypeAlias\n{name}` | `type`, `body` |
+| Record | `Record`, children `Field\n{name}` | `field {i}`, `value` |
+| FieldAccess | `FieldAccess\n{f}` | `record` |
+| TypeDef | `TypeDef\n{name}\n{params}` | `ctor`, `body` |
+| Constructor | `Constructor\n{name}` | `arg{i}` (no space) |
+
+Type-expression nodes are `Type\nInt`, `Type\nBool`, `Type\nFun` (edges
+`arg` and `ret`) and `TypeAlias\n{name}`.
+
+Pattern nodes:
+
+| Pattern | Label | Edges |
+|---------|-------|-------|
+| Literal | `Literal\nInt {n}`, `Literal\nBool {b}`, `Literal\nChar '{c}'` | none |
+| Variable | `Var\n{name}` | none |
+| Wildcard | `Wildcard\n_` | none |
+| Tuple | `TuplePattern` | `elem {i}` |
+| Record | `RecordPattern`, children `Field\n{name}` | per field |
+| Constructor | `ConstructorPattern\n{name}` | `arg {i}` (with a space) |
+
+Declaration nodes:
+
+| Declaration | Label | Edges |
+|-------------|-------|-------|
+| Let | `Let\n{x}`, optionally with `: {ty}` | `value` |
+| Data | `Data\n{name}\n{params}`, children `Constructor\n{c}` | `ctor` |
+| TypeAlias | `TypeAlias\n{name}` | `type` |
+| Class | `Class\n{name} {param}`, children `Method\n{m} : {ty}` | `method` |
+| Instance | `Instance\n{class} {head}`, children `Method\n{m}` | `method`, then `value` |
+| Fixity | `Fixity\n{text}` | none |
+| Module | `Module\n{text}` | none |
+| Import | `Import\n{text}` | none |
+
+## Typed Graphs
+
+`typed_program_to_dot` draws the same shapes as the parsed graph, with
+these differences:
+
+- `typed_node_label` adds a line `\n: {type}` to the label of every typed
+  expression node. The root is labelled `Program\n: {type}`.
+- A typed Let declaration is labelled `Let\n{name}\n: {scheme}`.
+- A typed Class has `Method\n{m} : {scheme}` children.
+- A typed Instance is labelled `Instance\n{constraint}`. Its method bodies
+  hang directly off it through edges labelled `method {m}`, without a
+  separate Method node.
+- Data, TypeAlias, Field, Constructor, Arm, pattern and Type nodes carry no
+  type.
+- Like every CLI stage, the typed graph shows the linked program: only
+  the prelude declarations the program uses are included.
+
+For `(fun x -> x) 100`, the output contains these substrings:
+
+```text
+digraph TypedAST {
+node0 [label="Program\n: Int"];
+Fun\nx\n: Int -> Int
+Int\n100\n: Int
+node0 -> node1 [label="body"];
 ```
 
-**Parameters**:
-- `expr`: Reference to the expression to convert
-
-**Returns**:
-- `String`: Complete DOT representation of the AST
-
-**Example**:
-```rust
-use parlang::{parse_expr, dot::ast_to_dot};
-
-let source = "let x = 42 in x + 1";
-let expr = parse_expr(source).unwrap();
-let dot_output = ast_to_dot(&expr);
-println!("{}", dot_output);
-```
-
-**Output Structure**:
-```dot
-digraph AST {
-  node [shape=box, style=rounded];
-  edge [fontsize=10];
-
-  [nodes and edges...]
-}
-```
-
-### `typed_program_to_dot()`
-
-```rust
-pub fn typed_program_to_dot(program: &TypedProgram) -> String
-```
-
-Emits the same nodes and edges as `program_to_dot`, but every expression label gains a `: <type>` line and `Let` declarations show their generalized type scheme. The graph header is `digraph TypedAST`. It is used by `--dump-dot --stage typed`.
-
-### `write_ast_to_dot_file()`
-
-Writes DOT representation of an expression to a file.
-
-```rust
-pub fn write_ast_to_dot_file(expr: &Expr, path: &str) -> io::Result<()>
-```
-
-**Parameters**:
-- `expr`: Reference to the expression to convert
-- `path`: File path where DOT file should be written
-
-**Returns**:
-- `Ok(())`: Success
-- `Err(io::Error)`: File I/O error
-
-**Example**:
-```rust
-use parlang::{parse_expr, dot::write_ast_to_dot_file};
-
-let source = "if x > 0 then x else 0";
-let expr = parse_expr(source).unwrap();
-write_ast_to_dot_file(&expr, "ast.dot")?;
-```
-
-## Internal Implementation
-
-### NodeIdGenerator
-
-Helper struct for generating unique node IDs.
-
-```rust
-struct NodeIdGenerator {
-    counter: usize,
-}
-
-impl NodeIdGenerator {
-    fn new() -> Self
-    fn next(&mut self) -> String  // Returns "node0", "node1", etc.
-}
-```
-
-**Purpose**: Ensures each AST node gets a unique identifier in the DOT graph.
-
-### `expr_to_dot()`
-
-Recursively converts an expression to DOT format.
-
-```rust
-fn expr_to_dot(expr: &Expr, output: &mut String, gen: &mut NodeIdGenerator) -> String
-```
-
-**Parameters**:
-- `expr`: Expression to convert
-- `output`: Mutable string to append DOT statements to
-- `gen`: Node ID generator
-
-**Returns**:
-- `String`: Node ID of the root node for this expression
-
-**Behavior**:
-- Generates a unique node ID
-- Adds node definition to output
-- Recursively processes child nodes
-- Adds edges connecting parent to children
-- Returns the node ID for parent nodes to reference
-
-### `pattern_to_dot()`
-
-Converts a pattern to DOT format.
-
-```rust
-fn pattern_to_dot(pattern: &Pattern, output: &mut String, gen: &mut NodeIdGenerator) -> String
-```
-
-Similar to `expr_to_dot()` but handles pattern matching constructs.
-
-### `binop_label()`
-
-Returns the string representation of a binary operator.
-
-```rust
-fn binop_label(op: BinOp) -> &'static str
-```
-
-Maps operators to their symbolic representation ("+", "-", "*", etc.).
-
-### `escape_label()`
-
-Escapes special characters in node labels for DOT format.
-
-```rust
-fn escape_label(s: &str) -> String
-```
-
-Escapes:
-- Backslashes (`\` → `\\`)
-- Quotes (`"` → `\"`)
-- Newlines (`\n` → `\\n`)
-
-## Supported AST Nodes
-
-### Expression Nodes
-
-| Expression | DOT Label | Children |
-|------------|-----------|----------|
-| `Int(n)` | `Int\n{n}` | None |
-| `Bool(b)` | `Bool\n{b}` | None |
-| `Var(name)` | `Var\n{name}` | None |
-| `BinOp(op, l, r)` | `BinOp\n{op}` | left, right |
-| `If(c, t, e)` | `If` | cond, then, else |
-| `Let(name, val, body)` | `Let\n{name}` | value, body |
-| `Fun(param, body)` | `Fun\n{param}` | body |
-| `App(func, arg)` | `App` | func, arg |
-| `Load(path, body)` | `Load\n{path}` | body |
-| `Program { decls, body }` | `Program` root | Let declaration(s), body |
-| `Rec(name, body)` | `Rec\n{name}` | body |
-| `Match(scrut, arms)` | `Match` | scrutinee, arm 0..n |
-| `Tuple(elems)` | `Tuple` | elem 0..n |
-| `TupleProj(tuple, idx)` | `TupleProj\n{idx}` | tuple |
-
-### Pattern Nodes
-
-| Pattern | DOT Label | Children |
-|---------|-----------|----------|
-| `Literal(Int(n))` | `Literal\nInt {n}` | None |
-| `Literal(Bool(b))` | `Literal\nBool {b}` | None |
-| `Var(name)` | `Var\n{name}` | None |
-| `Wildcard` | `Wildcard\n_` | None |
-| `Tuple(patterns)` | `TuplePattern` | elem 0..n |
-
-## DOT Format Details
-
-### Node Attributes
-
-All nodes use:
-- `shape=box`: Rectangular nodes
-- `style=rounded`: Rounded corners for readability
-
-### Edge Attributes
-
-All edges use:
-- `fontsize=10`: Consistent label sizing
-
-### Edge Labels
-
-Edges are labeled to show the relationship:
-- `left`, `right` - Binary operation operands
-- `cond`, `then`, `else` - If expression branches
-- `value`, `body` - Let binding components
-- `func`, `arg` - Function application
-- `scrutinee` - Match expression input
-- `pattern`, `result` - Match arm components
-- `elem N` - Tuple elements
-- `decl N` - Program declaration edges
-- `value` - Let declaration value
-
-## Usage Examples
-
-### Basic Expression
-
-**Input**:
-```rust
-let expr = Expr::BinOp(
-    BinOp::Add,
-    Box::new(Expr::Int(1)),
-    Box::new(Expr::Int(2)),
-);
-let dot = ast_to_dot(&expr);
-```
-
-**Output**:
-```dot
-digraph AST {
-  node [shape=box, style=rounded];
-  edge [fontsize=10];
-
-  node0 [label="BinOp\n+"];
-  node1 [label="Int\n1"];
-  node2 [label="Int\n2"];
-  node0 -> node1 [label="left"];
-  node0 -> node2 [label="right"];
-}
-```
-
-### Let Expression
-
-**Input**:
-```rust
-let expr = Expr::Let(
-    "x".to_string(),
-    None,
-    Box::new(Expr::Int(42)),
-    Box::new(Expr::Var("x".to_string())),
-);
-```
-
-**Output**:
-```dot
-digraph AST {
-  node [shape=box, style=rounded];
-  edge [fontsize=10];
-
-  node0 [label="Let\nx"];
-  node1 [label="Int\n42"];
-  node2 [label="Var\nx"];
-  node0 -> node1 [label="value"];
-  node0 -> node2 [label="body"];
-}
-```
-
-### Function Application
-
-**Input**:
-```rust
-// (fun x -> x + 1) 41
-let expr = Expr::App(
-    Box::new(Expr::Fun(
-        "x".to_string(),
-        None,
-        Box::new(Expr::BinOp(
-            BinOp::Add,
-            Box::new(Expr::Var("x".to_string())),
-            Box::new(Expr::Int(1)),
-        )),
-    )),
-    Box::new(Expr::Int(41)),
-);
-```
-
-**Output**: Shows nested structure with Function → BinOp → Variables
-
-### Match Expression
-
-**Input**:
-```rust
-// match x with | 0 -> 1 | n -> n
-let expr = Expr::Match(
-    Box::new(Expr::Var("x".to_string())),
-    vec![
-        (Pattern::Literal(Literal::Int(0)), Expr::Int(1)),
-        (Pattern::Var("n".to_string()), Expr::Var("n".to_string())),
-    ],
-);
-```
-
-**Output**: Shows match node with scrutinee and multiple arm branches
-
-## Rendering DOT Files
-
-### Using Graphviz Command-Line Tools
-
-**Install Graphviz**:
-```bash
-# Ubuntu/Debian
-sudo apt install graphviz
-
-# macOS
-brew install graphviz
-
-# Windows
-choco install graphviz
-```
-
-**Render to PNG**:
-```bash
-dot -Tpng ast.dot -o ast.png
-```
-
-**Render to SVG** (scalable):
-```bash
-dot -Tsvg ast.dot -o ast.svg
-```
-
-**Render to PDF**:
-```bash
-dot -Tpdf ast.dot -o ast.pdf
-```
-
-**Other formats**: `ps`, `gif`, `jpg`, `json`, `plain`, `svg`, `png`
-
-### Using Online Tools
-
-Upload DOT files to online Graphviz renderers:
-- [GraphvizOnline](https://dreampuf.github.io/GraphvizOnline/)
-- [Graphviz Visual Editor](http://magjac.com/graphviz-visual-editor/)
-- [WebGraphviz](http://www.webgraphviz.com/)
-
-### Integration with Editors
-
-Many editors have Graphviz plugins:
-- **VS Code**: Graphviz Preview, Graphviz (dot) language support
-- **Vim**: vim-graphviz
-- **Emacs**: graphviz-dot-mode
-
-## Use Cases
-
-### 1. Understanding Program Structure
-
-Visualize complex nested expressions:
-```bash
-parlang examples/factorial.par --dump-dot > factorial.dot
-dot -Tpng factorial.dot -o factorial.png
-```
-
-View the image to see the recursive structure clearly.
-
-### 2. Debugging Parser Issues
-
-When parser output doesn't match expectations:
-```bash
-echo "let x = 1 in let y = 2 in x + y" | parlang --dump-dot > debug.dot
-```
-
-Visualize the AST to verify correct parsing.
-
-### 3. Educational Purposes
-
-Teaching how expressions are structured:
-- Show students the tree structure of their code
-- Demonstrate how operators bind
-- Illustrate recursion and nesting
-
-### 4. Documentation
-
-Include AST diagrams in documentation:
-```bash
-# Generate diagrams for all examples
-for f in examples/*.par; do
-  name=$(basename "$f" .par)
-  parlang "$f" --dump-dot > "docs/images/${name}_ast.dot"
-  dot -Tsvg "docs/images/${name}_ast.dot" -o "docs/images/${name}_ast.svg"
-done
-```
-
-### 5. Code Review
-
-Attach AST visualizations to pull requests showing:
-- How new syntax is parsed
-- Impact of parser changes
-- Correctness of complex expressions
+The output ends with `}`. For `let id = fun x -> x;` followed by `id 1`,
+the declaration label starts with `Let\nid\n: forall t`, and the output
+contains the edge `node0 -> node1 [label="decl 0"];`.
+
+## Core Graphs
+
+The `core` and `lint` stages render the elaborated Core term with
+`core_to_dot(term: &Term) -> String` from `crates/parlang-core/src/dot.rs`.
+That function lives in `parlang-core`, not in this module. The output
+starts with `digraph Core {`, has no default lines, and uses the same
+`node{n}` ids.
+
+## Limitations
+
+- Data declarations do not draw the `deriving` clause or the argument types
+  of their constructors.
+- The typed graph has no Fixity, Module or Import nodes.
+- `ast_to_dot` and `write_ast_to_dot_file` handle a single expression only,
+  and the CLI does not use them.
 
 ## Testing
 
-The DOT module includes comprehensive unit tests:
+- The unit tests in `crates/parlang/src/dot.rs` include
+  `program_to_dot_renders_fixity_decl`,
+  `program_to_dot_renders_module_and_import_decls`,
+  `typed_dot_identity_header_and_labels`, `typed_dot_let_decl_shows_scheme`,
+  `test_program`, `test_escape_label`, `test_match_expr` and
+  `test_all_binops`.
+- The CLI tests in `crates/parlang/tests/cli_tests.rs` are
+  `test_cli_dump_dot`, `test_cli_dump_stage_typed_dot` and
+  `test_cli_dump_requires_file`.
+- The golden tests in `crates/parlang-driver/tests/golden.rs` cover
+  `--dump-dot` for the parsed, typed and lint stages.
 
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ast::*;
-
-    #[test]
-    fn test_int_literal() { /* ... */ }
-    
-    #[test]
-    fn test_binop() { /* ... */ }
-    
-    #[test]
-    fn test_complex_expr() { /* ... */ }
-}
+```text
+cargo test -p parlang --lib dot::tests
+cargo test -p parlang --test cli_tests
 ```
 
-**Test Coverage**:
-- All expression types
-- All pattern types
-- All binary operators
-- Complex nested structures
-- Label escaping
-- Node ID generation
+## See Also
 
-Run tests:
-```bash
-cargo test dot::tests
-```
-
-## Design Considerations
-
-### Immutable Input
-
-All functions take immutable references to AST nodes, ensuring:
-- No modification of original AST
-- Safe concurrent use
-- Multiple DOT generation from same AST
-
-### Memory Efficiency
-
-- Builds DOT string incrementally (no intermediate structures)
-- Uses `String` mutation instead of concatenation
-- Minimal allocations for node IDs
-
-### Deterministic Output
-
-- Node IDs are sequentially generated
-- Output is deterministic for same input
-- Makes testing reliable
-
-### DOT Format Compliance
-
-- Follows Graphviz DOT specification
-- Properly escapes special characters
-- Uses standard attributes
-
-### Extensibility
-
-Adding support for new AST nodes requires:
-1. New match arm in `expr_to_dot()`
-2. Generate node with appropriate label
-3. Recursively process children
-4. Add edges with meaningful labels
-5. Add unit test
-
-## Future Enhancements
-
-### Potential Improvements
-
-1. **Color Coding**:
-   - Different colors for different node types
-   - Highlight error-prone patterns
-   - Visual distinction for literals vs variables
-
-2. **Subgraph Clustering**:
-   - Group related nodes (function definitions)
-   - Show scope boundaries visually
-
-3. **Type Annotations**:
-   - Show inferred types on nodes
-   - Display type errors visually
-
-4. **Source Positions**:
-   - Include line/column information in labels
-   - Link nodes back to source code
-
-5. **Interactive Visualization**:
-   - Generate HTML with interactive graph
-   - Collapsible subtrees
-   - Hover for details
-
-6. **Multiple Output Formats**:
-   - Direct PNG/SVG generation (bypass DOT)
-   - JSON representation
-   - PlantUML format
-
-7. **Simplified View**:
-   - Option to hide certain node types
-   - Focus on control flow only
-   - Show data flow only
-
-## Related Modules
-
-- **[`ast.rs`](./SYNTAX_TREE.md)**: Defines the AST types that this module visualizes
-- **[`parser.rs`](./PARSER_GUIDE.md)**: Creates the AST that gets visualized
-- **[`main.rs`](./CLI_AND_REPL.md)**: Provides CLI interface for DOT generation
-
-## Summary
-
-The DOT module provides a simple but powerful way to visualize ParLang ASTs. By generating Graphviz DOT files, it enables:
-
-- **Understanding**: Visual representation of program structure
-- **Debugging**: Verification of parser correctness
-- **Education**: Teaching tool for AST concepts
-- **Documentation**: Diagrams for technical documentation
-
-The module is self-contained, well-tested, and integrates seamlessly with the ParLang CLI through the `write_ast_to_dot_file` function and the `--dump-dot` option.
+- [Syntax Tree Guide](SYNTAX_TREE.md)
+- [Parser Guide](PARSER_GUIDE.md)
+- [CLI and REPL](CLI_AND_REPL.md)
+- [Type Checker Module](MODULE_TYPECHECKER.md)
+- [Elaboration](MODULE_ELABORATE.md)

@@ -1,498 +1,377 @@
-# Type Checker Module (`crates/parlang/src/typechecker.rs`)
+# Type Checker Module (crates/parlang/src/typechecker.rs)
 
-The Type Checker module implements Hindley-Milner type inference for ParLang.
+The type checker infers types for ParLang programs. It uses Algorithm W
+(Hindley-Milner inference) extended with type classes. Type checking is
+mandatory: it runs before evaluation in file mode, in both REPLs (surface
+and Core), and on every Core path (`core_of_program`, `run_core`).
 
 ## Overview
 
-This module implements Algorithm W, the classic type inference algorithm for functional languages. It infers types for most expressions without requiring type annotations and supports polymorphic types through let-polymorphism. Tuples (`Type::Tuple`), strict tuple projection, and match expressions are now type-checked: patterns are typed against the scrutinee and arm bodies are unified. Module loading (`load`) still receives a fresh type variable and is not type-checked; a constructor used without a `data` declaration (including the `Cons`/`Nil` that string literals desugar to) is an `UnknownConstructor` type error; a non-exhaustive `match` is a `NonExhaustiveMatch` type error. Inferred type errors are caught before runtime.
+The checker covers:
 
-## Core Components
+- expressions, with let-polymorphism
+- top-level declarations
+- data types and their kinds
+- type aliases
+- records and tuples
+- classes and instances
+- `deriving` clauses
+- static match exhaustiveness
+- program output, which is printed through `Show`
 
-### `TypeEnv` - Type Environment
+Helper modules:
 
-The type environment maintains variable bindings, generates fresh type variables, and records the declared type aliases, constructors and data types:
+| File | Role |
+|------|------|
+| `types.rs` | Type representations (`Type`, `TypeScheme`, `TypeVar`) |
+| `kind_check.rs` | Kind inference (`infer_data_kinds`, `infer_class_param_kind`) |
+| `derive.rs` | Deriving: `validate_deriving`, `derive_instances` |
+| `match_coverage.rs` | Match exhaustiveness: `check_match` |
+| `typed_ast.rs` | `TypedExpr`, `TypedDecl`, `TypedProgram`, `typed_program_to_text` |
+| `output.rs` | `prints_natively`: which result types print without `Show` |
 
-```rust
-pub struct TypeEnv {
-    bindings: HashMap<String, TypeScheme>,
-    next_var: usize,
-    type_aliases: HashMap<String, Type>,
-    constructors: HashMap<String, ConstructorInfo>,
-    data_kinds: HashMap<String, Vec<parlang_core::Kind>>,
-}
+`TypeError` (an enum in `typechecker.rs`) has 36 variants. Its `Display`
+implementation in the same file renders the messages users see.
+
+## Where It Runs
+
+The checker sits in the middle of the pipeline:
+
+1. Parse the source into a `Program`.
+2. The module loader (`load_graph` in `modules.rs`, `link` in
+   `modules/link.rs`) links the import graph and the implicit prelude
+   (the embedded `crates/parlang/std/prelude.par`) into one flat program.
+   An imported name is renamed to `#module.name` (`module` is the cleaned
+   file stem) only when more than one module defines it; in the REPL every
+   imported name is renamed. File-mode dumps and errors show the original
+   names.
+3. Type check the linked program.
+4. Dictionary insertion (`insert_dictionaries` in `dictionary/program.rs`)
+   consumes the typed program.
+5. Evaluate on the surface evaluator, or elaborate to Core.
+
+Callers:
+
+| Caller | Function used |
+|--------|---------------|
+| File mode and `--core` (`typecheck_output` in `pipeline.rs`) | `typecheck_program_output_with_env` |
+| Surface REPL (`evaluate_repl_input` in `main.rs`) | `typecheck_program_output_with_env` |
+| Core REPL (`CoreSession::run_input` in `pipeline.rs`) | `typecheck_program_output_with_env` |
+| `--dump --stage typed` | `typecheck_program_typed` |
+| Core and lint dumps, `trace`, `kernel-check` | `typecheck_program_typed_with_env` |
+
+Because imports are linked before checking, a `Decl::Import` should never
+reach `check_top_level_program`. If one does, the checker returns
+`UnresolvedImport` as an invariant guard. `Decl::Module` and `Decl::Fixity`
+are skipped there.
+
+The surface REPL prints `Type: <type>` before each value; the Core REPL
+prints only the value. Neither has a `:type` command. To see the types of
+all declarations, run `parlang FILE --dump --stage typed`.
+
+## Entry Points
+
+| Function | Purpose |
+|----------|---------|
+| `infer(expr, env)` | Core of Algorithm W: returns `(Type, Substitution)` |
+| `typecheck(expr)` | Infer the type of one expression |
+| `typecheck_typed(expr)` | Infer one expression and return a `TypedExpr` |
+| `typecheck_program(program)` | Check a program and return its result type |
+| `typecheck_program_with_env(program, env)` | Same, with a caller-supplied `TypeEnv` |
+| `typecheck_program_typed(program)` | Check a program and return a `TypedProgram` |
+| `typecheck_program_typed_with_env(program, env)` | Typed program, caller-supplied env |
+| `typecheck_program_output_with_env(program, env)` | Returns `(TypedProgram, Type)` for output |
+
+All of them return `Result<_, TypeError>`. The last two share
+`check_top_level_program`.
+
+`crates/parlang/src/lib.rs` re-exports `typecheck`, `typecheck_program`,
+`typecheck_program_typed`, `typecheck_program_typed_with_env`,
+`typecheck_program_with_env`, `typecheck_typed`, `TypeEnv` and `TypeError`.
+It does not re-export `infer` or `typecheck_program_output_with_env`.
+
+## The Type Environment
+
+`TypeEnv` (top of `typechecker.rs`) carries all checker state:
+
+| Field | Holds |
+|-------|-------|
+| `bindings` | name -> `TypeScheme` |
+| `next_var` | fresh type variable counter |
+| `type_aliases` | alias -> resolved type |
+| `constructors` | constructor -> `ConstructorInfo` |
+| `data_kinds` | data type -> parameter kinds |
+| `instances` | class -> instances (built-ins first) |
+| `classes` | declared classes, seeded with `Eq`, `Ord`, `Show` |
+| `methods` | method -> class and scheme |
+| `method_uses` | methods referenced by name (shared via `Rc` across clones) |
+| `wanted` | constraints waiting to be solved (shared via `Rc`) |
+| `strings` | string-literal constructor names |
+| `show_list` | owner of the seeded `Show (List a)` instance |
+
+## Inference
+
+Inference follows Algorithm W in `crates/parlang/src/typechecker.rs`.
+
+- Each unknown gets a fresh type variable. Solutions are kept in a
+  `Substitution` (`pub(crate)`). `apply_subst` applies a substitution and
+  `compose_subst` composes two of them.
+- `unify` solves equations between two types and runs the occurs check, so
+  infinite types are rejected. `unify_pairwise` unifies records, tuples and
+  sum types component by component. `unify_var_app` handles applied type
+  variables.
+- At `let`, `infer_let` generalises the bound type with
+  `generalize_constrained`. Top-level declarations are generalised the same
+  way. `generalize` and `instantiate` convert between types and schemes; a
+  scheme gets fresh variables each time a name is used.
+- `infer_rec` binds the recursive name to one fresh variable. It infers the
+  body, then unifies. Nothing is generalised inside the body, so `rec` is
+  monomorphic in its own body (no polymorphic recursion).
+
+## Operators and Defaulting
+
+`infer_binop` handles comparisons:
+
+- `==` and `!=` unify their operands, record an `Eq t` constraint and
+  return `Bool`.
+- `<`, `<=`, `>` and `>=` record an `Ord t` constraint.
+
+`infer_arith_binop` handles `+`, `-`, `*` and `/`. These operators have no
+class. If one operand is `Int` or `Float`, the other operand must have the
+same type. If both are unknown, they default to `Int`. Any other case is a
+unification error against `Int`. Apart from this arithmetic default and
+output defaulting, the checker does no defaulting.
+
+## Classes and Instances
+
+`builtin_classes` seeds three classes:
+
+- `Eq`, with method `eq`.
+- `Ord`, which has superclass `Eq` and method `compare`.
+- `Show`. `refresh_show_method` installs its methods once a string type
+  exists.
+
+Class data lives in `ClassInfo`, `MethodInfo` and `InstanceInfo`.
+`superclass_closure` computes the set of superclasses.
+
+`builtin_instances` holds these instances:
+
+- Eq: Int, Bool, Char, Float, Ordering, Unit.
+- Ord: Int, Char, Float, Ordering, Unit. There is no Ord instance for Bool.
+- Show: Int, Float, Char, Bool, Ordering, Unit.
+
+`matching_instance` matches `Eq`, `Ord` and `Show` structurally for every
+tuple and every non-empty record. The instance context requires the same
+class on each component (see `structural_parts`).
+`refresh_show_list_instance` adds `Show a => Show (List a)` for the string
+owner type when no overlapping instance exists.
+
+`check_class_decl` and `check_instance_decl` check user classes and
+instances. A user class cannot be named `Eq`, `Ord` or `Show`
+(`DuplicateClass`). When a string type exists, which the implicit prelude
+provides, a class method named `show` is rejected with `DuplicateMethod`.
+
+These are the class-related errors: `NoInstance`, `AmbiguousConstraint`,
+`DuplicateClass`, `DuplicateMethod`, `MethodSignatureMissingClassParam`,
+`UnknownClass`, `InvalidInstanceHead`, `TypeSynonymInstance`,
+`DuplicateInstance`, `InvalidInstanceContext`, `InvalidSuperclassContext`,
+`UnknownInstanceMethod`, `DuplicateInstanceMethod`,
+`MissingInstanceMethod` and `InstanceMethodTooSpecific`.
+
+## Constraints and Dictionaries
+
+`want` adds a constraint to the `wanted` list. At generalisation,
+`reduce_constraints` and `generalize_constrained` move the constraints into
+`TypeScheme.constraints`. The checker reports `AmbiguousConstraint` in two
+cases:
+
+- A leftover constraint's variable is neither generalised nor fixed by the
+  environment.
+- In output mode, a constraint blocks defaulting.
+
+The typed program records `method_uses` and `body_constraints`
+(`typed_ast.rs`). `insert_dictionaries` in `dictionary/program.rs` reads
+them and makes two changes:
+
+- Instances become dictionary `let`s.
+- Constrained `let`s become dictionary lambdas.
+
+Both evaluators then run the resulting dictionary-passing program.
+
+## Deriving
+
+`deriving` is a field of top-level `data` declarations only.
+`check_derived_instances` runs these steps:
+
+1. `derive::validate_deriving` accepts only `Eq`, `Ord` and `Show` and
+   rejects duplicates.
+2. Every type parameter must have kind `*`.
+3. `derive::derive_instances` builds the instances in `Eq`, `Ord`, `Show`
+   order. Each instance is checked by `check_instance_decl`, like a user
+   instance.
+
+Derived `Show` is skipped when the built-in `show` method is missing (no
+string type is in scope) or when the string type is declared later in the
+same program. `CannotDerive` gives one of these reasons:
+
+- "only Eq, Ord and Show can be derived"
+- "the class is listed more than once"
+- "type parameter p has kind k, not *"
+
+```parlang
+-- Eq, Ord and Show instances are derived for Color
+data Color = Red | Green deriving (Eq, Ord, Show);
+compare Red Green
 ```
 
-`type_aliases` maps alias names to their types, `constructors` maps each constructor name to its type information, and `data_kinds` maps each declared data type to the kinds of its type parameters.
+## Strings and Program Output
 
-**Key Methods:**
+String literals are typed through the constructors named in
+`Program::strings` (`StringNames`, see `ast.rs`). By default these are
+`Cons` and `Nil` from the prelude `List`. The module linker renames them
+when needed. The names are copied into `env.strings`. If `show` is used and
+no data type with one type parameter owns both constructors, checking fails
+with `NoStringType`.
 
-- `new() -> Self`: Creates a new empty environment
-- `fresh_var(&mut self) -> Type`: Generates a fresh type variable
-- `lookup(&mut self, name: &str) -> Option<Type>`: Looks up a variable and instantiates its type scheme
-- `bind(&mut self, name: String, scheme: TypeScheme)`: Binds a variable to a type scheme
-- `extend(&self, name: String, ty: Type) -> Self`: Creates a new environment with an additional monomorphic binding
-- `generalize(&self, ty: &Type) -> TypeScheme`: Generalizes a type by quantifying free type variables
+`typecheck_program_output_with_env` checks the program body for output:
 
-### `TypeError` - Type Errors
+- If the body's type prints natively (`output::prints_natively`), the body
+  is checked as it is. Native types are `Int`, `Bool`, `Char`, `Float`,
+  `Unit`, `Ordering`, and tuples or non-empty records of those types.
+- Any other body is checked as `show` applied to the body, so the printed
+  result is the text that `show` returns.
+- Output defaulting: a first-order type variable in the shown type defaults
+  to `Unit` when every remaining constraint on it is `Show`, `Eq` or `Ord`
+  at a bare variable. This works like GHCi's extended defaulting and is
+  used only for output.
+- A body whose type has no `Show` instance, such as a function, fails with
+  `NoInstance` (`no instance for Show ...`).
 
-Represents different kinds of type errors:
+The function returns the type before defaulting. If checking fails, the
+environment is left unchanged.
 
-```rust
-pub enum TypeError {
-    UnboundVariable(String),
-    UnificationError(Box<Type>, Box<Type>),
-    OccursCheckFailed(TypeVar, Type),
-    RecursionRequiresAnnotation,
-    FieldNotFound(String, Vec<String>),
-    RecordExpected(String),
-    RecordFieldMismatch,
-    ConstructorArityMismatch(String, usize, usize),
-    TypeConstructorArityMismatch(String, usize, usize),
-    TypeAliasInDataPayload(String),
-    KindMismatch(String, String, String),
-    TypeAliasCycle(Vec<String>),
-    DuplicateTypeName(String),
-    DuplicateConstructor(String),
-    TupleIndexOutOfBounds(usize, usize),
-    TupleExpected(String),
-    UnknownConstructor(String),
-    NonExhaustiveMatch { missing: Vec<String> },
-}
+## Exhaustiveness
+
+`check_arm_coverage` calls `match_coverage::check_match` on every `match`.
+If a case is missing, checking fails with the type error
+`NonExhaustiveMatch`. The error carries witness patterns, and its message
+reads `Non-exhaustive match: missing p1, p2`. The check is static: it runs
+at type-check time, before evaluation starts.
+
+## Seeing Inferred Types
+
+```bash
+parlang prog.par --dump --stage typed
 ```
 
-**Error Types:**
-- `UnboundVariable(name)`: Variable used before definition
-- `UnificationError(t1, t2)`: Cannot make types t1 and t2 equal
-- `OccursCheckFailed(var, ty)`: Type variable occurs in the type it's being unified with (would create infinite type)
-- `RecursionRequiresAnnotation`: Never produced by the type checker; the variant and its message remain, but recursive functions type-check without annotations
-- `FieldNotFound(field, available)`: Field not found in record type; carries the field name and the available fields
-- `RecordExpected(found)`: Expected a record type but got something else
-- `RecordFieldMismatch`: Record type field mismatch during unification
-- `ConstructorArityMismatch(name, expected, actual)`: Constructor applied with the wrong number of arguments
-- `TypeConstructorArityMismatch(name, expected, actual)`: Type constructor over-applied, or left unapplied where a plain type is expected, in a data payload or annotation (expected is 0 for base types)
-- `KindMismatch(type, expected, found)`: A type whose kind does not fit its position, e.g. `Int` as the `f` of `Wrap f a`; data parameter kinds are inferred per declaration group by `kind_check.rs`
-- `TypeAliasInDataPayload(name)`: A type alias was used in a data constructor payload; payload names must be base types, declared data types, or type variables (unknown names fail with `UnboundVariable("Unknown type constructor in data declaration: <name>")`)
-- `TypeAliasCycle(names)`: A cycle was found while resolving top-level type aliases
-- `DuplicateTypeName(name)`: A top-level data type or type alias was declared more than once
-- `DuplicateConstructor(name)`: A top-level constructor name was declared more than once
-- `TupleIndexOutOfBounds(index, arity)`: Tuple projection index was out of range for the tuple's arity
-- `TupleExpected(found)`: Expected a tuple type but got something else (e.g. an unresolved type variable)
-- `UnknownConstructor(name)`: A constructor (in an expression or pattern) has no `data` declaration in scope; string literals need `data List a = Nil | Cons a (List a)`
-- `NonExhaustiveMatch { missing }`: a `match` does not cover every value; `missing` lists witness patterns
+This command prints the typed AST through `typed_ast::typed_program_to_text`.
+The root line is `Program : <type>`. Each node is printed as
+`<role>: <Label> : <type>`, and each let declaration and class method
+shows its type scheme.
+For example, for this program:
 
-### `Substitution` Type
-
-Maps type variables to types:
-
-```rust
-type Substitution = HashMap<TypeVar, Type>;
+```parlang
+-- identity, then use it
+let id = fun x -> x;
+id 1
 ```
 
-Substitutions are used throughout the algorithm to record what we've learned about type variables.
-
-## Main Functions
-
-### `typecheck(expr: &Expr) -> Result<Type, TypeError>`
-
-Public API for type checking an expression:
-
-```rust
-pub fn typecheck(expr: &Expr) -> Result<Type, TypeError>
-```
-
-**Parameters:**
-- `expr`: The expression to type check
-
-**Returns:**
-- `Ok(Type)`: The inferred type
-- `Err(TypeError)`: A type error with details
-
-**Example:**
-```rust
-use parlang::{parse_expr, typecheck};
-
-let expr = parse_expr("fun x -> x + 1").unwrap();
-let ty = typecheck(&expr).unwrap();
-println!("{}", ty); // "Int -> Int"
-```
-
-### `infer(expr: &Expr, env: &mut TypeEnv) -> Result<(Type, Substitution), TypeError>`
-
-Core type inference function implementing Algorithm W:
-
-```rust
-pub fn infer(expr: &Expr, env: &mut TypeEnv) 
-    -> Result<(Type, Substitution), TypeError>
-```
-
-**Parameters:**
-- `expr`: The expression to infer types for
-- `env`: The type environment containing variable bindings
-
-**Returns:**
-- `Ok((Type, Substitution))`: The inferred type and accumulated substitutions
-- `Err(TypeError)`: A type error
-
-This function recursively infers types for subexpressions and unifies constraints.
-
-## Typed AST pipeline
-
-Alongside `typecheck`, three entrypoints produce a typed tree:
-
-- `typecheck_typed`: type checks a single expression and returns the typed expression
-- `typecheck_program_typed`: type checks a whole program (declarations plus body)
-- `typecheck_program_typed_with_env`: the same, starting from a caller-supplied `TypeEnv`
-
-**Threading design.** The typed tree is built *through* the inference helpers as they run; it is not produced by re-walking the untyped AST afterwards.
-
-**Per-root resolution.** Each root is resolved with `resolve_typed` under the final substitution for that root:
-- the expression root;
-- each top-level let value, resolved with its own substitution (including any annotation unification);
-- the trailing body.
-
-**Always-free cases.** Some nodes keep free type variables:
-- the `Load` node carries its body untyped and gets a fresh type variable;
-- (constructors without a `data` declaration are rejected with `UnknownConstructor`, so they never reach the typed tree);
-- a generalized let-value's internal type variables stay `Var` after root resolution.
-
-**`next_var` sync invariant.** Every inference run on a cloned-env child must `max`-sync `next_var` back into the parent, so variables allocated inside the subtree are never reissued. This is why the syncs in `infer_binop` and `infer_type_alias` were added, and why `infer_app` syncs again after allocating its result variable.
-
-**Unregistered constructors.** A constructor with no `data` declaration is rejected with `UnknownConstructor` before its arguments are inferred, so the constructor name is the reported error even when an argument is itself ill-typed (for example, `Foo undefinedVar` reports `UnknownConstructor("Foo")`, not an unbound variable).
-
-## Algorithm Details
-
-### Unification
-
-Unification makes two types equal by finding a substitution:
-
-```rust
-fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError>
-```
-
-**Rules:**
-- `Int` unifies with `Int`, `Bool` with `Bool`
-- Type variables unify with any type (with occurs check)
-- Function types `T1 -> T2` unify with `T3 -> T4` if T1 unifies with T3 and T2 unifies with T4
-
-**Occurs Check:**
-The occurs check prevents creating infinite types like `t0 = t0 -> Int` by ensuring a type variable doesn't occur in the type it's being bound to.
-
-### Substitution
-
-Substitutions are applied to types and composed:
-
-```rust
-fn apply_subst(subst: &Substitution, ty: &Type) -> Type
-fn compose_subst(s1: &Substitution, s2: &Substitution) -> Substitution
-```
-
-**Cycle Detection:**
-The implementation includes cycle detection to prevent stack overflow when applying substitutions with circular dependencies.
-
-### Generalization and Instantiation
-
-**Generalization** converts monomorphic types to polymorphic type schemes:
-
-```rust
-env.generalize(&ty) -> TypeScheme
-```
-
-This quantifies over type variables that are free in the type but not free in the environment, implementing let-polymorphism.
-
-**Instantiation** converts type schemes back to types. It is a private helper of `TypeEnv`, used by the public `lookup`; `lookup_instantiated` uses the sibling `instantiate_with_args`, which creates the same fresh variables and also returns them:
-
-```rust
-env.instantiate(&scheme) -> Type
-```
-
-This replaces quantified variables with fresh type variables.
-
-## Type Inference Rules
-
-### Literals
-
-```rust
-Expr::Int(_)  => Type::Int
-Expr::Bool(_) => Type::Bool
-```
-
-### Variables
-
-```rust
-Expr::Var(name) => lookup name in environment and instantiate
-```
-
-### Binary Operations
-
-```rust
-Expr::BinOp(op, left, right) =>
-    infer left => t1
-    infer right => t2
-    unify t1 with expected_arg_type
-    unify t2 with expected_arg_type
-    return expected_result_type
-```
-
-Arithmetic operators (`+`, `-`, `*`, `/`) require `Int` arguments and return `Int`.
-Comparison operators (`<`, `<=`, `>`, `>=`) require `Int` arguments and return `Bool`.
-Equality operators (`==`, `!=`) require both sides to have the same type `t` and emit the wanted constraint `Eq t`.
-The built-in `Eq` instances are `Int`, `Bool`, `Char` and `Float`; `Eq` on any other type constructor (tuples, lists and strings, records, functions, unit, data types) is a `NoInstance` error.
-A constraint on a type variable is generalized into the binding's scheme (for example `forall t0. Eq t0 => t0 -> t0 -> Bool`). A program body or REPL expression is implicitly generalized, so a residual constraint is accepted when all of its variables occur in the body's type. Any other constraint whose variable is neither generalized nor fixed is an `AmbiguousConstraint` error (Haskell 98: no defaulting).
-
-### Type Classes and Methods
-
-`Eq` is a real built-in class, `class Eq a where { eq : a -> a -> Bool }`, seeded into every `TypeEnv` (`class_info`, `method_info`). The method `eq` has the scheme `forall a. Eq a => a -> a -> Bool`, so `eq 1 2 : Bool` and `let f = fun x -> eq x x` gets `forall t. Eq t => t -> Bool`. A variable resolves to a binding first and falls back to a class method, so any user binding named `eq` (top-level or local `let`, a lambda or a `rec` binder) shadows the method; `==` and `!=` always mean `Eq`.
-
-A user `class C p where { m : ty; ... };` is checked in declaration order, like a `let`: a method is invisible to earlier declarations. The kind of `p` is inferred from all signatures (`class Container f where { empty : f Int }` gives `f : * -> *`). Each method gets the scheme `forall p ... . C p => ty`. Errors: `DuplicateClass` (including redeclaring `Eq`), `DuplicateMethod` (across all classes, including `eq`), `MethodSignatureMissingClassParam`, and `KindMismatch` inside signatures. A constraint `C T` on a concrete `T` needs an instance (see Instances below); without one it is `NoInstance`. A class may declare superclasses, `class [ctx =>] C p where { ... };` (ADR 0016). Each superclass constraint must be on `p` and listed once (`InvalidSuperclassContext`), it must name an already declared class (`UnknownClass`), and its kind must match the kind of `p` (`KindMismatch`). The typed dump prints a `superclasses: Eq` line for such a class.
-
-`TypedProgram.method_uses` lists the methods a program uses by name. `typed_ast::is_class_program` is true for a program with a class or instance declaration or a method use. Such programs run through dictionary passing (`docs/adr/0014-dictionary-passing.md`). Combined with `load`, `typed_ast::class_load_conflict` rejects them with the same text on both evaluators, both REPLs and the driver, for example `type classes cannot be combined with load yet: method eq`.
-
-### Instances
-
-`instance [ctx =>] C head where { m = expr; ... };` is checked in declaration order (Haskell 98 strict). An instance is visible only to later declarations and the body.
-
-- Class: `C` must exist (`UnknownClass`).
-- Head: a base type or a data type, bare or applied to distinct type variables (`InvalidInstanceHead`); never an alias (`TypeSynonymInstance`). Its kind must equal the class parameter's kind (`KindMismatch`; for example `instance Functor Option` for a `* -> *` class).
-- Context: names known classes on head variables only (`InvalidInstanceContext`).
-- Superclasses: instances of all superclasses of `C` at the head must be declared earlier in the source, and their contexts must follow from this instance's context closed under superclasses (`NoInstance` otherwise).
-- Overlap: an instance whose head overlaps an earlier one of the same class, built-ins included, is `DuplicateInstance` (`instance Eq Int`).
-- Methods: every class method is defined exactly once (`MissingInstanceMethod`, `UnknownInstanceMethod`, `DuplicateInstanceMethod`). There are no default methods.
-
-Each body is checked against the method scheme with the class parameter replaced by the head. Head variables and the scheme's other variables must stay distinct and unconstrained (`InstanceMethodTooSpecific`). Constraints wanted by the body must follow from the context; a missing context constraint is `NoInstance`. The instance is registered before its bodies are checked, so recursive uses resolve.
-
-Context reduction matches instance heads one way and reduces the matched instance's context through a worklist.
-
-The givens of an instance method body are the context closed under superclasses (`TypeEnv::superclass_closure`). There is no constraint simplification: using `==` and `lte` gives `(Eq a, Ord a)`.
-
-Known limitations:
-- Instances are order-dependent, and superclass instances persisting across REPL lines is untested.
-- A program body whose constructor-class variable stays residual runs only
-  on the surface evaluator (see ADR 0014).
-- Execution limitations of instances are listed in ADR 0014.
-
-### If Expressions
-
-```rust
-Expr::If(cond, then_br, else_br) =>
-    infer cond => t_cond
-    unify t_cond with Bool
-    infer then_br => t_then
-    infer else_br => t_else
-    unify t_then with t_else
-    return t_then
-```
-
-### Let Expressions
-
-```rust
-Expr::Let(name, value, body) =>
-    infer value => t_value
-    generalize t_value => scheme
-    bind name to scheme in extended environment
-    infer body in extended environment => t_body
-    return t_body
-```
-
-Let expressions support polymorphism through generalization.
-
-### Functions
-
-```rust
-Expr::Fun(param, body) =>
-    create fresh type variable t_param
-    infer body with param:t_param in environment => t_body
-    return Fun(t_param, t_body)
-```
-
-### Function Application
-
-```rust
-Expr::App(func, arg) =>
-    infer func => t_func
-    infer arg => t_arg
-    create fresh type variable t_result
-    unify t_func with Fun(t_arg, t_result)
-    return t_result
-```
-
-### Recursive Functions
-
-```rust
-Expr::Rec(name, body) =>
-    create fresh type variable t_rec for the recursive function
-    extend environment with name:t_rec
-    infer body in extended environment => t_body
-    apply accumulated substitutions to t_rec
-    unify t_rec with t_body
-    return t_body
-```
-
-Recursive functions are supported through **fixpoint typing**:
-1. A fresh type variable is created for the recursive function
-2. The function name is bound to this type in the environment before checking the body
-3. The body is type-checked with the recursive name available
-4. The inferred type is unified with the assumed type
-
-This allows the type checker to correctly handle self-references in recursive functions like factorial, fibonacci, etc.
-
-**Example:**
-```rust
-// rec f -> fun n -> if n == 0 then 1 else n * f (n - 1)
-// Type: Int -> Int
-```
-
-**Limitations:**
-- Recursive functions that would create infinite types (e.g., certain curried recursive patterns) may fail the occurs check
-- Recursive functions are monomorphic (not generalized like let-bound functions)
-
-
-## Usage Examples
-
-### Basic Type Inference
-
-```rust
-use parlang::{parse_expr, typecheck, Type};
-
-// Integer literal
-let expr = parse_expr("42").unwrap();
-assert_eq!(typecheck(&expr).unwrap(), Type::Int);
-
-// Function
-let expr = parse_expr("fun x -> x + 1").unwrap();
-let ty = typecheck(&expr).unwrap();
-// ty is Int -> Int
-```
-
-### Polymorphic Functions
-
-```rust
-// Identity function
-let expr = parse_expr("fun x -> x").unwrap();
-let ty = typecheck(&expr).unwrap();
-// ty is t0 -> t0 (polymorphic)
-
-// Using polymorphic function at different types
-let expr = parse_expr("let id = fun x -> x in id 42").unwrap();
-assert_eq!(typecheck(&expr).unwrap(), Type::Int);
-
-let expr = parse_expr("let id = fun x -> x in id true").unwrap();
-assert_eq!(typecheck(&expr).unwrap(), Type::Bool);
-```
-
-### Type Errors
-
-```rust
-// Type mismatch
-let expr = parse_expr("1 + true").unwrap();
-assert!(typecheck(&expr).is_err());
-
-// Unbound variable
-let expr = parse_expr("x + 1").unwrap();
-assert!(typecheck(&expr).is_err());
-```
-
-### Higher-Order Functions
-
-```rust
-// Function composition
-let expr = parse_expr("fun f -> fun g -> fun x -> f (g x)").unwrap();
-let ty = typecheck(&expr).unwrap();
-// ty is (t2 -> t3) -> (t1 -> t2) -> t1 -> t3
-```
-
-### Recursive Functions
-
-```rust
-// Factorial function
-let expr = parse_expr("rec f -> fun n -> if n == 0 then 1 else n * f (n - 1)").unwrap();
-let ty = typecheck(&expr).unwrap();
-assert_eq!(ty, Type::Fun(Box::new(Type::Int), Box::new(Type::Int)));
-
-// Fibonacci function
-let expr = parse_expr("rec fib -> fun n -> if n == 0 then 0 else if n == 1 then 1 else fib (n - 1) + fib (n - 2)").unwrap();
-let ty = typecheck(&expr).unwrap();
-// ty is Int -> Int
-
-// Using recursive function in let binding
-let expr = parse_expr("let fact = rec f -> fun n -> if n == 0 then 1 else n * f (n - 1) in fact 5").unwrap();
-assert_eq!(typecheck(&expr).unwrap(), Type::Int);
-
-// Type error: wrong argument type in recursive call
-let expr = parse_expr("rec f -> fun n -> if n == 0 then 1 else f true").unwrap();
-assert!(typecheck(&expr).is_err());  // f expects Int but gets Bool
-```
+the output contains a line with `decl 0: Let id : forall t`.
+`--dump-dot --stage typed` draws the same tree as a graph (see
+`MODULE_DOT.md`). The surface REPL also prints `Type: <type>` for each
+input that has a body (see `CLI_AND_REPL.md`).
+
+## Type Errors
+
+In file mode and in the Core REPL, messages are prefixed with
+`type error: `. In the surface REPL, the prefix is `Type error: ` (see
+`CLI_AND_REPL.md`).
+
+| # | Variant | Message |
+|---|---------|---------|
+| 1 | `UnboundVariable` | Unbound variable: {name} |
+| 2 | `UnificationError` | Cannot unify types: {t1} and {t2} |
+| 3 | `OccursCheckFailed` | Occurs check failed: t{n} occurs in {ty} |
+| 4 | `RecursionRequiresAnnotation` | Recursive functions require type annotations |
+| 5 | `FieldNotFound` | Field '{f}' not found. Available fields: [...] |
+| 6 | `RecordExpected` | Expected record type, got {got} |
+| 7 | `RecordFieldMismatch` | Record types have different fields |
+| 8 | `ConstructorArityMismatch` | Constructor '{n}' expects {e} arguments, but got {a} |
+| 9 | `TypeAliasCycle` | Type alias cycle detected: a -> b |
+| 10 | `DuplicateTypeName` | Duplicate type name: {n} |
+| 11 | `DuplicateConstructor` | Duplicate constructor: {n} |
+| 12 | `TupleIndexOutOfBounds` | Tuple index {i} out of bounds for tuple of arity {n} |
+| 13 | `TupleExpected` | Expected tuple type, got {got} |
+| 14 | `UnknownConstructor` | Unknown constructor: {n} |
+| 15 | `TypeConstructorArityMismatch` | Type constructor '{n}' expects {e} type arguments, ... |
+| 16 | `TypeAliasInDataPayload` | Type alias in data payload is not supported yet: {n} |
+| 17 | `KindMismatch` | Kind mismatch for {ty}: expected kind {e}, found {f} |
+| 18 | `NonExhaustiveMatch` | Non-exhaustive match: missing {a, b} |
+| 19 | `NoInstance` | no instance for {c} |
+| 20 | `AmbiguousConstraint` | ambiguous type variable in constraint {c} |
+| 21 | `DuplicateClass` | Duplicate class: {n} |
+| 22 | `DuplicateMethod` | Duplicate class method: {n} |
+| 23 | `MethodSignatureMissingClassParam` | Method '{m}' of class {c} does not mention ... |
+| 24 | `UnknownClass` | Unknown class: {n} |
+| 25 | `InvalidInstanceHead` | Invalid instance head in {i}: expected a type constructor ... |
+| 26 | `TypeSynonymInstance` | Type synonym in instance head: {i} |
+| 27 | `DuplicateInstance` | Duplicate instance: {i} |
+| 28 | `InvalidInstanceContext` | Instance context {c} must constrain a type variable ... |
+| 29 | `InvalidSuperclassContext` | Superclass context {c} must constrain the class parameter once |
+| 30 | `UnknownInstanceMethod` | Instance {i} defines '{m}', which is not a method of its class |
+| 31 | `DuplicateInstanceMethod` | Instance {i} defines method '{m}' more than once |
+| 32 | `MissingInstanceMethod` | Instance {i} does not define method '{m}' |
+| 33 | `InstanceMethodTooSpecific` | Method '{m}' of instance {i} is less polymorphic ... |
+| 34 | `UnresolvedImport` | unresolved import "{p}": imports are linked by the module loader ... |
+| 35 | `NoStringType` | show needs a string type: no data type with one type parameter ... |
+| 36 | `CannotDerive` | cannot derive {class} for {ty}: {reason} |
+
+The checker never constructs `RecursionRequiresAnnotation`; the variant
+exists but is unused. `UnresolvedImport` is an invariant guard: imports are
+linked by the module loader before type checking, so it should not occur.
 
 ## Limitations
 
-### Tuples and Pattern Matching
-
-Tuples, tuple projection, and match expressions are type-checked, and a non-exhaustive match is a `NonExhaustiveMatch` type error. Patterns are typed against the scrutinee and arm bodies are unified into one result type. A constructor without a `data` declaration is an `UnknownConstructor` type error. Remaining leniencies: a record pattern requires an already-known record type; tuple projection requires an already-known tuple type (use a tuple pattern otherwise); and `load` is not type-checked.
-
-Exhaustiveness is checked during inference: `infer_match` calls the sound
-checker `check_match` (`match_coverage.rs`), and a non-exhaustive match is
-rejected with `TypeError::NonExhaustiveMatch { missing }`.
+- There is no polymorphic recursion.
+- There is no `Num` class. Arithmetic works on `Int` or `Float`, and
+  defaults to `Int`.
+- Constraints are reduced only by instance and superclass resolution. No
+  other constraint simplification is done.
+- Classes take exactly one type parameter. Multi-parameter classes are not
+  supported.
+- The REPL has no `:type` command. Use `--dump --stage typed` instead.
 
 ## Testing
 
-The module includes comprehensive tests:
+`typechecker.rs` contains more than 100 `#[test]` functions in its in-file
+test module. The integration tests in `crates/parlang/tests` that cover the
+type checker are:
+`typechecker_advanced_tests`, `type_inference_tests`, `type_annotation_tests`,
+`type_alias_tests`, `generic_types_tests`, `exhaustiveness_tests`,
+`exhaustiveness_advanced_tests`, `exhaustiveness_proof_tests`,
+`sum_type_tests`, `data_keyword_tests`, `record_tests`,
+`top_level_decl_tests`, `error_edge_cases_tests` and `cli_tests`.
 
-### Unit Tests
-
-Run with:
 ```bash
-cargo test typechecker::tests
+cargo test -p parlang --lib typechecker::tests
+cargo test -p parlang --test type_inference_tests
 ```
 
-Tests cover:
-- Literal inference
-- Arithmetic and comparison operators
-- If expressions
-- Functions and application
-- Let-polymorphism
-- Currying and higher-order functions
-- Type errors
-- Edge cases
+Run these commands through the memory-contained wrapper described in
+`AGENTS.md`.
 
-### Integration Tests
+## See Also
 
-Run with:
-```bash
-cargo test --test type_inference_tests
-```
-
-Integration tests verify the complete type checking pipeline with parsed expressions.
-
-## Performance Considerations
-
-- **Cycle Detection**: Substitution application includes cycle detection to prevent infinite loops
-- **Environment Cloning**: The implementation clones environments for each scope. For production use, persistent data structures could improve performance
-- **Substitution Composition**: Substitutions are composed frequently. Optimization opportunities exist here
-
-## Error Messages
-
-The type checker provides clear, actionable error messages:
-
-```
-Unbound variable: x
-Cannot unify types: Int and Bool
-Occurs check failed: t0 occurs in t0 -> Int
-```
-
-## Related Modules
-
-- **[Types Module](MODULE_TYPES.md)**: Type representations
-- **[Syntax Tree Guide](SYNTAX_TREE.md)**: Expression types being checked
-- **[Parser Guide](PARSER_GUIDE.md)**: Parses expressions before type checking
-
-## References
-
-- Damas, Luis; Milner, Robin (1982). "Principal type-schemes for functional programs"
-- Pierce, Benjamin C. "Types and Programming Languages" (2002), Chapter 22
-- Algorithm W: A classic type inference algorithm
-
-## Future Enhancements
-
-Potential improvements:
-1. **Module Typing**: Type-check `load`ed files instead of assigning a fresh type variable
-2. **Better Error Messages**: More context in error messages
-3. **Type Classes**: Support for ad-hoc polymorphism
+- [Types Module](MODULE_TYPES.md)
+- [Syntax Tree Guide](SYNTAX_TREE.md)
+- [Parser Guide](PARSER_GUIDE.md)
+- [CLI and REPL](CLI_AND_REPL.md)
+- [Type System](TYPE_SYSTEM.md)
+- [Type Inference](TYPE_INFERENCE.md)
+- [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md)
+- [Modules](MODULE_MODULES.md)
+- [Elaboration](MODULE_ELABORATE.md)
+- [DOT Module](MODULE_DOT.md)
+- [ADR 0013: Type classes](adr/0013-type-classes.md)
+- [ADR 0014: Dictionary passing](adr/0014-dictionary-passing.md)
+- [ADR 0019: Built-in Ord, Show and deriving](adr/0019-built-in-ord-show-and-deriving.md)
