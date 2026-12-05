@@ -1476,8 +1476,8 @@ For more examples and patterns, see:
 
 ## Further Reading
 
-- **AST Module**: [MODULE_AST.md](MODULE_AST.md)
-- **Parser Module**: [MODULE_PARSER.md](MODULE_PARSER.md)
+- **Syntax Tree Guide**: [SYNTAX_TREE.md](SYNTAX_TREE.md)
+- **Parser Guide**: [PARSER_GUIDE.md](PARSER_GUIDE.md)
 - **Evaluator Module**: [MODULE_EVAL.md](MODULE_EVAL.md)
 - **Language Specification**: [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md)
 - **Source Code**: Check `crates/parlang/src/lib.rs`, `crates/parlang/src/ast.rs`, `crates/parlang/src/parser.rs`, `crates/parlang/src/eval.rs`

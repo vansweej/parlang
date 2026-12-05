@@ -841,12 +841,12 @@ Comprehensive documentation is available in the `docs/` directory:
 - **[Contributing Guide](CONTRIBUTING.md)** - Guidelines for contributing to ParLang
 
 ### 🔧 Module Documentation
-- **[AST Module](docs/MODULE_AST.md)** - Abstract syntax tree data structures
-- **[Parser Module](docs/MODULE_PARSER.md)** - Parser implementation using combinators
+- **[Syntax Tree Guide](docs/SYNTAX_TREE.md)** - Surface syntax tree data structures
+- **[Parser Guide](docs/PARSER_GUIDE.md)** - Parser implementation using combinators
 - **[Types Module](docs/MODULE_TYPES.md)** - Type representations (Int, Bool, Fun, Var)
 - **[Type Checker Module](docs/MODULE_TYPECHECKER.md)** - Type inference algorithm implementation
 - **[Evaluator Module](docs/MODULE_EVAL.md)** - Expression evaluation and runtime
-- **[Main Module](docs/MODULE_MAIN.md)** - CLI and REPL interface
+- **[CLI and REPL Guide](docs/CLI_AND_REPL.md)** - CLI and REPL interface
 - **[DOT Module](docs/MODULE_DOT.md)** - AST visualization in Graphviz DOT format
 
 ### 📖 API Reference

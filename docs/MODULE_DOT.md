@@ -560,9 +560,9 @@ Adding support for new AST nodes requires:
 
 ## Related Modules
 
-- **[`ast.rs`](./MODULE_AST.md)**: Defines the AST types that this module visualizes
-- **[`parser.rs`](./MODULE_PARSER.md)**: Creates the AST that gets visualized
-- **[`main.rs`](./MODULE_MAIN.md)**: Provides CLI interface for DOT generation
+- **[`ast.rs`](./SYNTAX_TREE.md)**: Defines the AST types that this module visualizes
+- **[`parser.rs`](./PARSER_GUIDE.md)**: Creates the AST that gets visualized
+- **[`main.rs`](./CLI_AND_REPL.md)**: Provides CLI interface for DOT generation
 
 ## Summary
 

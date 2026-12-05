@@ -481,8 +481,8 @@ Occurs check failed: t0 occurs in t0 -> Int
 ## Related Modules
 
 - **[Types Module](MODULE_TYPES.md)**: Type representations
-- **[AST Module](MODULE_AST.md)**: Expression types being checked
-- **[Parser Module](MODULE_PARSER.md)**: Parses expressions before type checking
+- **[Syntax Tree Guide](SYNTAX_TREE.md)**: Expression types being checked
+- **[Parser Guide](PARSER_GUIDE.md)**: Parses expressions before type checking
 
 ## References
 
