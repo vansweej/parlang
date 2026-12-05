@@ -1,225 +1,156 @@
 # ParLang Documentation
 
-Welcome to the comprehensive documentation for ParLang, a small ML-alike functional language written in Rust.
+This is the index of the ParLang documentation. If you are new to ParLang, start with the
+project [README](../README.md), then come back here to find the guide you need. Most guides
+here are also chapters of the ParLang book, which is built as a PDF and an EPUB.
 
-## 📚 Table of Contents
+## Reading Paths
 
-### Getting Started
-- [Main README](../README.md) - Quick start guide and basic usage
-- [Examples Guide](EXAMPLES.md) - Tutorial-style examples from basic to advanced
-- [Language Specification](LANGUAGE_SPEC.md) - Formal language specification
+- **I want to learn the language:** [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), then
+  [TYPE_SYSTEM.md](TYPE_SYSTEM.md), [SUM_TYPES.md](SUM_TYPES.md) and [RECORDS.md](RECORDS.md).
+- **I want to use the CLI or the REPL:** [CLI_AND_REPL.md](CLI_AND_REPL.md) and
+  [EDITOR_SUPPORT.md](EDITOR_SUPPORT.md).
+- **I want to understand imports and the prelude:** [MODULE_MODULES.md](MODULE_MODULES.md),
+  [PRELUDE.md](PRELUDE.md) and [ADR 0018](adr/0018-typed-modules-and-prelude.md).
+- **I want to follow a program from source to Core:**
+  [MODULE_ELABORATE.md](MODULE_ELABORATE.md),
+  [CORE_OPERATIONAL_SEMANTICS.md](CORE_OPERATIONAL_SEMANTICS.md),
+  [MODULE_CORE_EVAL.md](MODULE_CORE_EVAL.md) and the
+  [reduction walkthrough](../book/front/reduction-walkthrough.md).
+- **I want to work on the type checker:** [TYPE_INFERENCE.md](TYPE_INFERENCE.md),
+  [MODULE_TYPES.md](MODULE_TYPES.md), [MODULE_TYPECHECKER.md](MODULE_TYPECHECKER.md) and
+  [EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md).
+- **I want to contribute:** [CONTRIBUTING.md](../CONTRIBUTING.md),
+  [TEST_GUIDELINES.md](TEST_GUIDELINES.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
-### Core Documentation
-- [Architecture Guide](ARCHITECTURE.md) - System architecture and design
-- [Type System](TYPE_SYSTEM.md) - Hindley-Milner type inference
-- [Sum Types](SUM_TYPES.md) - Algebraic data types and pattern matching
-- [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md) - Pattern-match checking (partial: sum types and Bool only)
-- [Generic Types](GENERIC_TYPES.md) - Parameterized types and type inference
-- [Records](RECORDS.md) - Product types with named fields
-- [The Implicit Prelude](PRELUDE.md) - List, Option, Functor/Applicative/Monad and list functions available in every program
-- [API Reference](API_REFERENCE.md) - API documentation for library users (partial coverage; see the reference for scope)
-- [Editor Support](EDITOR_SUPPORT.md) - Neovim (tree-sitter) and bat syntax highlighting
+## Language Reference
 
-### Module Documentation
-- [Syntax Tree Guide](SYNTAX_TREE.md) - Surface syntax tree: programs, declarations, expressions and patterns
-- [Parser Guide](PARSER_GUIDE.md) - Parser entry points, lexical rules, precedence and two-pass fixity
-- [Evaluator Module](MODULE_EVAL.md) - Expression evaluation and runtime
-- [CLI and REPL Guide](CLI_AND_REPL.md) - Command-line flags, file mode, REPLs, dumps, trace and kernel-check
-- [Elaboration Module](MODULE_ELABORATE.md) - Surface-to-Core elaboration from the typed AST
-- [Module System](MODULE_MODULES.md) - Import graph loading, interfaces, name resolution and linking
+- [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) -- the language specification: syntax and semantics.
+- [TYPE_SYSTEM.md](TYPE_SYSTEM.md) -- the type system: types, schemes, type classes and
+  the built-in Eq, Ord and Show classes.
+- [TYPE_INFERENCE.md](TYPE_INFERENCE.md) -- Hindley-Milner inference (Algorithm W).
+- [TYPE_ANNOTATIONS.md](TYPE_ANNOTATIONS.md) -- writing explicit type annotations.
+- [GENERIC_TYPES.md](GENERIC_TYPES.md) -- parametric (generic) data types.
+- [SUM_TYPES.md](SUM_TYPES.md) -- algebraic data types, constructors and pattern matching.
+- [RECORDS.md](RECORDS.md) -- record types, construction and field access.
+- [STRINGS.md](STRINGS.md) -- characters and strings.
+- [EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md) -- static match coverage: a
+  non-exhaustive match is a type error reported at type-check time.
+- [ERROR_HANDLING.md](ERROR_HANDLING.md) -- errors by pipeline stage, with their message prefixes.
 
-### Architecture Decision Records
-- [ADR 0009: Surface to Core Elaboration](adr/0009-surface-to-core-elaboration.md) - Typed AST to explicitly typed Core, tuple and closed-record encodings, hard rejections, differential oracle
-- [ADR 0010: Kernel Eligibility Predicate](adr/0010-kernel-eligibility-predicate.md)
-- [ADR 0011: Core Kinds](adr/0011-core-kinds.md)
-- [ADR 0012: Surface Higher-Kinded Types on Core](adr/0012-surface-higher-kinded-types.md)
-- [ADR 0013: Type Classes](adr/0013-type-classes.md) - Haskell 98 single-parameter classes, built-in Eq, executable via dictionary passing (ADR 0014)
-- [ADR 0014: Dictionary Passing](adr/0014-dictionary-passing.md) - Dictionary insertion shared by the surface evaluator, both REPLs and Core
-- [ADR 0015: Do-Notation](adr/0015-do-notation.md) - Parser desugar of do blocks to bind and let
-- [ADR 0016: Superclasses](adr/0016-superclasses.md) - Class contexts, superclass entailment and superclass dictionary fields
-- [ADR 0017: User-Defined Operators, Sections and Fixity](adr/0017-operators.md) - Operator lexing, sections, backtick infix and whole-file fixity declarations
-- [ADR 0018: Typed Modules and the Implicit Prelude](adr/0018-typed-modules-and-prelude.md) - Imports, exports, collision-only linking, REPL sessions and the fallback prelude
-- [ADR 0019: Built-in Ord, Show and Deriving](adr/0019-built-in-ord-show-and-deriving.md) - Ord and Ordering, Show with String = List Char, deriving, structural instances and output via show
+## From Surface to Core
 
-## 📖 Documentation Overview
+- [CORE_OPERATIONAL_SEMANTICS.md](CORE_OPERATIONAL_SEMANTICS.md) -- the operational
+  semantics of the Core IR.
+- [MODULE_ELABORATE.md](MODULE_ELABORATE.md) -- the elaborator from the typed AST to Core,
+  including dictionary passing for type classes.
+- [MODULE_CORE_LINT.md](MODULE_CORE_LINT.md) -- the Core lint (type checker for Core terms).
+- [MODULE_CORE_EVAL.md](MODULE_CORE_EVAL.md) -- the CEK machine, the only Core evaluator.
+- [MODULE_CORE_PRELUDE.md](MODULE_CORE_PRELUDE.md) -- the small Core seed environment used by tests.
+- [KERNEL_ELIGIBILITY.md](KERNEL_ELIGIBILITY.md) -- the kernel-check analysis: could a top-level
+  function later run as a GPU kernel.
+- [Reduction walkthrough](../book/front/reduction-walkthrough.md) -- a program traced step
+  by step through Core reduction.
 
-### [Architecture Guide](ARCHITECTURE.md)
-**For**: Developers, contributors, architects
+## Environment and Tooling
 
-Comprehensive overview of ParLang's architecture including:
-- System architecture with component diagrams
-- Data flow and component interaction
-- Module structure and dependencies
-- Design decisions and trade-offs
-- Performance characteristics
-- Extension points
+- [CLI_AND_REPL.md](CLI_AND_REPL.md) -- command-line options, dump stages, tracing, the
+  REPL and the Core REPL.
+- [EDITOR_SUPPORT.md](EDITOR_SUPPORT.md) -- tree-sitter (Neovim) and bat syntax highlighting.
+- [Nix flake](../book/front/nix-flake.md) -- the development shell and build outputs.
 
-**Mermaid Diagrams**: system architecture, data flow, testing strategy, and more
+## Standard Library
 
-### [Language Specification](LANGUAGE_SPEC.md)
-**For**: Language users, implementers, researchers
+- [PRELUDE.md](PRELUDE.md) -- the implicit prelude available to every program.
+- [MAP_LIBRARY.md](MAP_LIBRARY.md) -- the map library and its functions.
 
-Formal specification of the ParLang language including:
-- Complete lexical structure and syntax
-- Formal grammar in BNF/EBNF notation
-- Type system and semantics
-- Operational semantics with formal rules
-- Operator precedence and associativity
-- Scoping rules and evaluation order
-- Comparison with other functional languages
+## Inside the Interpreter
 
-**Mermaid Diagrams**: syntax railroad diagrams, type hierarchy, and evaluation flows
+- [SYNTAX_TREE.md](SYNTAX_TREE.md) -- the surface syntax tree.
+- [PARSER_GUIDE.md](PARSER_GUIDE.md) -- the combine-based parser.
+- [MODULE_TYPES.md](MODULE_TYPES.md) -- type representations, type schemes and class constraints.
+- [MODULE_TYPECHECKER.md](MODULE_TYPECHECKER.md) -- the type checker module.
+- [MODULE_DOT.md](MODULE_DOT.md) -- Graphviz DOT output for parsed, typed and Core programs.
+- [MODULE_MODULES.md](MODULE_MODULES.md) -- the module system: imports, interfaces and
+  export lists.
 
-### [Examples Guide](EXAMPLES.md)
-**For**: New users, learners, developers
+## Project and Architecture
 
-Tutorial-style guide with 80+ examples covering:
-- Progressive learning path from basics to advanced
-- All language features with explanations
-- Common patterns and idioms
-- Real-world use cases
-- Best practices
-- Common mistakes to avoid
-- Reference to example `.par` files
+These documents are not part of the book.
 
-### [API Reference](API_REFERENCE.md)
-**For**: Library users, integrators
+- [ARCHITECTURE.md](ARCHITECTURE.md) -- overall architecture and component interaction.
+- [API_REFERENCE.md](API_REFERENCE.md) -- the public Rust library API.
+- [MODULE_EVAL.md](MODULE_EVAL.md) -- the surface tree-walking evaluator.
+- [EXAMPLES.md](EXAMPLES.md) -- a guide to the example programs.
+- [SECURITY.md](SECURITY.md) -- security and performance practices.
+- [TEST_GUIDELINES.md](TEST_GUIDELINES.md) -- how tests are organised and written.
+- [Project README](../README.md) -- overview, installation and quick start.
+- [CONTRIBUTING.md](../CONTRIBUTING.md) -- code-quality and pull-request guidelines.
+- [AGENTS.md](../AGENTS.md) -- build commands and conventions for automated agents.
+- [parlang-core README](../crates/parlang-core/README.md) -- the Core IR crate.
+- [Book README](../book/README.md) -- how the book is assembled and built.
 
-API documentation for the AST, parser, and evaluator modules and error handling (the typechecker, types, exhaustiveness, and dot modules, and the parlang-core crate, are not covered), including:
-- Public API exports
-- Selected types with examples
-- Documentation for selected functions
-- Usage patterns
-- Error handling guide
-- Integration examples
-- Embedding ParLang in Rust applications
+## Architecture Decision Records
 
-## 🔧 Module Documentation
+| Number | Title |
+|--------|-------|
+| [0001](adr/0001-arc-c-eval-model.md) | Arc C Evaluation Model |
+| [0002](adr/0002-arc-c4-list-encoding.md) | Arc C4 List Encoding |
+| [0003](adr/0003-core-case-eliminator.md) | Core Case Eliminator |
+| [0004](adr/0004-core-char-and-strings.md) | Core Char and Strings |
+| [0005](adr/0005-core-type-enum.md) | Core Type Enum |
+| [0006](adr/0006-core-system-f-term-erasure.md) | Type-Erased System-F Core Terms |
+| [0007](adr/0007-core-explicit-typing-and-lint.md) | Core Explicit Typing and Lint |
+| [0008](adr/0008-core-cek-machine.md) | Core CEK Machine |
+| [0009](adr/0009-surface-to-core-elaboration.md) | Surface to Core Elaboration |
+| [0010](adr/0010-kernel-eligibility-predicate.md) | Kernel Eligibility Predicate |
+| [0011](adr/0011-core-kinds.md) | Core Kinds |
+| [0012](adr/0012-surface-higher-kinded-types.md) | Surface Higher-Kinded Types on Core |
+| [0013](adr/0013-type-classes.md) | Type Classes (Haskell 98, single-parameter) |
+| [0014](adr/0014-dictionary-passing.md) | Dictionary Passing |
+| [0015](adr/0015-do-notation.md) | Do-Notation |
+| [0016](adr/0016-superclasses.md) | Superclasses |
+| [0017](adr/0017-operators.md) | User-Defined Operators, Sections and Fixity |
+| [0018](adr/0018-typed-modules-and-prelude.md) | Typed Modules and the Implicit Prelude |
+| [0019](adr/0019-built-in-ord-show-and-deriving.md) | Built-in Ord, Show and Deriving |
 
-### [Syntax Tree Guide](SYNTAX_TREE.md)
-**Exports**: `Program`, `Decl`, `Expr`, `Pattern`, `TypeAnnotation`, `ImportDecl` and related types
+## Design History
 
-Documents the surface syntax tree in `ast.rs`:
-- Programs, declarations, module headers and imports
-- Expression variants and desugared forms
-- Patterns and type syntax
-- Printing the tree and what to update when it changes
+- [HIGHER_KINDED_TYPES_DESIGN.md](HIGHER_KINDED_TYPES_DESIGN.md) -- the early design for
+  higher-kinded types and type classes, kept for history; its higher-kinded parts are
+  implemented by ADRs 0011 and 0012, and its type class design is superseded by ADRs 0013
+  and 0014.
+- [GENERIC_TYPES_IMPLEMENTATION.md](../GENERIC_TYPES_IMPLEMENTATION.md) -- historical
+  record of the generic types work.
 
-**Mermaid Diagrams**: from source text to the typed tree and Core
+## The Book
 
-### [Parser Guide](PARSER_GUIDE.md)
-**Exports**: `parse_program()`, `parse_program_with_fixities()` and `parse_expr()` (the module loader also uses `parse_outline()`)
+The book collects the guides above, the generated examples chapter and the ADRs into a PDF
+and an EPUB. Its chapter list is [book/chapters.txt](../book/chapters.txt).
 
-Documents the parser:
-- Entry points, lexical structure and program structure
-- Expression layers and operator precedence
-- Fixity declarations, sections and the two-pass parse
-- Errors, tests worth reading and how to extend the parser
+- Build both formats with `nix build .#parlang-book`.
+- Build interactively with `nix develop .#book --command bash book/build-book`, which
+  writes to `book/build/`.
 
-**Mermaid Diagrams**: the two-pass parse with the module loader
+See the [book README](../book/README.md) for details.
 
-### [Evaluator Module](MODULE_EVAL.md)
-**Exports**: `eval()`, `Value`, `Environment`, `EvalError`
+## Contributing to the Documentation
 
-Documents the interpreter/evaluator:
-- Runtime values and types
-- Environment management
-- Evaluation algorithm
-- Closure semantics
-- Error handling
+- Keep the documentation consistent with the code; update a guide in the same change as
+  the behaviour it describes.
+- Every printed output in a guide must come from running the code or from a test.
+- `README.md` and `docs/CLI_AND_REPL.md` are read by tests in `crates/parlang/src/main.rs`;
+  keep them in step with the CLI.
+- Book chapters are listed in `book/chapters.txt`, and the book must still build after
+  your change.
+- Update this index when you add, rename or retire a document.
 
-**Mermaid Diagrams**: Evaluation flows, closure handling, environment structure
+## External Resources
 
-### [CLI and REPL Guide](CLI_AND_REPL.md)
-**Exports**: Binary executable
+- [ParLang on GitHub](https://github.com/vansweej/parlang)
+- [combine parser library](https://github.com/Marwes/combine)
+- [Rust documentation](https://doc.rust-lang.org/)
 
-Documents the `parlang` command-line tool:
-- File mode, program output, errors and exit status
-- The surface and Core REPLs
-- Dumps, trace and kernel-check
-- Import resolution and PARLANG_PATH
-- The parlang-driver runner
+## License
 
-**Mermaid Diagrams**: CLI mode dispatch
-
-## 🎯 Quick Navigation
-
-### I want to...
-
-**Learn ParLang**
-1. Start with [Main README](../README.md) for syntax basics
-2. Follow [Examples Guide](EXAMPLES.md) for hands-on learning
-3. Reference [Language Specification](LANGUAGE_SPEC.md) for details
-
-**Use ParLang as a library**
-1. Check [API Reference](API_REFERENCE.md)
-2. See integration examples
-3. Review module documentation as needed
-
-**Understand the implementation**
-1. Read [Architecture Guide](ARCHITECTURE.md) for overview
-2. Dive into individual [Module Documentation](#module-documentation)
-3. Study [Language Specification](LANGUAGE_SPEC.md) for semantics
-
-**Contribute to ParLang**
-1. Understand [Architecture Guide](ARCHITECTURE.md)
-2. Read relevant [Module Documentation](#module-documentation)
-3. Review extension points and design decisions
-4. See testing strategies
-
-**Implement a similar language**
-1. Study [Language Specification](LANGUAGE_SPEC.md)
-2. Analyze [Architecture Guide](ARCHITECTURE.md)
-3. Review [Parser Guide](PARSER_GUIDE.md) for parser combinators
-4. Study [Evaluator Module](MODULE_EVAL.md) for semantics
-
-## 🔍 Mermaid Diagram Index
-
-The documentation includes Mermaid diagrams visualizing:
-
-**Architecture & System Design** (ARCHITECTURE.md)
-- System architecture diagram
-- Component interaction sequence diagram
-- Data flow diagrams
-- Module dependency graph
-- Testing strategy diagram
-
-**Language Specification** (LANGUAGE_SPEC.md)
-- Syntax railroad diagrams
-- Type hierarchy diagrams
-- Scoping visualizations
-- Evaluation strategy flowcharts
-- Operator precedence diagrams
-
-**Module Implementation**
-- Two-pass parse with the module loader (PARSER_GUIDE.md)
-- From source text to Core (SYNTAX_TREE.md)
-- Evaluation flows and closures (MODULE_EVAL.md)
-- CLI mode dispatch (CLI_AND_REPL.md)
-
-## 📝 Contributing to Documentation
-
-When contributing to or extending the documentation:
-
-1. **Maintain consistency** - Follow existing structure and style
-2. **Use Mermaid** - Add diagrams for complex concepts
-3. **Include examples** - Every concept should have code examples
-4. **Cross-reference** - Link to related documentation
-5. **Test examples** - Verify all code examples work
-6. **Update index** - Keep this README.md in sync
-
-## 🔗 External Resources
-
-- [ParLang Repository](https://github.com/vansweej/parlang)
-- [Combine Parser Combinators](https://github.com/Marwes/combine)
-- [Rust Documentation](https://doc.rust-lang.org/)
-
-## 📄 License
-
-All documentation is part of the ParLang project and is licensed under the MIT License.
-
----
-
-**Last Updated**: 2026-02-13  
-**Documentation Version**: 1.0  
-**ParLang Version**: 0.1.0
+The documentation is part of ParLang and is released under the MIT License.
