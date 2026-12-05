@@ -240,6 +240,139 @@ double (inc 20)
 
 See [docs/TYPE_ANNOTATIONS.md](docs/TYPE_ANNOTATIONS.md).
 
+### Data Types and Deriving
+
+A `data` declaration introduces a sum type with named constructors, which may
+take arguments and type parameters. A top-level `data` declaration can derive
+`Eq`, `Ord` and `Show`. Constructors must be fully applied, so a bare `Some`
+or `map Some xs` is rejected.
+
+```parlang
+-- Sum types with derived equality, ordering and show
+data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving (Eq, Ord, Show);
+let t = Node Leaf 2 (Node Leaf 3 Leaf);
+if t == t then (if Rect 1 2 < Rect 1 3 then 1 else 0) else 0
+-- prints: 1
+```
+
+See [docs/SUM_TYPES.md](docs/SUM_TYPES.md),
+[docs/GENERIC_TYPES.md](docs/GENERIC_TYPES.md) and
+[ADR 0019](docs/adr/0019-built-in-ord-show-and-deriving.md).
+
+### The Implicit Prelude
+
+Every program and both REPLs implicitly import the embedded `prelude.par`
+(source: `crates/parlang/std/prelude.par`). It defines
+`List a` (`Nil`, `Cons`), `Option a` (`None`, `Some`), the `Functor`,
+`Applicative` and `Monad` classes with instances for both types, the
+operators `>>=`, `<$>` and `<*>`, and helpers such as `append`, `foldr`,
+`foldl`, `length`, `reverse`, `filter`, `head`, `tail` and `fromOption`.
+An explicit `import "prelude.par" hiding (...)` replaces the implicit import.
+There is no `Either` type. See [docs/PRELUDE.md](docs/PRELUDE.md).
+
+### Type Classes
+
+The built-in classes `Eq`, `Ord` and `Show` provide `==`, `<`, `compare`
+(returning `LT`, `EQ` or `GT`) and `show`; tuples and records get them
+structurally. User classes declare method signatures and instances supply
+the bodies; instances may carry constraints such as `Eq a => Eq (Box a)`.
+Constructor classes (such as `Functor` over `Option`) and superclasses are
+supported, and both evaluators use dictionary passing.
+
+```parlang
+-- A user-defined class with an instance for Bool
+class Size a where { size : a -> Int };
+instance Size Bool where { size = fun b -> if b then 1 else 0 };
+size true + size false
+-- prints: 1
+```
+
+See [docs/TYPE_SYSTEM.md](docs/TYPE_SYSTEM.md) and
+[ADR 0014](docs/adr/0014-dictionary-passing.md).
+
+### Do-Notation
+
+A `do` block chains monadic steps: `x <- e` binds a result, `let x = e;`
+binds a plain value, and the last expression is the block result. It works
+for any `Monad` instance, including `Option` and `List`. A `do` block uses
+the `bind` in scope, by default the prelude's `Monad` method.
+
+```parlang
+-- Short-circuiting division in the Option monad
+let safeDiv = fun a -> fun b -> if b == 0 then None else Some (a / b);
+let calc = fun n -> do { q <- safeDiv 100 n; let r = q + 1; pure (r * 2) };
+fromOption 0 (calc 5)
+-- prints: 42
+```
+
+See [docs/LANGUAGE_SPEC.md](docs/LANGUAGE_SPEC.md).
+
+### Operators and Fixity
+
+Operators are ordinary bindings written in parentheses, and top-level
+`infixl`, `infixr` and `infix` declarations set their precedence and
+associativity. Sections such as `(+ 1)` partially apply an operator, and
+backticks turn a named function into an infix operator.
+
+```parlang
+-- User operators, sections and backtick application
+infixl 1 |>;
+infixl 6 `minus`;
+let (|>) = fun x -> fun f -> f x;
+let minus = fun a -> fun b -> a - b;
+(3 |> (+ 1) |> (* 10)) + (10 `minus` 2 * 3)
+-- prints: 44
+```
+
+See [docs/LANGUAGE_SPEC.md](docs/LANGUAGE_SPEC.md).
+
+### Modules and Imports
+
+Imports are top-level declarations; each form ends in a semicolon:
+
+```parlang
+import "stdlib.par";
+import "stdlib.par" (double, compose);
+import "stdlib.par" hiding (abs);
+import "stdlib.par" as T;
+import qualified "stdlib.par" as S;
+-- qualified names are then written S.double
+```
+
+A file may begin with an export header `module (f, (++), T(..), C);`;
+without one, all of its own top-level declarations are exported, while
+imports are not re-exported unless listed. Instances always travel and
+fixities travel with exported operators. Paths are resolved against the
+importing file's directory, then each `PARLANG_PATH` entry, then the
+embedded standard library; each file is loaded once and import cycles
+are errors. See [docs/MODULE_MODULES.md](docs/MODULE_MODULES.md) and
+[ADR 0018](docs/adr/0018-typed-modules-and-prelude.md).
+
+### Program Output
+
+Running a file prints the `show` text of its final expression. Strings print
+in double quotes and characters in single quotes, so `"hi"` prints as `"hi"`
+and `Some 1` prints as `Some 1`. A program whose result is a function is
+rejected with a type error, because functions have no `Show` instance.
+See [docs/TYPE_SYSTEM.md](docs/TYPE_SYSTEM.md).
+
+### Exhaustiveness Checking
+
+Pattern matches are checked for exhaustiveness at type-check time. A match
+that misses a case is a type error naming a missing pattern, and the
+program does not run. Redundant arms are not reported.
+
+```parlang
+-- Rejected: Non-exhaustive match: missing Some None
+let f = fun o -> match o with
+| Some (Some n) -> n
+| None -> 0
+in f None
+```
+
+See [docs/EXHAUSTIVENESS_CHECKING.md](docs/EXHAUSTIVENESS_CHECKING.md).
+
 ## License
 
 ParLang is released under the [MIT License](LICENSE).
