@@ -1,343 +1,191 @@
-# String Support in ParLang
+# Strings
 
-ParLang provides comprehensive string support through syntactic sugar that desugars string literals to `List Char`.
-
-## Overview
-
-Strings in ParLang are not a primitive type but rather a convenient syntax for working with lists of characters. This design:
-- Leverages the existing type system (List and Char)
-- Maintains functional purity (strings are immutable)
-- Allows all list operations to work on strings
-- Provides type safety through the type system
+In ParLang, a string is a list of characters. A string has the type
+`List Char`, so it works with every prelude list function. There is no
+separate `String` type name. You cannot write `type String = List Char`,
+because the right-hand side of a type alias can contain only `Int`, `Bool`,
+arrows, parentheses and other alias names.
 
 ## String Literals
 
-### Basic Syntax
+Write a string between double quotes: `"hello"`. These escapes are
+recognized in strings:
 
-String literals are enclosed in double quotes:
+- `\n` newline, `\t` tab, `\r` carriage return
+- `\\` backslash, `\"` double quote, `\'` single quote
+- `\0` the zero character
+
+Character literals use single quotes, such as `'a'`. They accept `\n`,
+`\t`, `\r`, `\\`, `\'` and `\"`. They do not accept `\0`.
+
+All other characters, including non-ASCII characters, are used exactly as
+written.
+
+## How Strings Are Represented
+
+A string literal is shorthand for a list built from the prelude constructors.
+`"ab"` is the same value as `Cons 'a' (Cons 'b' Nil)`, and the empty string
+`""` is `Nil`. Both have the type `List Char`.
+
+## Printing Strings
+
+A string result is printed in double quotes. A double quote, a backslash, a
+newline, a tab or a carriage return inside the string is printed as an
+escape:
 
 ```parlang
-"hello"        # A string
-"world"        # Another string
-""             # Empty string
+"hi"
+-- prints: "hi"
 ```
 
-### Escape Sequences
+`show` converts a value to its string form. The result is a string, so it is
+printed in quotes:
 
-Strings support common escape sequences:
-
-| Escape | Meaning | Unicode |
-|--------|---------|---------|
-| `\n` | Newline | U+000A |
-| `\t` | Tab | U+0009 |
-| `\r` | Carriage return | U+000D |
-| `\\` | Backslash | U+005C |
-| `\"` | Double quote | U+0022 |
-| `\'` | Single quote | U+0027 |
-| `\0` | Null character | U+0000 |
-
-**Examples:**
 ```parlang
-"hello\nworld"          # Two lines
-"tab\there"             # Tab character
-"quote\"inside"         # Escaped quote
-"backslash\\"           # Escaped backslash
+show 42
+-- prints: "42"
 ```
 
-### Unicode Support
-
-ParLang strings support full Unicode:
+A single character is printed in single quotes:
 
 ```parlang
-"Hello, 世界"           # Chinese
-"Γειά σου κόσμε"        # Greek
-"emoji: 🎉🎊"          # Emoji
+'a'
+-- prints: 'a'
 ```
 
-## Type System Integration
+## Prelude Functions on Strings
 
-### Type Definition
-
-Strings have type `List Char`:
+Because strings are lists, you can use the prelude list functions on them:
+`length`, `append`, `reverse`, `filter`, `map`, `foldr`, `foldl` and
+`concat`. `head` returns an `Option Char`, and `tail` returns an
+`Option (List Char)`.
 
 ```parlang
-> "hello"
-Type: List Char
+length "hello"
+-- prints: 5
 ```
 
-You can create a type alias for documentation:
-
 ```parlang
-type String = List Char
+append "ab" "cd"
+-- prints: "abcd"
 ```
 
-### Desugaring
-
-String literals desugar to nested `Cons` and `Nil` constructors. These are not built in: a program that uses string literals must declare `data List a = Nil | Cons a (List a)` itself, otherwise type checking fails with `Unknown constructor: Cons` (or `Nil` for `""`):
-
 ```parlang
-"abc"
-# Becomes:
-Cons('a', Cons('b', Cons('c', Nil)))
-
-""
-# Becomes:
-Nil
+reverse "abc"
+-- prints: "cba"
 ```
 
-## String Operations
-
-### Standard Library
-
-Load the string standard library:
-
 ```parlang
-load "examples/string.par" in
+head "hi"
+-- prints: Some 'h'
 ```
 
-### Available Functions
-
-#### `strlen : List Char -> Int`
-Returns the length of a string.
-
 ```parlang
-strlen "hello"                 # 5
-strlen ""                      # 0
-strlen "🎉"                   # 1
+filter (fun c -> c != ' ') "a b c"
+-- prints: "abc"
 ```
 
-#### `strcat : List Char -> List Char -> List Char`
-Concatenates two strings.
+`List` derives `Eq` and `Ord`, and `Char` has both instances, so strings can
+be compared. Ordering is lexicographic:
 
 ```parlang
-strcat "hello" " world"        # "hello world"
-strcat "" "test"               # "test"
-strcat "a" ""                  # "a"
+"abc" == "abc"
+-- prints: true
 ```
 
-#### `streq : List Char -> List Char -> Bool`
-Tests string equality.
-
 ```parlang
-streq "hello" "hello"          # true
-streq "hello" "world"          # false
-streq "" ""                    # true
+"apple" < "banana"
+-- prints: true
 ```
 
-#### `contains : List Char -> Char -> Bool`
-Tests if a string contains a character.
+Comparison operators are non-associative. Put parentheses around chained
+comparisons.
+
+## The string.par Library
+
+The file `crates/parlang/examples/string.par` defines more string functions
+as top-level `let` declarations. A file in the same directory can use them
+with `import "string.par";`. Files in other directories can use them if you
+add the directory of `string.par` to `PARLANG_PATH`.
+
+The functions and their parameter order are:
+
+- `strlen s` -- the length of `s`
+- `strcat s1 s2` -- `s1` followed by `s2`
+- `streq s1 s2` -- whether the two strings are equal
+- `contains s ch` -- whether `s` contains the character `ch` (the string
+  comes first)
+- `take n s` -- the first `n` characters
+- `drop n s` -- `s` without its first `n` characters
+- `strrev acc s` -- reverses `s` onto `acc`; call it as `strrev Nil s`
+- `char_at idx s` -- the character at index `idx`, as an `Option Char`
+- `strmap f s` -- applies `f` to each character
+- `strfilter pred s` -- keeps the characters for which `pred` is true
+- `strcmp s1 s2` -- returns `-1`, `0` or `1`
+
+The file `crates/parlang/examples/use_strings.par` shows these functions in
+use.
+
+## Pattern Matching on Strings
+
+There are no string-literal patterns. To match a string, match the list
+constructors `Nil` and `Cons c rest`. You can use character literal patterns
+inside them, for example `Cons 'h' rest`. A match on a string is exhaustive
+when it covers `Nil` and `Cons _ _`, or when it has a `_` arm.
 
 ```parlang
-contains "hello" 'e'           # true
-contains "hello" 'z'           # false
-contains "" 'a'                # false
-```
-
-#### `take : Int -> List Char -> List Char`
-Takes the first n characters.
-
-```parlang
-take 3 "hello"                 # "hel"
-take 10 "hi"                   # "hi"
-take 0 "hello"                 # ""
-```
-
-#### `drop : Int -> List Char -> List Char`
-Drops the first n characters.
-
-```parlang
-drop 2 "hello"                 # "llo"
-drop 10 "hi"                   # ""
-drop 0 "hello"                 # "hello"
-```
-
-#### `strrev : List Char -> List Char -> List Char`
-Reverses a string (requires accumulator).
-
-```parlang
-strrev Nil "hello"             # "olleh"
-strrev Nil ""                  # ""
-```
-
-#### `char_at : Int -> List Char -> Option Char`
-Gets character at index (0-based).
-
-```parlang
-char_at 0 "hello"              # Some('h')
-char_at 4 "hello"              # Some('o')
-char_at 10 "hello"             # None
-```
-
-#### `strcmp : List Char -> List Char -> Int`
-Lexicographic comparison (-1, 0, 1).
-
-```parlang
-strcmp "abc" "abd"             # -1
-strcmp "xyz" "xyz"             # 0
-strcmp "zzz" "aaa"             # 1
-```
-
-#### `strmap : (Char -> Char) -> List Char -> List Char`
-Maps a function over all characters.
-
-```parlang
-strmap toupper_char "hello"    # Transform each character
-```
-
-#### `strfilter : (Char -> Bool) -> List Char -> List Char`
-Filters characters by predicate.
-
-```parlang
-strfilter isVowel "hello"      # "eo"
-```
-
-## Pattern Matching
-
-Since strings are lists, pattern matching works naturally:
-
-### Check Empty String
-
-```parlang
-match "" with
-| Nil -> "empty"
-| _ -> "not empty"
-# Result: "empty"
-```
-
-### Check First Character
-
-```parlang
-match "hello" with
-| Nil -> "empty"
-| Cons 'h' _ -> "starts with h"
-| Cons c _ -> "starts with other"
-# Result: "starts with h"
-```
-
-### Decompose String
-
-```parlang
-match "hello" with
-| Cons first (Cons second rest) -> (first, second, rest)
-| _ -> (' ', ' ', Nil)
-# Result: ('h', 'e', "llo")
-```
-
-## Advanced Usage
-
-### Building Strings
-
-You can construct strings character by character:
-
-```parlang
-data List a = Nil | Cons a (List a) in
-
-Cons 'h' (Cons 'i' Nil)
-# Equivalent to: "hi"
-```
-
-### String Interpolation (Manual)
-
-```parlang
-load "examples/string.par" in
-
-let name = "Alice" in
-let greeting = strcat "Hello, " (strcat name "!") in
-greeting
-# Result: "Hello, Alice!"
-```
-
-### Working with Lists
-
-All list operations work:
-
-```parlang
-# Head of string
-match "hello" with
-| Cons c _ -> Some c
-| Nil -> None
-# Result: Some('h')
-
-# Tail of string
-match "hello" with
-| Cons _ rest -> rest
-| Nil -> Nil
-# Result: "ello"
+let startsWithH = fun s ->
+  match s with
+  | Cons 'h' rest -> true
+  | _ -> false;
+startsWithH "hello"
+-- prints: true
 ```
 
 ## Examples
 
-### Word Counter
+### Counting Words
+
+This program counts the spaces with a recursive function and adds one. It
+assumes a non-empty string with single spaces between words.
 
 ```parlang
-data List a = Nil | Cons a (List a) in
-data Option a = Some a | None in
-load "examples/string.par" in
-
-let is_space = fun c -> c == ' ' in
-
-let count_words = rec count -> fun acc -> fun in_word -> fun s ->
+let spaces = rec go -> fun s ->
   match s with
-  | Nil -> if in_word then acc + 1 else acc
-  | Cons c rest ->
-      if is_space c
-      then count acc false rest
-      else count (if in_word then acc else acc + 1) true rest
-in
-
-count_words 0 false "hello world test"
-# Result: 3
+  | Nil -> 0
+  | Cons ' ' rest -> 1 + go rest
+  | Cons _ rest -> go rest;
+spaces "one two three" + 1
+-- prints: 3
 ```
 
-### String Trimming
+### Trimming Leading Spaces
 
 ```parlang
-load "examples/string.par" in
-
-let is_space = fun c -> c == ' ' in
-
-let ltrim = rec trim -> fun s ->
+let trimLeft = rec trim -> fun s ->
   match s with
-  | Nil -> Nil
-  | Cons c rest ->
-      if is_space c then trim rest else s
-in
-
-ltrim "  hello"
-# Result: "hello"
+  | Cons ' ' rest -> trim rest
+  | _ -> s;
+trimLeft "   hi"
+-- prints: "hi"
 ```
 
-## Performance Characteristics
+## Performance
 
-Since strings are lists:
-- **Access**: O(n) for character at index
-- **Length**: O(n) - must traverse entire list
-- **Concatenation**: O(n) where n is length of first string
-- **Pattern matching on head**: O(1)
-
-## Best Practices
-
-1. **Use string library functions** instead of reinventing
-2. **Pattern match for simple operations** (head, tail, empty check)
-3. **Build strings left-to-right** for efficiency
-4. **Load string.par once** at the start of your program
+A string is a linked list. `length`, `append` and access by index take time
+proportional to the length of the string. Adding a character at the front
+with `Cons` takes constant time.
 
 ## Limitations
 
-1. **No built-in string interpolation** - must use `strcat`
-2. **No regular expressions** - would need separate library
-3. **Case conversion limited** - requires char arithmetic
-4. **Performance** - O(n) for most operations due to list structure
+- There is no `String` type name. Write `List Char`.
+- There are no string-literal patterns.
+- There is no conversion between characters and character codes (there are
+  no `ord` and `chr` functions).
+- There are no built-in functions for upper-case or lower-case conversion.
 
-## Summary
+## See Also
 
-ParLang's string support provides:
-✅ Clean syntax with string literals
-✅ Full Unicode support
-✅ Type-safe through List Char
-✅ Standard library string operations
-✅ Pattern matching support
-✅ Functional and immutable
-✅ Easy to extend
-
-For most text processing needs, ParLang's strings are both convenient and powerful!
+- [TYPE_SYSTEM.md](TYPE_SYSTEM.md)
+- [PRELUDE.md](PRELUDE.md)
+- [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md)

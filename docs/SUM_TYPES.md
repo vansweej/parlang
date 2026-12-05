@@ -1,294 +1,160 @@
-# Sum Types (Algebraic Data Types)
+# Sum Types
 
-Sum types (also known as algebraic data types or tagged unions) allow you to define types with multiple variants, each potentially carrying different data. This is a powerful feature for type-safe data modeling.
+A sum type (also called an algebraic data type) lists the forms a value can
+take. Each form is a constructor, and a constructor can carry payload values.
+You build values with constructors and take them apart with `match`. The type
+checker makes sure every match covers all the cases.
 
-## Defining Sum Types
+## Declaring Data Types
 
-Use the `data` keyword followed by type parameters (if any), then `=`, then a list of constructors separated by `|`:
+A top-level declaration ends with `;` and is visible to the rest of the
+program:
 
 ```parlang
-# Option type - represents an optional value
-data Option a = Some a | None
-
-# Either type - represents a value that can be one of two types
-data Either a b = Left a | Right b
-
-# List type (recursive) - represents a linked list
-data List a = Nil | Cons a (List a)
-
-# Tree type - represents a binary tree
-data Tree a = Leaf | Node a (Tree a) (Tree a)
+data Shape = Dot | Circle Int | Rect Int Int;
+match Rect 2 3 with
+| Rect w h -> w * h
+| _ -> 0
+-- prints: 6
 ```
 
-## Using Constructors
-
-Constructors are used to create values of sum types. Constructor names must start with an uppercase letter:
+A local declaration uses `in` and is visible only inside the expression that
+follows:
 
 ```parlang
-# Create values with constructors
-data Option a = Some a | None in
-let x = Some 42 in
-let y = None in
-x  # Result: Some(42)
+data Coin = Heads | Tails in
+match Heads with
+| Heads -> 1
+| Tails -> 0
+-- prints: 1
 ```
 
-Constructors with multiple arguments:
+Constructor names start with an uppercase letter. Type parameters are
+lowercase. If a payload type is itself applied to arguments, wrap it in
+parentheses, as in `Cons a (List a)`. If a payload names a type that does not
+exist, the declaration is rejected with
+`Unknown type constructor in data declaration: Foo`.
+
+## Constructors
+
+You must always give a constructor all of its arguments: write `Some 3`, and
+`Nil` for a constructor with no payload. A constructor cannot be used on its
+own or with only some of its arguments. `Some` alone, `map Some xs` and
+`Cons 1` are all rejected with an error such as:
+
+```text
+Constructor 'Some' expects 1 arguments, but got 0
+```
+
+To pass a constructor as a function, wrap it in a lambda:
 
 ```parlang
-data List a = Nil | Cons a (List a) in
-let list = Cons 1 (Cons 2 (Cons 3 Nil)) in
-list  # Result: Cons(1, Cons(2, Cons(3, Nil)))
+map (fun x -> Some x) (Cons 1 (Cons 2 Nil))
+-- prints: [Some 1, Some 2]
 ```
 
 ## Pattern Matching
 
-Use `match` expressions to destructure sum types and extract their values:
+A `match` lists arms of the form `| pattern -> expression`. Patterns can be
+nested, `_` matches anything, and Int, Bool and Char literals match exact
+values.
 
 ```parlang
-data Option a = Some a | None in
-let x = Some 42 in
-match x with
-| Some n -> n + 1
-| None -> 0
-# Result: 43
+let classify = fun o ->
+  match o with
+  | Some 0 -> 0
+  | Some n -> n * 10
+  | None -> 0 - 1;
+classify (Some 4)
+-- prints: 40
 ```
 
-### Nested Patterns
+## Polymorphic and Recursive Types
 
-Pattern matching works with nested constructors:
+A data type can take type parameters and can refer to itself:
 
 ```parlang
-data Option a = Some a | None in
-let x = Some (Some 42) in
-match x with
-| Some (Some n) -> n
-| Some None -> 0
-| None -> 0
-# Result: 42
+data Tree a = Leaf | Node (Tree a) a (Tree a);
+let size = rec size -> fun t ->
+  match t with
+  | Leaf -> 0
+  | Node l _ r -> size l + 1 + size r;
+size (Node (Node Leaf 1 Leaf) 2 Leaf)
+-- prints: 2
 ```
 
-### Wildcard Patterns
+Recursive functions use `rec name -> fun ...`. Inside its own body, a
+recursive function has a single (monomorphic) type.
 
-Use `_` to ignore values you don't need:
+## Types from the Prelude
+
+The prelude defines `List a` with constructors `Nil` and `Cons`, and
+`Option a` with constructors `None` and `Some`:
 
 ```parlang
-data Option a = Some a | None in
-let x = Some 99 in
-match x with
-| Some _ -> 1
-| None -> 0
-# Result: 1
+Cons 1 (Cons 2 (Cons 3 Nil))
+-- prints: [1, 2, 3]
 ```
-
-## Polymorphic Types
-
-Sum types can be parameterized with type variables (lowercase identifiers):
 
 ```parlang
-# Option works with any type
-data Option a = Some a | None in
-let intOpt = Some 42 in
-let boolOpt = Some true in
-intOpt  # Works with integers
+Some 3
+-- prints: Some 3
 ```
 
-Type parameters allow you to write generic, reusable types:
+Do not declare these types again in your program. A new declaration shadows
+the prelude version, so only do it on purpose. See [PRELUDE.md](PRELUDE.md).
+
+## Showing and Comparing Values
+
+When a program finishes, its result is printed with `show`. A top-level data
+type can derive the built-in classes:
 
 ```parlang
-# Either with two type parameters
-data Either a b = Left a | Right b in
-let result = Left 10 in
-result
+data Shape = Dot | Circle Int deriving (Eq, Ord, Show);
+Circle 3
+-- prints: Circle 3
 ```
 
-## Recursive Types
+- `deriving` is allowed only on top-level declarations. If a class cannot be
+  derived, the error has the form `cannot derive C for T: reason`.
+- `Ord` requires `Eq`. Derived ordering compares constructors by the order
+  they are declared in, then compares their fields from left to right.
+- Derived `show` wraps nested constructor arguments in parentheses, as in
+  `Some (Some 1)`, and does the same for negative numbers, as in `So (-1)`.
+- If the result's type has no `Show` instance, the program fails with
+  `type error: no instance for Show T`. Local data types cannot derive, so
+  turn their values into an Int or Bool before they become the result.
 
-Sum types can reference themselves, enabling recursive data structures:
+A user-defined `Either`. The prelude does not provide one.
 
 ```parlang
-# Recursive list with length function
-data List a = Nil | Cons a (List a) in
-let rec length -> fun list ->
-  match list with
-  | Nil -> 0
-  | Cons _ tail -> 1 + length tail
-in
-let myList = Cons 1 (Cons 2 (Cons 3 Nil)) in
-length myList
-# Result: 3
+data Either a b = Left a | Right b deriving (Show);
+let check = fun n -> if n > 0 then Right n else Left false;
+check 5
+-- prints: Right 5
 ```
 
-### Sum Function for Lists
+## Exhaustiveness
 
-```parlang
-data List a = Nil | Cons a (List a) in
-let rec sum -> fun list ->
-  match list with
-  | Nil -> 0
-  | Cons head tail -> head + sum tail
-in
-let myList = Cons 1 (Cons 2 (Cons 3 Nil)) in
-sum myList
-# Result: 6
+Matches are checked before the program runs. A match that misses a case is a
+type error, and the message names an example of the missing case:
+
+```text
+type error: Non-exhaustive match: missing None
 ```
 
-## Common Patterns
+See [EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md).
 
-### Option for Nullable Values
+## Limitations
 
-Use `Option` to represent values that might be absent:
-
-```parlang
-data Option a = Some a | None in
-let safeDivide = fun x -> fun y ->
-  if y == 0 then None else Some (x / y)
-in
-match safeDivide 10 2 with
-| Some result -> result
-| None -> 0
-# Result: 5
-```
-
-### Either for Error Handling
-
-Use `Either` to represent computations that can succeed or fail:
-
-```parlang
-data Either a b = Left a | Right b in
-let parseNumber = fun x ->
-  if x > 0 then Right x else Left 0
-in
-match parseNumber 5 with
-| Right n -> n * 2
-| Left err -> err
-# Result: 10
-```
-
-### Lists for Collections
-
-```parlang
-data List a = Nil | Cons a (List a) in
-let rec map -> fun f -> fun list ->
-  match list with
-  | Nil -> Nil
-  | Cons head tail -> Cons (f head) (map f tail)
-in
-let double = fun x -> x * 2 in
-let list = Cons 1 (Cons 2 (Cons 3 Nil)) in
-map double list
-# Result: Cons(2, Cons(4, Cons(6, Nil)))
-```
-
-## Type Definition Scope
-
-Type definitions introduce constructors that are available in the body expression:
-
-```parlang
-data Option a = Some a | None in
-# Constructors Some and None are available here
-Some 42
-```
-
-Multiple type definitions can be nested:
-
-```parlang
-data Option a = Some a | None in
-data Either a b = Left a | Right b in
-# Both sets of constructors are available here
-let x = Some 10 in
-let y = Left 20 in
-x
-```
-
-## Constructor Arity
-
-Constructors enforce the correct number of arguments:
-
-```parlang
-data Option a = Some a | None in
-Some 1 2  # Error: Constructor Some expects 1 arguments, got 2
-```
-
-## Examples
-
-### Result Type
-
-A common pattern for operations that can fail:
-
-```parlang
-data Result a b = Ok a | Err b in
-let divide = fun x -> fun y ->
-  if y == 0
-  then Err 0
-  else Ok (x / y)
-in
-match divide 10 5 with
-| Ok value -> value
-| Err _ -> 0
-# Result: 2
-```
-
-### Binary Tree
-
-```parlang
-data Tree a = Leaf | Node a (Tree a) (Tree a) in
-let tree = Node 5
-  (Node 3 Leaf Leaf)
-  (Node 7 Leaf Leaf)
-in
-match tree with
-| Leaf -> 0
-| Node value _ _ -> value
-# Result: 5
-```
-
-## Type Inference
-
-The type checker provides basic support for sum types. Type definitions are transparent at the type level, allowing constructors to be used naturally within their scope.
-
-## Exhaustiveness Checking
-
-ParLang includes exhaustiveness checking for pattern matching, with known limitations -- see [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md).
-
-The type checker rejects a `match` expression that doesn't cover all possible cases with a `NonExhaustiveMatch` type error, so a type-checked match never fails at runtime.
-
-### Example: Non-Exhaustive Match
-
-```parlang
-data Option a = Some a | None in
-match x with
-| Some n -> n
-# Type error: Non-exhaustive match: missing None
-```
-
-### Example: Exhaustive Match
-
-```parlang
-data Option a = Some a | None in
-match x with
-| Some n -> n
-| None -> 0
-# ✓ No warning - all cases covered
-```
-
-For detailed information about exhaustiveness checking, including examples and best practices, see **[Exhaustiveness Checking Documentation](EXHAUSTIVENESS_CHECKING.md)**.
-
-## Limitations and Future Work
-
-Current implementation:
-- Basic type inference for sum types
-- Constructor arity checking at runtime
-- **Sound exhaustiveness checking** — a non-exhaustive match is a type error listing the missing patterns (see [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md))
-
-Potential future enhancements:
-- Better type error messages
-- GADT support
-- Deriving functions (Eq, Show, etc.)
-- Record-style constructors
-- Guard patterns in exhaustiveness checking
+- `deriving` works only on top-level `data` declarations.
+- You cannot apply a constructor to only some of its arguments, or use it
+  without arguments as a value.
 
 ## See Also
 
-- [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md)
-- [Type System Overview](TYPE_SYSTEM.md)
-- [Examples](../crates/parlang/examples/)
+- [GENERIC_TYPES.md](GENERIC_TYPES.md)
+- [EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md)
+- [PRELUDE.md](PRELUDE.md)
+- [TYPE_SYSTEM.md](TYPE_SYSTEM.md)
+- [ADR 0019](adr/0019-built-in-ord-show-and-deriving.md)

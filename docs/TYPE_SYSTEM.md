@@ -153,9 +153,11 @@ Field access `e.x` and record patterns need the record type to be
 known already, for example from a let-bound record literal or from a
 function that returns a record. Applied to an unresolved type, such as
 a lambda parameter in `fun p -> p.age`, they fail with
-`Expected record type, got t0`. Annotations have no record form, so a
-lambda parameter can never be used as a record. A missing field
-reports the available fields. See [RECORDS.md](RECORDS.md).
+`Expected record type, got t0`. Annotations have no record form. To
+use a parameter as a record, pass it through a function whose type is
+a known record type and read the fields of the result, as in
+`(asPoint p).x`; [RECORDS.md](RECORDS.md) explains this pattern. A
+missing field reports the available fields.
 
 ## Data Types and the Prelude
 
@@ -169,7 +171,8 @@ Node Leaf 1 Leaf
 -- prints: Node Leaf 1 Leaf
 ```
 
-Constructor applications are curried, like `Some 3` or `Cons 1 Nil`.
+A constructor is always applied to all its arguments, like `Some 3` or
+`Cons 1 Nil`; a bare `Some` or a partial `Cons 1` is rejected.
 Applying a constructor to the wrong number of arguments is a type error
 such as `Constructor 'Some' expects 1 arguments, but got 2`.
 
@@ -432,7 +435,7 @@ position.
 Limitations:
 
 - Annotations have no tuple, record or unit forms.
-- A lambda parameter cannot be used as a record.
+- A bare lambda parameter cannot be used as a record (`p.x`).
 - `rec` is monomorphic.
 - Arithmetic on operands of unknown type defaults to `Int`.
 - Type aliases take no parameters.
