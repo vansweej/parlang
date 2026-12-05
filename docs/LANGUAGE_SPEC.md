@@ -1421,4 +1421,155 @@ recursion in tail position runs in constant evaluator depth and so
 never stops. For example, `(rec loop -> fun x -> loop x) 0` is well
 typed, but evaluating it loops forever.
 
+## 10. Program Output
+
+### 10.1 What is printed
+
+When a program has a body expression, the interpreter prints the
+`show` text of the body's value, followed by a newline. The surface
+evaluator and the Core machine (`--core`) print the same bytes.
+
+Values of type `Int`, `Bool`, `Char`, `Float`, `()` and `Ordering` are
+printed natively. Tuples and non-empty records whose components can be
+printed natively are printed natively too. Record fields are printed in
+sorted order. For every other type the interpreter prints the result of
+`show body`. That result is a string, so it is printed with its quotes.
+
+| Body | Printed |
+|------|---------|
+| `1 == 2` | `false` |
+| `(-1, 2.0, '\n', ())` | `(-1, 2.0, '\n', ())` |
+| `{b: true, a: 1}` | `{a: 1, b: true}` |
+| `"hi"` | `"hi"` |
+| `show 42` | `"42"` |
+
+### 10.2 Defaulting for output
+
+The result type may still contain type variables that are constrained
+only by `Show`, `Eq` or `Ord`. These variables default to `()`, so the
+result can still be printed. For example, the body `Nil` prints `[]`,
+and `(Nil, None)` prints `([], None)`.
+
+### 10.3 Results that cannot be printed
+
+The interpreter checks that the result can be printed before it
+evaluates anything. The check fails with a type error in these cases:
+
+- The result is a function, or a type without a `Show` instance. The
+  error is `no instance for Show ...`.
+- The program defines no string type, i.e. no one-parameter data type
+  with the `Cons` and `Nil` constructors. The error text starts with
+  `show needs a string type: ...`. This error can only occur when the
+  implicit prelude is not in scope (see §6).
+
+### 10.4 REPL output
+
+The REPL reads one input at a time. If the input ends in a body
+expression, the REPL prints the line `Type: <type>` and then the
+printed value from §10.1. If the input contains only declarations, the
+REPL keeps them for later inputs and prints `Declarations added.`.
+
+### 10.5 Trace output
+
+`parlang trace <file>` runs the program on the Core CEK machine and
+prints its reduction steps, followed by the line `result: <show text>`.
+`--fuel N` limits the number of machine steps (default 10000). When the
+limit is reached, the error is `trace error: step limit of N exceeded`.
+With `--raw`, every raw machine step is printed instead of the reduction
+view.
+
+## 11. Errors
+
+### 11.1 Error phases and printed prefixes
+
+In file mode, an error is printed as a single line on standard error,
+and the process exits with status 1. Each phase uses its own prefix:
+
+| Phase | File mode prefix | REPL prefix |
+|-------|------------------|-------------|
+| Parsing | `Parse error:` | `Parse error:` |
+| Module loading, linking | `module error:` | `Module error:` |
+| Type checking | `type error:` | `Type error:` |
+| Surface evaluation | `Error:` | `Evaluation error:` |
+| `--core` evaluation | `eval error:` | `eval error:` |
+
+If the root file has an explicit `import`, a parse error in any
+module is printed as `module error: in module <m>: ...`. With `--core`, internal
+phase failures can also appear: `dictionary insertion error:`,
+`elaboration error:` and `lint error:`. If a program type checks, these
+indicate an interpreter bug.
+
+### 11.2 Type errors
+
+The following table lists common type error messages. Placeholders are
+shown in angle brackets.
+
+| Error | Example message |
+|-------|-----------------|
+| Unbound variable | `Unbound variable: <x>` |
+| Unification | `Cannot unify types: <t1> and <t2>` |
+| Occurs check | `Occurs check failed: t<n> occurs in <t>` |
+| Missing instance | `no instance for <C> <T>` |
+| Ambiguity | `ambiguous type variable in constraint <c>` |
+| Duplicate class | `Duplicate class: <C>` |
+| Duplicate instance | `Duplicate instance: <i>` |
+| Missing method | `Instance <i> does not define method '<m>'` |
+| Unknown class | `Unknown class: <C>` |
+| Incomplete match | `Non-exhaustive match: missing <p>, ...` |
+| Tuple index | `Tuple index <i> out of bounds for tuple of arity <n>` |
+| Not a tuple | `Expected tuple type, got <t>` |
+| Missing field | `Field '<f>' not found. Available fields: [...]` |
+| Not a record | `Expected record type, got <t>` |
+| Unknown constructor | `Unknown constructor: <K>` |
+| Constructor arity | `Constructor '<K>' expects <n> arguments, but got <m>` |
+| Duplicate type | `Duplicate type name: <T>` |
+| Duplicate constructor | `Duplicate constructor: <K>` |
+| Alias cycle | `Type alias cycle detected: <A> -> <B>` |
+| Kind mismatch | `Kind mismatch for <t>: expected kind <k>, found <k'>` |
+| Deriving | `cannot derive <C> for <T>: <reason>` |
+
+In file mode an unknown name is reported earlier, by the module
+linker (`<m> uses <x>, which is not in scope`, §11.3); the
+`Unbound variable` error appears in the REPL.
+
+### 11.3 Module errors
+
+The module loader (see §6) reports these errors after the
+`module error:` prefix:
+
+- `module "<p>" imported by <m> was not found (searched: ...)`
+- `cannot read module <m>: <reason>`
+- `in module <m>: <parse error>`
+- `import cycle: <a> -> <b> -> ...`
+- `conflicting fixities for operator <op> imported into <m>`
+- `<m> imports <x> from <n>, which does not export it`
+- `module <m> exports <x>, which is not in scope`
+- `module <m> exports module <A>, but no import is aliased <A>`
+- `module <m> exports <x>, which names entities from more than one module`
+- `<m> uses <x>, which is not in scope`
+- `<m> uses <x>, which is ambiguous between imports`
+- `<m> uses qualifier <A>, but no import is aliased <A>`
+- `<m> redefines <x>, which an import provides`
+
+### 11.4 Evaluation errors
+
+Type checking rejects most faulty programs before they run. The
+following errors can still occur at run time:
+
+| Error | Message |
+|-------|---------|
+| Division by zero (Int or Float) | `Division by zero` |
+| Integer overflow | `Type error: Integer overflow in addition` |
+| Evaluator recursion too deep | `recursion limit exceeded` |
+
+Subtraction, multiplication and division report
+`Integer overflow in subtraction`, `... in multiplication` and
+`... in division`. In file mode the line reads
+`Error: Type error: Integer overflow in addition`; with `--core` the
+messages come from the Core machine, for example
+`eval error: integer division by zero`. Some other evaluation errors also exist, such as an
+unbound variable, a missing field, an unknown constructor or a failed
+pattern match. These can only occur if an internal invariant is
+violated, because the type checker rules them out (see §4 and §7).
+
 **End of Specification**
