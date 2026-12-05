@@ -196,7 +196,9 @@ The unifier (`unify`) handles these cases:
   unifies with an applied type such as `List Int` by binding `f` to the
   type constructor.
 
-Any other pair fails with `Cannot unify types: A and B`.
+Two record types with different field names fail with
+`Record types have different fields`. Any other pair fails with
+`Cannot unify types: A and B`.
 
 ### Occurs Check
 
@@ -308,8 +310,10 @@ are prefixed with `Type error:`.
 
 - `rec` is monomorphic: the recursive name has one type inside its own
   body, so polymorphic recursion is not possible.
-- Records cannot be lambda parameters, because field access needs a
-  known record type and annotations have no record form.
+- A bare lambda parameter cannot be used as a record, because field
+  access needs a known record type and annotations have no record
+  form. Passing it through a function with a known record type first
+  works; see [RECORDS.md](RECORDS.md).
 - Annotations have no record, tuple or unit types.
 - Arithmetic on unknown operands defaults to `Int`.
 - Type aliases take no parameters.
