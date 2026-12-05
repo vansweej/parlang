@@ -14,10 +14,12 @@ documentation changes, and the next build of the book follows.
 Part I is the language reference. Part II follows a program from the
 surface syntax through the typed AST and System F Core down to a trace of
 the CEK machine, using real output of the interpreter. Part III covers the
-command line, the REPL, the dump stages and editor support. Part IV
-documents the standard library. The appendices contain every example
-program shipped with the interpreter and the architecture decision
-records.
+command line, the REPL, the dump stages, editor support and the nix
+flake. Part IV documents the standard library: the implicit prelude and
+the map library. Part V looks inside the interpreter: the AST, the
+parser, the types and the type checker, the DOT output and the module
+system. The appendices contain every example program shipped with the
+interpreter and the architecture decision records.
 
-Mermaid diagrams from the Markdown documentation are not rendered in this
-edition; a note marks each place where one was omitted.
+Mermaid diagrams from the Markdown documentation appear as pictures.
+They are rendered ahead of time and kept in the repository.
