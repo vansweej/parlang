@@ -515,4 +515,160 @@ Class constraints are written only in class and instance contexts
 (§3.2) as `C a` or `(C a, D b)` followed by `=>`. An annotation
 cannot contain a constraint. Constraints are inferred (§4).
 
+## 4. Types
+
+### 4.1 Types and Type Schemes
+
+```
+τ ::= Int | Bool | Char | Float | ()
+    | (τ1, ..., τn)                 n >= 2, tuple
+    | {l1: τ1, ..., ln: τn}         closed record
+    | T τ1 ... τn                   data type application
+    | α                             type variable
+    | α τ1 ... τn                   applied type variable
+    | τ1 -> τ2                      function
+σ ::= ∀α1 ... αn. C1 β1, ..., Ck βk => τ
+```
+
+- Records are closed. Two record types are equal only when they have
+  the same field names and the same field types. Field order does not
+  matter.
+- There is no `String` type name: strings have type `List Char`
+  (§6).
+- A data type parameter can have a higher kind such as `* -> *`.
+  This lets a class range over type constructors, as `Functor` does.
+  Kinds are inferred and checked, and a mismatch is a kind error
+  (see docs/adr/0012).
+- A type scheme quantifies type variables and can carry class
+  constraints. For example, an equality-based function gets the
+  scheme `∀a. Eq a => a -> a -> Bool`.
+
+### 4.2 Static Checking
+
+Every program is type checked before it is evaluated. This holds in
+file mode, in the REPL and for `--core`. The checker uses
+Hindley-Milner inference (Algorithm W) extended with
+single-parameter type classes. A program with a type error is never
+run.
+
+- **Let-polymorphism.** The checker generalises the type of a `let`
+  (or top-level `let`) binding over the variables that are not free
+  in the environment. Each use of the name gets a fresh instance.
+  There is no value restriction.
+- **Recursion.** `rec f -> e` gives `f` one fresh monomorphic type
+  inside `e` and unifies that type with the type of `e`. Recursive
+  uses therefore share one type. The `let` that binds the `rec`
+  expression can generalise it afterwards.
+- **Constraints.** When a class method or a comparison is used, the
+  checker records a wanted constraint. At a `let` it generalises
+  constraints over quantified variables into the scheme. A constraint
+  on a variable that is neither quantified nor fixed by the
+  environment is ambiguous. Class constraints are never defaulted.
+  The one exception is program output (§10).
+
+### 4.3 Typing Rules
+
+The rules below cover the core of the system. Γ is the typing
+environment, and `inst` and `gen` instantiate and generalise
+schemes.
+
+```
+  x : σ ∈ Γ    τ = inst(σ)
+  ------------------------            [T-VAR]
+        Γ ⊢ x : τ
+
+     Γ, x : τ1 ⊢ e : τ2
+  ------------------------            [T-ABS]
+  Γ ⊢ fun x -> e : τ1 -> τ2
+
+  Γ ⊢ e1 : τ1 -> τ2    Γ ⊢ e2 : τ1
+  --------------------------------    [T-APP]
+          Γ ⊢ e1 e2 : τ2
+
+  Γ ⊢ e1 : τ1    σ = gen(Γ, τ1)    Γ, x : σ ⊢ e2 : τ
+  --------------------------------------------------  [T-LET]
+            Γ ⊢ let x = e1 in e2 : τ
+
+  Γ ⊢ e1 : Bool    Γ ⊢ e2 : τ    Γ ⊢ e3 : τ
+  ------------------------------------------  [T-IF]
+     Γ ⊢ if e1 then e2 else e3 : τ
+
+  Γ ⊢ e1 : τ    Γ ⊢ e2 : τ    Eq τ
+  --------------------------------    [T-EQ]   op in == !=
+        Γ ⊢ e1 op e2 : Bool
+
+  Γ ⊢ e1 : τ    Γ ⊢ e2 : τ    Ord τ
+  ---------------------------------   [T-ORD]  op in < <= > >=
+        Γ ⊢ e1 op e2 : Bool
+
+  Γ ⊢ e1 : τ    Γ ⊢ e2 : τ    τ in {Int, Float}
+  ---------------------------------------------  [T-ARITH]
+        Γ ⊢ e1 op e2 : τ                  op in + - * /
+
+  Γ ⊢ e : τ    for each i: Γ ⊢ pi : τ ⇒ Γi    Γ, Γi ⊢ ei : τ'
+  arms p1 ... pn exhaustive for τ
+  ------------------------------------------------------  [T-MATCH]
+      Γ ⊢ match e with | p1 -> e1 ... | pn -> en : τ'
+```
+
+For [T-ARITH], both operands must have the same type, either `Int` or
+`Float`. Arithmetic never mixes the two. If the operand type is still
+an unresolved variable when the operator is checked, it is fixed to
+`Int`. In [T-MATCH], `Γ ⊢ p : τ ⇒ Γi` means that pattern `p` matches
+type `τ` and binds the variables in `Γi`.
+
+### 4.4 Annotations and Type Aliases
+
+An annotation `let x : T = e` or `fun (x : T) -> e` is unified with
+the inferred type. A mismatch is a unification error. Type variables
+in an annotation are ordinary variables and can be instantiated, so
+an annotation can make a binding more specific. It cannot make a
+binding more general than its definition.
+
+`type T = τ` introduces an alias that is fully expanded during
+checking, so `T` and `τ` are interchangeable. Cyclic top-level
+aliases are an error. An alias cannot be used in a data constructor
+field, and an alias cannot be an instance head.
+
+```parlang
+type IntFn = Int -> Int;
+let inc : IntFn = fun x -> x + 1;
+inc 41
+```
+
+This program prints `42`.
+
+### 4.5 Exhaustiveness
+
+Every `match` must be exhaustive. The checker uses a usefulness
+algorithm on the typed patterns (`match_coverage.rs`). It knows the
+full constructor sets of `Bool`, `()`, tuples, records and data
+types. Integer and character literals never complete a match by
+themselves, so a match on `Int` or `Char` needs a variable or `_`
+arm. A non-exhaustive match is a type error. The error names one
+pattern that is not covered, for instance:
+
+```
+Non-exhaustive match: missing false
+```
+
+### 4.6 Type Errors
+
+Type errors fall into these categories:
+
+- unbound variables and unknown constructors
+- unification failures, including the occurs check, record field
+  mismatches, and tuple or record projection errors
+- constructor arity and type-constructor arity mismatches, and kind
+  mismatches
+- duplicate type, constructor, class or method names, and alias
+  cycles
+- class and instance errors: unknown class, invalid instance head or
+  context, duplicate or overlapping instance, missing or unknown
+  methods, method too specific, `deriving` that cannot be honoured
+- missing instances (`NoInstance`) and ambiguous constraints
+- non-exhaustive matches
+
+§11 gives the exact message texts and the way the CLI reports them.
+
 **End of Specification**
