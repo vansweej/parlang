@@ -768,13 +768,15 @@ name. The type checker first infers the type of the record expression
 type, the field is looked up in it; an absent field is the error
 `FieldNotFound`. If the type is anything else, including a type
 variable that is not yet resolved, the result is the error
-`RecordExpected`. Type annotations have no record form, so a lambda
-parameter can never be used as a record: `fun p -> p.x` and a record
-pattern on `p` are both `RecordExpected`, even when the lambda is
-applied directly to a record. Field access and record patterns work
-on expressions whose record type is already known, such as a
-`let`-bound record literal or the result of a function that returns
-a record.
+`RecordExpected`. Type annotations have no record form, so `p.x` and
+a record pattern on a bare lambda parameter `p` are both
+`RecordExpected`, even when the lambda is applied directly to a
+record. Field access and record patterns work on expressions whose
+record type is already known, such as a `let`-bound record literal,
+the result of a function that returns a record, or a parameter passed
+through a function whose type is a known record type, as in
+`(asPoint p).x` with `let asPoint = fun p -> if true then p else
+origin` (`examples/records.par`).
 
 ### 5.5 Classes and instances
 
