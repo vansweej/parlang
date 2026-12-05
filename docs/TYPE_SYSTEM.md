@@ -157,6 +157,87 @@ a lambda parameter in `fun p -> p.age`, they fail with
 lambda parameter can never be used as a record. A missing field
 reports the available fields. See [RECORDS.md](RECORDS.md).
 
+## Data Types and the Prelude
+
+A `data` declaration introduces a new type with constructors. It can
+be top-level, ending in `;`, or local, written as `data ... in e`. Data
+types can be polymorphic and recursive:
+
+```parlang
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving (Show);
+Node Leaf 1 Leaf
+-- prints: Node Leaf 1 Leaf
+```
+
+Constructor applications are curried, like `Some 3` or `Cons 1 Nil`.
+Applying a constructor to the wrong number of arguments is a type error
+such as `Constructor 'Some' expects 1 arguments, but got 2`.
+
+The implicit prelude provides `List` (`Nil`, `Cons`) and `Option`
+(`None`, `Some`). Declarations in your own program take precedence
+over prelude names. See [PRELUDE.md](PRELUDE.md).
+
+A program result must have a Show instance. A top-level data type gets
+one from a `deriving` clause:
+
+```parlang
+data Shape = Circle Int | Square Int deriving (Show);
+Circle 3
+-- prints: Circle 3
+```
+
+Only `Eq`, `Ord` and `Show` can be derived, and only on top-level data
+types. A result of a local data type cannot be shown. See
+[ADR 0019](adr/0019-built-in-ord-show-and-deriving.md).
+
+## Type Aliases
+
+A type alias gives a name to an existing type: top-level
+`type Name = Int;` or local `type F = Int -> Int in e`. The right-hand
+side may use only `Int`, `Bool`, arrows, parentheses and other alias
+names. Aliases take no parameters and are transparent: an alias and the
+type it names are interchangeable.
+
+```parlang
+type Num = Int;
+let n : Num = 3;
+n + 1
+-- prints: 4
+```
+
+## Type Inference
+
+The checker uses Algorithm W. Every `let` and top-level `let` is
+generalised, so one definition can be used at several types:
+
+```parlang
+let id = fun x -> x;
+(id 1, id true)
+-- prints: (1, true)
+```
+
+Recursive functions use `rec`. A `rec` binding is monomorphic inside
+its own body:
+
+```parlang
+let fact = rec f -> fun n -> if n == 0 then 1 else n * f (n - 1);
+fact 5
+-- prints: 120
+```
+
+A composition helper `fun f -> fun g -> fun x -> f (g x)` gets a fully
+polymorphic type built from three type variables, without any
+annotation. See [TYPE_INFERENCE.md](TYPE_INFERENCE.md).
+
+## Type Annotations
+
+Annotations are optional. They can appear in the forms
+`let x : T = e;`, `fun (x : T) -> e` (parentheses required), and in
+class method signatures. Lowercase type variables in an annotation are
+flexible: the checker may specialise them. There is no annotation
+syntax for tuples, records or unit, and no constraints (`=>`). See
+[TYPE_ANNOTATIONS.md](TYPE_ANNOTATIONS.md).
+
 ## See Also
 
 - [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) - the normative reference
