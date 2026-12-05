@@ -151,6 +151,160 @@ A bare uppercase item never names a constructor. It names a type or a class.
 | `Item` | any `ImportItem` | wraps an `ImportItem` |
 | `Module` | `module L` | re-exports everything imported under alias `L` |
 
+## Expressions
+
+`Expr` (`crates/parlang/src/ast.rs`, `Expr`) has 19 variants:
+
+| Variant | Contents | Surface example |
+|---------|----------|-----------------|
+| `Int` | `i64` | `42` |
+| `Bool` | `bool` | `true` |
+| `Char` | `char` | `'a'` |
+| `Float` | `f64` | `1.5` |
+| `Var` | name | `x`, `M.f` |
+| `BinOp` | `BinOp`, left, right | `1 + 2` |
+| `If` | condition, then, else | `if c then a else b` |
+| `Let` | name, optional `TypeAnnotation`, value, body | `let x = 1 in x` |
+| `Fun` | parameter, optional `TypeAnnotation`, body | `fun n -> n` |
+| `App` | function, argument | `f x` |
+| `Rec` | name, body | `rec f -> fun n -> ...` |
+| `Match` | scrutinee, list of (`Pattern`, `Expr`) arms | `match e with ...` |
+| `Tuple` | element list | `(10, 20)`, `()` |
+| `TupleProj` | tuple, index | `(10, 20).0` |
+| `TypeAlias` | name, `TypeExpr`, body | `type MyInt = Int in 42` |
+| `Record` | list of (field, `Expr`) | `{ x: 10, y: 20 }` |
+| `FieldAccess` | record, field name | `person.name` |
+| `TypeDef` | `name`, `type_params`, `constructors`, `body` | `data Color = Red \| Green in Red` |
+| `Constructor` | name, argument list | `Red`, `Some 1` |
+
+`TypeDef` is the expression-level form `data ... in body`. The top-level
+`data ...;` form is `Decl::Data`.
+
+## Desugared Forms
+
+Some surface syntax has no variant of its own. The parser rewrites it into
+the variants above:
+
+| Surface | Tree |
+|---------|------|
+| `"ab"` | `Constructor("Cons", [Char 'a', ...])`, ending in `Constructor("Nil", [])` |
+| `()` | `Tuple([])` |
+| `(+ 1)` (section) | `Fun("$sec", ...)` |
+| `(+)` (built-in operator) | `Fun "$lhs" (Fun "$rhs" (BinOp ...))` |
+| `a <+> b` (user operator) | `App(App(Var "<+>", a), b)` |
+| `do { x <- m; pure x }` | `App(App(Var "bind", m), Fun(x, ...))` |
+| `M.f`, `M.Nil` | `Var("M.f")`, `Constructor("M.Nil", ...)` |
+| `M .f` (with a space) | `FieldAccess` on `Constructor M` |
+
+More detail:
+
+- There is no string variant. String literals desugar at parse time, and
+  after linking the constructor names come from `Program.strings`.
+- There is no list literal syntax.
+- Inside a `do` block, a `let` statement becomes `Expr::Let`, and a bare
+  statement binds `_`.
+- Qualified names are plain dotted strings. The same holds for types: a
+  qualified type annotation becomes `Concrete("M.U")`.
+
+## Patterns
+
+`Pattern` (`crates/parlang/src/ast.rs`, `Pattern`):
+
+| Variant | Surface | Note |
+|---------|---------|------|
+| `Literal` | `0`, `true`, `'a'` | holds a `Literal` |
+| `Var` | `n` | binds the value |
+| `Wildcard` | `_` | matches anything |
+| `Tuple` | `(a, b)` | |
+| `Record` | `{ name: n }` | may list only some of the fields |
+| `Constructor` | `B x rest` | name plus argument patterns |
+
+`Literal` has only `Int` (`i64`), `Bool` and `Char`. It is used only in
+patterns, so there are no float literal patterns.
+
+```parlang
+-- a record pattern that names only one field
+match person with
+| { name: n } -> n
+```
+
+Match exhaustiveness is checked at type-check time by
+`crates/parlang/src/match_coverage.rs`.
+
+## Type Syntax
+
+There are two type languages.
+
+`TypeAnnotation` is used for annotations on `let` and `fun`, class method
+signatures and instance heads:
+
+| Variant | Meaning |
+|---------|---------|
+| `Concrete` | named type starting with an uppercase letter, e.g. `Int`, `M.U` |
+| `Var` | type variable starting with a lowercase letter |
+| `Fun` | function type `a -> b` |
+| `App` | type constructor applied to arguments, e.g. `Tree a` |
+| `VarApp` | type variable applied to arguments (higher-kinded), e.g. `f a` |
+
+`TypeExpr` is used only by type aliases (`Expr::TypeAlias` and
+`Decl::TypeAlias`). Its variants are `Int`, `Bool`, `Fun` and `Alias` (a
+reference to another alias by name).
+
+## Operators
+
+`BinOp` covers the built-in operators:
+
+| Variant | Symbol |
+|---------|--------|
+| `Add` `Sub` `Mul` `Div` | `+` `-` `*` `/` |
+| `Eq` `Neq` | `==` `!=` |
+| `Lt` `Le` `Gt` `Ge` | `<` `<=` `>` `>=` |
+
+User-defined operators are not `BinOp`s. They are ordinary applications of
+a `Var` (see Desugared Forms). Fixities are resolved while parsing by
+`crates/parlang/src/fixity.rs`.
+
+## Printing the Tree
+
+`ast.rs` implements `Display` for `Expr`, `Program`, `TypeExpr`,
+`TypeAnnotation`, `Literal`, `Pattern` and `BinOp`:
+
+- `Expr` fully parenthesises compound forms, so `1 + 2` prints as
+  `(1 + 2)`.
+- `Program` prints just the body when there are no declarations, and
+  otherwise prints `(d1; d2; body)`.
+
+The public helpers `fixity_decl_text` (for example `infixl 6 <+>`, with
+identifier operators written in backticks), `module_decl_text` (the
+`module (...)` header) and `import_decl_text` (one import line) render
+declarations. Private helpers such as `value_name_text` and
+`import_item_text` support them.
+
+Print a file's tree with `parlang f.par --dump`. Use `--dump --stage typed`
+to print the typed tree (rendered by `typed_program_to_text`) and
+`--dump-dot` for Graphviz output (`crates/parlang/src/dot.rs`).
+
+## Changing the Tree
+
+Adding or changing an `Expr` or `Decl` variant touches every module that
+matches on it. Check these files in `crates/parlang/src/`:
+
+- `ast.rs` - the type itself and its `Display` impl
+- `parser.rs` - construction and parser tests
+- `typechecker.rs` - inference; if the typed form changes, also
+  `typed_ast.rs` and `elaborate.rs`
+- `eval.rs` - evaluation
+- `dot.rs` - Graphviz output for both the parsed and the typed tree
+- `modules/link.rs`, `modules/rename.rs`, `modules/interface.rs` - linking
+- `dictionary/` (`erase.rs`, `show.rs`) - rebuild expressions from the typed
+  tree
+- `derive.rs` - builds derived instances
+- `match_coverage.rs` - pattern changes
+
+Grep for the variant (for example `Expr::TypeDef`) to confirm the list.
+Then run `cargo test --workspace` to catch any exhaustive matches that were
+missed.
+
 ## See Also
 
 - [PARSER_GUIDE.md](PARSER_GUIDE.md) - how source text becomes this tree
