@@ -158,6 +158,180 @@ result        Bool -> Int
 The two branches of an `if` must have the same type. The condition must
 be `Bool`.
 
+## Type Schemes
+
+A type scheme is a type with some variables quantified, such as
+`forall t0. t0 -> t0`. Names bound by `let` (local or top-level) have
+schemes. Lambda parameters and `rec` names have plain types.
+
+### Generalisation
+
+After the checker infers the right-hand side of a `let`, it
+generalises the type. It quantifies every variable that is free in the
+type but not free in the environment. ParLang has no value
+restriction, so any `let` right-hand side is generalised. In the
+implementation this is `TypeEnv::generalize` (and
+`generalize_constrained` when class constraints are involved).
+
+### Instantiation
+
+Each use of a name with a scheme replaces the quantified variables
+with fresh type variables (`TypeEnv::instantiate`). This is why two
+uses of `id` can have different types.
+
+## Unification Rules
+
+The unifier (`unify`) handles these cases:
+
+- Equal base types (`Int`, `Bool`, `Char`, `Float`, `()`) unify.
+- A type variable unifies with any type by binding it, after the occurs
+  check below. A variable unifies with itself without a binding.
+- Function types unify their argument and result types in turn.
+- Applied types such as `Option t0` unify when the type names match
+  and the arguments unify pairwise.
+- Tuples unify when they have the same arity, component by component.
+- Records unify only when they have exactly the same field names. The
+  field types then unify pairwise. Records are closed.
+- An applied type variable, such as `f a` in a higher-kinded class,
+  unifies with an applied type such as `List Int` by binding `f` to the
+  type constructor.
+
+Any other pair fails with `Cannot unify types: A and B`.
+
+### Occurs Check
+
+A variable cannot be bound to a type that contains it, because the
+result would be infinite. Self-application is the classic example:
+
+```parlang
+fun x -> x x
+```
+
+This is rejected with a message of the shape
+`Occurs check failed: t0 occurs in t0 -> t1`. The variable numbers
+may differ.
+
+## Data Types
+
+Each constructor of a `data` declaration gets a scheme. With the
+prelude `Option`, the constructor `Some` has the scheme
+`forall t0. t0 -> Option t0`, and `None` has `forall t0. Option t0`.
+Using a constructor instantiates its scheme, just like a variable.
+A `match` arm on a constructor pattern instantiates the scheme too, and
+unifies the result with the scrutinee type.
+
+A constructor pattern with the wrong number of arguments is an error:
+`Constructor 'Some' expects 1 arguments, but got 2`.
+
+## Type Classes and Constraints
+
+Some operators create wanted constraints. `==` and `!=` require `Eq`.
+`<`, `<=`, `>` and `>=` require `Ord`. Class methods add the
+constraints of their class. The checker solves each constraint against
+the known instances: built-in, derived, prelude and user instances.
+
+When a `let` is generalised, constraints on quantified variables are
+kept in the scheme:
+
+```parlang
+let same = fun a -> fun b -> a == b in same 1 2
+-- same : forall t0. Eq t0 => t0 -> t0 -> Bool  (inferred, not output)
+```
+
+A constraint with no instance fails with, for example,
+`no instance for Ord Bool`. A constraint on a variable that is neither
+quantified nor fixed by the rest of the program is reported as an
+`ambiguous type variable in constraint` error.
+
+The program result must have a `Show` instance. If the result type
+still contains unresolved variables, they default to `()` for printing.
+So a body of `Nil` prints `[]`.
+
+## Arithmetic and Defaulting
+
+The operators `+`, `-`, `*` and `/` need two operands of the same type,
+either `Int` or `Float`. Nothing is converted automatically. Mixing
+them fails with `Cannot unify types`. If neither operand type is known,
+the operator defaults to `Int`:
+
+```parlang
+fun a -> fun b -> a + b
+-- inferred type (not output): Int -> Int -> Int
+```
+
+The operator `(+)` used as a value also has type `Int -> Int -> Int`.
+For `Float` arithmetic, give one operand a known `Float` type, or use a
+section such as `(+ 1.5)`.
+
+Annotating the whole binding does not help: the body is inferred
+first, `a + b` defaults to `Int`, and the binding is then rejected
+because `Int` does not unify with the `Float` annotation. Annotating a
+parameter does help, because its type is known before the body is
+checked: `fun (a : Float) -> fun b -> a + b` has type
+`Float -> Float -> Float`.
+
+## Pattern Matching
+
+The scrutinee of a `match` is inferred first. Each pattern is then
+typed against it. Variables in a pattern are bound to the matching
+component types. Literal patterns (`Int`, `Char`, `Bool`) unify the
+literal type with the scrutinee, and there are no `Float` patterns. All
+arm bodies must have one type. After inference, the match is checked
+for exhaustiveness. See
+[EXHAUSTIVENESS_CHECKING.md](EXHAUSTIVENESS_CHECKING.md).
+
+## Error Messages
+
+- `Cannot unify types: Int and Bool` - two types must be equal but are
+  not, as in `if 1 then 2 else 3`. The order of the two types may vary.
+- `Occurs check failed: t0 occurs in t0 -> t1` - an infinite type, as
+  in `fun x -> x x`. The variable numbers may differ.
+- `Unbound variable: x` - an unknown name in the REPL. In file mode,
+  the module linker reports first that the name is not in scope.
+- `Constructor 'Some' expects 1 arguments, but got 2` - a constructor
+  pattern with the wrong arity.
+- `no instance for Show (t0 -> t0)` - a missing instance, here a
+  function used as the program result.
+- `ambiguous type variable in constraint ...` - a constraint that
+  nothing determines.
+- `Expected record type, got t0` - a field access on a value whose
+  record type is not known yet, as in `fun p -> p.age`.
+- `Field 'f' not found. Available fields: [...]` - a field access on a
+  record without that field.
+- `Non-exhaustive match: missing false` - a `match` that does not cover
+  every value.
+
+In file mode these are prefixed with `type error:`. In the REPL they
+are prefixed with `Type error:`.
+
+## Limitations
+
+- `rec` is monomorphic: the recursive name has one type inside its own
+  body, so polymorphic recursion is not possible.
+- Records cannot be lambda parameters, because field access needs a
+  known record type and annotations have no record form.
+- Annotations have no record, tuple or unit types.
+- Arithmetic on unknown operands defaults to `Int`.
+- Type aliases take no parameters.
+
+## Implementation Map
+
+- `crates/parlang/src/types.rs` - `Type`, `TypeVar`, `TypeScheme`
+- `crates/parlang/src/typechecker.rs` - `TypeEnv` (`instantiate`,
+  `generalize`, `generalize_constrained`), `unify`, `infer`,
+  `infer_binop`, `infer_match`, `infer_rec`, `typecheck`,
+  `typecheck_program`
+- `crates/parlang/src/typed_ast.rs` - `typed_program_to_text`
+- `crates/parlang/src/match_coverage.rs` - `check_match`
+- `crates/parlang/src/derive.rs` - `validate_deriving`,
+  `derive_instances`
+- `crates/parlang/src/parser.rs` - `type_annotation`
+- Tests in `crates/parlang/tests/`: `type_inference_tests.rs`,
+  `type_annotation_tests.rs`, `typechecker_advanced_tests.rs`,
+  `type_alias_tests.rs`, `generic_types_tests.rs`,
+  `sum_type_tests.rs`, `top_level_decl_tests.rs`,
+  `examples_execution_tests.rs`
+
 ## See Also
 
 - [TYPE_SYSTEM.md](TYPE_SYSTEM.md) - the types of ParLang
