@@ -1324,24 +1324,24 @@ mod tests {
     }
 
     #[test]
-    fn module_main_doc_shows_current_help() {
-        let doc = include_str!("../../../docs/MODULE_MAIN.md");
+    fn cli_doc_shows_current_help() {
+        let doc = include_str!("../../../docs/CLI_AND_REPL.md");
         let help = Cli::command().render_long_help().to_string();
         let expected = help.trim_end();
         assert!(
             doc.contains(expected),
-            "docs/MODULE_MAIN.md Help Output is stale; rendered help:\n{expected}"
+            "docs/CLI_AND_REPL.md help block is stale; rendered help:\n{expected}"
         );
     }
 
     #[test]
     fn docs_show_current_banners() {
-        let module_doc = include_str!("../../../docs/MODULE_MAIN.md");
+        let cli_doc = include_str!("../../../docs/CLI_AND_REPL.md");
         let readme = include_str!("../../../README.md");
         for text in [banner(false), banner(true)] {
             assert!(
-                module_doc.contains(&text),
-                "docs/MODULE_MAIN.md lacks banner:\n{text}"
+                cli_doc.contains(&text),
+                "docs/CLI_AND_REPL.md lacks banner:\n{text}"
             );
             assert!(readme.contains(&text), "README.md lacks banner:\n{text}");
         }
