@@ -1,81 +1,68 @@
-# Module: parlang-core prelude (Arc B Core seam)
+# Core Prelude Module (crates/parlang-core/src/prelude.rs)
+
+This guide covers the Core-level prelude in `parlang-core`. It is a small
+seed environment, not the standard library that ParLang programs use.
 
 ## Role
 
-The `parlang-core` prelude module provides the pure standard prelude built
-atop the Arc C Core VM. It currently provides a single Core-defined function,
-`not`, composed using the existing `Term` builder API without any new `Term`
-variants or evaluator primitives. Strings in Core are `List Char` (ADR 0004);
-a string prelude is deferred until Core can type `List Char` binders.
+`prelude.rs` builds a tiny seed environment that binds only `not`. It builds
+the term with the Core builder (`lam`, `con`, `var`, `bool_`) and evaluates
+it into an `Environment` (see `prelude.rs`, lines 50-62).
+
+The module is re-exported from `crates/parlang-core/src/lib.rs` as `prelude`
+and `PreludeError`, but only tests call it: the in-file tests
+`prelude_builds`, `not_true_is_false` and `from_build_error_converts`,
+`crates/parlang-core/tests/core_prelude.rs`, and
+`crates/parlang/tests/examples_execution_tests.rs`.
+
+The product pipeline does not use the seed environment: `run_core` in
+`pipeline.rs` evaluates each elaborated program in an empty `Environment`.
 
 ## Public API
 
-### `prelude() -> Result<Environment, PreludeError>`
+- `pub fn prelude() -> Result<Environment, PreludeError>` returns the seed
+  environment, or the first build or evaluation error.
+- `PreludeError` has two variants: `Build(BuildError)` and `Eval(EvalError)`.
+  It implements `Display`, `std::error::Error`, and `From` for both wrapped
+  error types, so `?` works inside the builder code.
 
-Builds and returns an `Environment` pre-populated with the prelude bindings.
-Each binding is constructed as a `Term` via the `builder` module, evaluated
-against the environment accumulated so far, and then bound into the
-environment returned to the next seed step.
+## Where the Real Prelude Comes From
 
-### `PreludeError`
+The standard prelude is the surface module `crates/parlang/std/prelude.par`,
+which every program imports implicitly. The module loader links only the
+prelude declarations that a program reaches. The linked program then goes
+through type checking, `insert_dictionaries`, `elaborate_program`, lint
+(`check_elaborated`) and Core evaluation, so prelude functions run on Core
+as ordinary elaborated code.
 
-An error type unifying the two failure modes that can occur while building
-the prelude:
-
-- `PreludeError::Build(BuildError)` — a term failed to build (e.g., an empty
-  binder or constructor name).
-- `PreludeError::Eval(EvalError)` — a seed term failed to evaluate.
-
-`PreludeError` implements `Display`, `std::error::Error`, and `From<BuildError>`
-/ `From<EvalError>` for ergonomic `?`-based composition.
-
-## Core-defined functions
-
-One function is defined purely in terms of Core's `Lam`/`Con`/`App`
-constructs, with no new evaluator primitives:
-
-- **`not : Bool -> Bool`** - `\b: Bool. if b then false else true`, built as
-  `lam("b", BaseType::Bool, con("if", vec![var("b")?, bool_(false), bool_(true)])?)`.
-  As of slice 6c the `lam` builder takes `impl Into<Type>`, so `BaseType::Bool`
-  still works and the binder now renders capitalized as `\b: Bool. ...`.
+The surface prelude provides `data List a` (deriving `Eq`, `Ord`),
+`data Option a` (deriving `Eq`, `Ord`, `Show`), the classes `Functor`,
+`Applicative` and `Monad` with instances for `Option` and `List`, the
+functions `append`, `foldr`, `foldl`, `length`, `reverse`, `filter`,
+`concat`, `head`, `tail` (both return `Option`) and `fromOption`, and the
+operators `>>=`, `<$>` and `<*>`. See [PRELUDE.md](PRELUDE.md) for the full
+reference and [MODULE_MODULES.md](MODULE_MODULES.md) for how linking works.
 
 ## Strings
 
-Strings in Core are `List Char` under ADR 0002's `Cons`/`Nil` encoding (see
-[adr/0004-core-char-and-strings.md](adr/0004-core-char-and-strings.md)). There
-are no host string primitives: the earlier primitive-string false start has
-been retired, and those names are ordinary constructor names again.
+Strings are `List Char`, using the `List` type from the surface prelude
+(ADR 0004). Show text for base values is built with the reserved primitives
+`$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`; see
+[MODULE_CORE_EVAL.md](MODULE_CORE_EVAL.md).
 
-## Incremental seeding mechanism
+## Lint
 
-`prelude()` seeds the environment incrementally via `extend`-chaining:
+`prelude_env()` in `lint.rs` registers only `List` and is meant for tests.
+The product lints each elaborated program against the data environment that
+the elaborator produces.
 
-1. Start from `Environment::new()`.
-2. Build and evaluate the `not` term against the current environment, then
-   `extend` the environment with the resulting closure bound to `"not"`.
-3. Return the final environment.
-
-Because `Environment::extend` returns a new environment rather than mutating
-in place, each seeding step produces a new environment value that is passed
-forward to the next step, so a later prelude function can resolve earlier
-ones by name when it is evaluated.
-
-## Deferred: higher-order prelude functions
-
-Higher-order prelude functions (e.g., `map`, `filter`, `fold` over Core
-function-typed values) are deferred to the arc that introduces Core function
-types. `BaseType` cannot yet annotate a function-typed binder — it only
-covers `Int`, `Bool`, `Float`, `Unit`, and `Char` — so a prelude function
-whose parameter or result is itself a function cannot yet be given a faithful
-binder type annotation. This module's only Core-defined function, `not`, has
-a first-order (`Bool`-typed) binder, which is why it is expressible today.
-
-As of slice 6c `Term::Lam` carries a full Core `Type`, so a function-typed
-binder is now representable; the remaining gap is a Core definition and (slice
-6e) a Lint pass to check it.
-
-## References
+## See Also
 
 - [MODULE_CORE_EVAL.md](MODULE_CORE_EVAL.md)
+- [MODULE_CORE_LINT.md](MODULE_CORE_LINT.md)
 - [CORE_OPERATIONAL_SEMANTICS.md](CORE_OPERATIONAL_SEMANTICS.md)
-- [adr/0001-arc-c-eval-model.md](adr/0001-arc-c-eval-model.md)
+- [MODULE_ELABORATE.md](MODULE_ELABORATE.md)
+- [PRELUDE.md](PRELUDE.md)
+- [MODULE_MODULES.md](MODULE_MODULES.md)
+- [ADR 0001: Arc C eval model](adr/0001-arc-c-eval-model.md)
+- [ADR 0004: Core Char and strings](adr/0004-core-char-and-strings.md)

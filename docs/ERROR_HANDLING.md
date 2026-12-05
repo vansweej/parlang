@@ -1,632 +1,285 @@
-# Error Handling in ParLang
+# Error Handling
 
-This document describes error handling patterns, error types, and best practices for working with errors in ParLang.
+ParLang reports errors by pipeline stage. The type checker catches most
+mistakes before any evaluation starts. Every message has two parts: a stage
+prefix that names where the error happened, and a message from that stage.
 
-## Table of Contents
-- [Error Types](#error-types)
-- [Error Handling Patterns](#error-handling-patterns)
-- [Parser Errors](#parser-errors)
-- [Type Errors](#type-errors)
-- [Runtime Errors](#runtime-errors)
-- [Error Messages](#error-messages)
-- [Best Practices](#best-practices)
+## Overview
 
-## Error Types
+A program goes through these stages, in this order:
 
-ParLang has three main categories of errors:
+1. Read the source file.
+2. Parse it, including fixity declarations.
+3. Load and link modules: the imports plus the implicit prelude.
+4. Type check, including match exhaustiveness and the Show requirement on
+   the printed result.
+5. Insert type class dictionaries; the surface path then erases them back
+   to a plain program.
+6. Evaluate on the surface evaluator. With `--core`, three stages replace
+   this one: elaboration to Core, Core lint, and Core evaluation.
 
-### 1. Parse Errors
+Each stage has its own error type. There is no single unified error enum:
 
-Errors that occur during parsing of source code. There is no dedicated
-parse-error type: the parser returns a plain `String` error describing
-the failure, from either entry point:
+- Parse: plain `String` messages and `FixityError` (`fixity.rs`).
+- Modules: `ModuleError` (`modules.rs`).
+- Types: `TypeError` (`typechecker.rs`).
+- Dictionaries: `DictError` and `EraseError` (`dictionary`).
+- Surface evaluation: `EvalError` (`eval.rs`).
+- Core: `ElabError`, `LintError` and the Core `EvalError`.
 
-```rust
-pub fn parse_program(input: &str) -> Result<Program, String>
-pub fn parse_expr(input: &str) -> Result<Expr, String>
+## Error Prefixes
+
+The `parlang` binary in file mode uses these prefixes:
+
+```text
+Failed to read file '<f>': ...
+Parse error: ...
+module error: ...
+type error: ...
+dictionary insertion error: ...
+dictionary erasure error: ...
+Error: ...
 ```
 
-**Common causes:**
-- Syntax errors: `{ x: 1` (unclosed brace)
-- Integer overflow during parsing: `99999999999999999999`
-- Invalid operators: `1 ++ 2`
-- Malformed expressions: `if then else`
+The last prefix, `Error: `, covers surface evaluation errors and evaluator
+worker failures. With `--core`, three more prefixes can appear:
 
-**Example:**
-```parlang
-// Parse error: unclosed brace
-{ x: 1, y: 2
+```text
+elaboration error: ...
+lint error: ...
+eval error: ...
 ```
 
-### 2. Type Errors
+`dictionary erasure error: ` does not occur with `--core`.
 
-Errors that occur during type checking (which now runs on every program):
+Other modes use their own spellings:
 
-```rust
-pub enum TypeError {
-    UnboundVariable(String),
-    UnificationError(Box<Type>, Box<Type>),
-    OccursCheckFailed(TypeVar, Type),
-    RecursionRequiresAnnotation,
-    FieldNotFound(String, Vec<String>),
-    RecordExpected(String),
-    RecordFieldMismatch,
-    ConstructorArityMismatch(String, usize, usize),
-    TypeConstructorArityMismatch(String, usize, usize),
-    TypeAliasInDataPayload(String),
-    KindMismatch(String, String, String),
-    TypeAliasCycle(Vec<String>),
-    DuplicateTypeName(String),
-    DuplicateConstructor(String),
-    TupleIndexOutOfBounds(usize, usize),
-    TupleExpected(String),
-    UnknownConstructor(String),
-    NonExhaustiveMatch { missing: Vec<String> },
-}
+- Surface REPL: `Parse error: `, `Module error: `, `Type error: ` and
+  `Evaluation error: `, plus the lowercase dictionary prefixes.
+- Core REPL: `Parse error: ` and `Module error: `, then the lowercase
+  pipeline prefixes such as `type error: `, `elaboration error: `,
+  `lint error: ` and `eval error: `.
+- `trace` and `kernel-check`: the file-mode prefixes for reading,
+  parsing, modules, types and dictionaries, the lowercase Core prefixes,
+  and their own `trace error: ` or `kernel-check error: `.
+- `parlang-driver`: `error: cannot read`, `parse error: ` (which doubles
+  the parser's own `Parse error: `) and `eval error: `; other stage
+  messages keep their usual lowercase prefixes.
+
+With no file argument, `parlang` starts the REPL instead.
+File mode, `trace` and `kernel-check` show linked names with their original
+spelling. `parlang-driver` does not demangle them.
+
+## Exit Status and Output
+
+- `parlang` prints every error to stderr and exits with status 1, whatever
+  the error kind.
+- A successful run prints its result to stdout and exits with status 0.
+- The REPL prints the error to stderr and keeps running.
+- `parlang-driver` returns a failure exit code on any error.
+
+## Parse Errors
+
+Parse errors are plain strings. A syntax error prints the prefix twice,
+because the CLI adds `Parse error: ` to a parser message that already starts
+with it. This doubled prefix is a known quirk:
+
+```text
+Parse error: Parse error: ...
 ```
 
-**Common causes:**
-- Type mismatch: `1 + true`
-- Unbound variables: `x` when x is not defined
-- Recursive functions without annotations
-- Constructor arity mismatch: `Some 1 2` (too many args)
-- Occurs check failure (infinite type)
+Trailing input after a complete program is reported like this:
 
-**Example:**
-```parlang
-> 1 + true
-Type error: Cannot unify types: Bool and Int
+```text
+Parse error: Unexpected input after expression: '<rest>'
 ```
 
-### 3. Runtime Errors
+Fixity mistakes are also parse errors. Declaring the same operator twice
+gives a message containing `duplicate fixity declaration for <op>`. Mixing
+two operators of equal precedence that do not share an associativity gives
+a one-line message that names both operators and ends with
+"... without a shared associativity; add parentheses".
 
-Errors that occur during evaluation:
+A syntax error in a file that has imports is still a `Parse error: `, but
+a fixity error in such a file is reported as a module error.
+A syntax error inside an imported module is a module error instead (see
+the `Parse` variant below).
 
-```rust
-pub enum EvalError {
-    UnboundVariable(String),
-    TypeError(String),
-    DivisionByZero,
-    LoadError(String),
-    IndexOutOfBounds(String),
-    FieldNotFound(String, Vec<String>),
-    RecordExpected(String),
-    UnknownConstructor(String),
-    ConstructorArityMismatch(String, usize, usize),
-    PatternMatchNonExhaustive,
-    RecursionLimit,
-}
-```
+## Module Errors
 
-**Common causes:**
-- Division by zero: `42 / 0`
-- Integer overflow: `9223372036854775807 + 1`
-- Unbound variables: `x` when x is not in environment
-- Field access on non-record: `42.field`
-- Field not found: `{x: 1}.y`
-- Tuple projection out of bounds: `(1, 2).5`
-- Pattern match failure: no matching pattern
-- Unknown constructor: using undefined sum type constructor
+Loading and linking imports fails with `module error: ` (`Module error: ` in
+the REPL). The `ModuleError` enum has 13 variants:
 
-## Error Handling Patterns
+- `NotFound`: module "path" imported by an importer was not found; the
+  message lists the searched places: the importer's directory,
+  `PARLANG_PATH` and the standard library.
+- `Read`: cannot read module m.
+- `Parse`: in module m, followed by the parser message.
+- `Cycle`: import cycle, shown as a chain such as `a -> b -> a`.
+- `FixityConflict`: conflicting fixities for an imported operator.
+- `NotExported`: an import names something the module does not export.
+- `UnknownExport`: a module exports a name that is not in scope.
+- `UnknownAlias`: a module re-exports an alias that no import defines.
+- `AmbiguousExport`: an export names entities from more than one module.
+- `NotInScope`: a module uses a name that is not in scope.
+- `AmbiguousName`: a name is ambiguous between imports.
+- `UnknownQualifier`: a qualifier matches no import alias.
+- `ImportedRedefinition` (REPL only): an input redefines an imported name.
 
-### Parsing Errors
-
-**Pattern:** Return `Result<Expr, String>`
-
-```rust
-let code = "1 + 2";
-match parse_expr(code) {
-    Ok(expr) => println!("Parsed successfully: {:?}", expr),
-    Err(e) => eprintln!("Parse error: {}", e),
-}
-```
-
-**Handling specific errors:**
-```rust
-match parse_expr(code) {
-    Ok(expr) => { /* success */ },
-    Err(e) if e.contains("overflow") => {
-        eprintln!("Integer too large: {}", e);
-    },
-    Err(e) if e.contains("Unexpected") => {
-        eprintln!("Syntax error: {}", e);
-    },
-    Err(e) => eprintln!("Parse error: {}", e),
-}
-```
-
-### Type Checking Errors
-
-**Pattern:** Return `Result<(Type, Substitution), TypeError>`
-
-```rust
-use parlang::typechecker::infer;
-
-match infer(&expr, &env) {
-    Ok((ty, subst)) => println!("Type: {}", ty),
-    Err(TypeError::UnificationError(t1, t2)) => {
-        eprintln!("Cannot unify {} and {}", t1, t2);
-    },
-    Err(TypeError::UnboundVariable(name)) => {
-        eprintln!("Variable '{}' not found", name);
-    },
-    Err(e) => eprintln!("Type error: {:?}", e),
-}
-```
-
-### Runtime Evaluation Errors
-
-**Pattern:** Return `Result<Value, EvalError>`
-
-```rust
-match eval(&expr, &env) {
-    Ok(value) => println!("Result: {}", value),
-    Err(EvalError::DivisionByZero) => {
-        eprintln!("Error: Division by zero");
-    },
-    Err(EvalError::UnboundVariable(name)) => {
-        eprintln!("Error: Variable '{}' is not defined", name);
-    },
-    Err(EvalError::PatternMatchNonExhaustive) => {
-        eprintln!("Error: No pattern matched");
-    },
-    Err(e) => eprintln!("Runtime error: {}", e),
-}
-```
-
-## Parser Errors
-
-### Integer Overflow Detection
-
-The parser detects integer overflow during parsing:
+For example, importing a missing file:
 
 ```parlang
-// This will fail at parse time:
-99999999999999999999999999999
-
-// Error: "integer overflow" or "Unexpected input"
+-- nope.par does not exist
+import "nope.par";
+1
 ```
 
-**Implementation:**
-```rust
-let number = many1(digit()).and_then(|s: String| {
-    s.parse::<i64>()
-        .map_err(|_| StreamErrorFor::<Input>::unexpected_static_message("integer overflow"))
-});
+```text
+module error: module "nope.par" imported by ...
 ```
 
-### Handling Parse Errors
+An import list that leaves out a constructor makes that constructor
+unavailable. The message names the importing module:
 
-**Best practice:** Provide context to users
-
-```rust
-fn parse_with_context(code: &str, filename: &str) -> Result<Expr, String> {
-    parse_expr(code).map_err(|e| {
-        format!("Error in {}: {}", filename, e)
-    })
-}
+```parlang
+import "prelude.par" (List(..));
+Some 1
 ```
 
-### Common Parse Errors
-
-| Input | Error | Explanation |
-|-------|-------|-------------|
-| `{ x: 1` | Unexpected EOF | Unclosed brace |
-| `999...999` | Integer overflow | Number too large |
-| `-9223372036854775808` | Unexpected input | i64::MIN as literal |
-| `if 1` | Parse error | Incomplete if expression |
-| `` (empty) | Default to 0 | Empty input parses as 0 |
+```text
+module error: ... uses Some, which is not in scope
+```
 
 ## Type Errors
 
-### Unification Errors
+Type checking is mandatory and runs before evaluation. Unbound variables,
+missing record fields, wrong tuple indexes, applying a function to the wrong
+type and non-exhaustive matches are all type errors. ParLang reports them
+before any code runs. Common messages:
 
-When types cannot be unified:
+```text
+type error: Unbound variable: x
+type error: Cannot unify types: Int and Bool
+type error: Occurs check failed: ...
+type error: Non-exhaustive match: missing ...
+type error: Field 'f' not found. Available fields: ...
+type error: Expected record type, got ...
+type error: Tuple index ...
+type error: Constructor 'C' expects ...
+```
+
+For example, adding a Bool to an Int:
 
 ```parlang
-> 1 + true
-Type error: Cannot unify types: Bool and Int
-
-> if 1 then 2 else 3
-Type error: Cannot unify types: Int and Bool
+-- Int and Bool do not unify
+true + 1
 ```
 
-**Debugging tip:** Check the types of sub-expressions:
-```parlang
-> 1      # Type: Int
-> true   # Type: Bool
-> 1 + true  # Error: Can't add Int and Bool
-```
+The printed result of a program must have a Show instance. A program whose
+result is a function fails with a message that starts `no instance for Show`.
+The surface REPL spells the prefix `Type error: `.
 
-### Occurs Check
+`TypeError` has 36 variants. See the
+[Type Checker Module](MODULE_TYPECHECKER.md) for the full table, and
+[Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md) for match coverage.
 
-Prevents infinite types:
+## Run-Time Errors
 
-```parlang
-> rec f -> f f
-Type error: Occurs check failed: t0 occurs in t0 -> t1
-```
+A well-typed program can still fail while it runs. On the surface evaluator
+(file mode prefix `Error: `, REPL prefix `Evaluation error: `) these errors
+can happen:
 
-This prevents creating types like `t0 = t0 -> t1` which are infinite.
-
-### Recursive Functions
-
-Recursive functions are supported by the type checker. The `rec` form is
-inferred via ordinary Hindley-Milner unification, with the recursive name
-bound monomorphically inside the body:
+- `Division by zero`: an Int divided by 0, or a Float divided by 0.0.
+- Integer overflow in addition, subtraction, multiplication or division.
+  Division overflows when the minimum Int is divided by -1. The message
+  carries an inner prefix of its own.
+- `recursion limit exceeded`: evaluation nested more than 4000 levels
+  deep, usually from deep non-tail recursion.
 
 ```parlang
-> rec f -> fun n -> if n == 0 then 1 else n * f (n - 1)
-Int -> Int
+-- Int addition that overflows
+9223372036854775807 + 1
 ```
 
-A `rec` expression is rejected only by ordinary type-inference failures. An
-occurs-check violation, such as applying the recursive name to itself, fails
-with `OccursCheckFailed`:
-
-```parlang
-> rec f -> f f
-Type error: OccursCheckFailed
+```text
+Error: Type error: Integer overflow in addition
 ```
 
-An inconsistent body fails with `UnificationError`:
+Evaluation runs on a worker thread with a 256 MiB stack. If the worker
+cannot start or panics, the message is `failed to spawn evaluator worker: ...`
+or `evaluator worker panicked`.
 
-```parlang
-> rec f -> fun n -> if n == 0 then 1 else true
-Type error: UnificationError
+With `--core`, the Core evaluator reports `eval error: ` followed by
+`integer division by zero` or `integer arithmetic overflow`; it runs
+without a step limit.
+`trace` reports `trace error: step limit of N exceeded` when it runs out
+of fuel.
+
+## Internal Errors
+
+Some error variants only guard invariants: once a program has passed type
+checking, they should never appear. They include the evaluator's
+`UnboundVariable`, `FieldNotFound`, `IndexOutOfBounds`,
+`PatternMatchNonExhaustive` and type mismatch variants, all `DictError` and `EraseError` values, and on the Core
+path most `ElabError` and `LintError` values. Reaching one of these is a
+bug in ParLang. Please report it with the program that triggers it.
+
+## The REPL After an Error
+
+The REPL commits an input only if every stage succeeds. Type checking runs
+on a copy of the session, and the environments are updated only after
+evaluation succeeds. A failed definition therefore leaves no trace:
+
+```text
+> let x = 1 / 0;
+eval error: integer division by zero
+> x
+type error: Unbound variable: x
 ```
 
-### Constructor Arity Mismatch
-
-Using constructors with wrong number of arguments:
-
-```parlang
-data Option a = Some a | None in
-Some 1 2  # Error: Some expects 1 argument, got 2
-```
-
-## Runtime Errors
-
-### Integer Overflow
-
-Arithmetic operations detect overflow:
-
-```parlang
-> 9223372036854775807 + 1
-Type error: Integer overflow in addition
-
-> 9223372036854775807 * 2
-Type error: Integer overflow in multiplication
-
-> (-9223372036854775807 - 1) - 1
-Type error: Integer overflow in subtraction
-
-> (-9223372036854775807 - 1) / -1
-Type error: Integer overflow in division
-```
-
-**Note:** Overflow is detected at runtime, not compile time (except for literals).
-
-### Division by Zero
-
-```parlang
-> 42 / 0
-Runtime error: Division by zero
-```
-
-Always caught and reported.
-
-### Unbound Variables
-
-```parlang
-> x + 1
-Runtime error: Unbound variable: x
-
-> let y = 10 in x + y
-Runtime error: Unbound variable: x
-```
-
-**Debugging tip:** Check variable names for typos.
-
-### Pattern Match Non-Exhaustive
-
-When no pattern matches:
-
-```parlang
-data Option a = Some a | None in
-let x = None in
-match x with
-| Some n -> n
-# Type error: Non-exhaustive match: missing None (rejected before evaluation)
-```
-
-**Solution:** Add a catch-all pattern:
-```parlang
-match x with
-| Some n -> n
-| None -> 0
-| _ -> 0  # Or use wildcard
-```
-
-### Field Access Errors
-
-Accessing non-existent fields:
-
-```parlang
-> { x: 1, y: 2 }.z
-Runtime error: Field 'z' not found. Available fields: ["x", "y"]
-
-> 42.field
-Runtime error: Expected record, got Int
-```
-
-### Tuple Projection Errors
-
-Invalid tuple indices:
-
-```parlang
-> (1, 2, 3).5
-Runtime error: Index out of bounds: tuple has 3 elements, tried to access index 5
-
-> ().0
-Runtime error: Index out of bounds: tuple has 0 elements, tried to access index 0
-```
-
-## Error Messages
-
-### Format Guidelines
-
-Good error messages should:
-1. **Be specific:** "Field 'x' not found" not just "Error"
-2. **Provide context:** Show available options when relevant
-3. **Suggest fixes:** When possible
-4. **Use consistent wording:** Similar errors use similar messages
-
-### Error Message Examples
-
-**Good:**
-```
-Field 'age' not found. Available fields: ["name", "address", "phone"]
-```
-
-**Bad:**
-```
-Error
-```
-
-### Improving Error Messages
-
-When adding new error types:
-
-```rust
-// Good: Specific error with context
-Err(EvalError::FieldNotFound(field.clone(), available_fields))
-
-// Bad: Generic error
-Err(EvalError::TypeError("field error".to_string()))
-```
-
-## Best Practices
-
-### 1. Use Specific Error Types
-
-**Do:**
-```rust
-Err(EvalError::DivisionByZero)
-Err(EvalError::PatternMatchNonExhaustive)
-```
-
-**Don't:**
-```rust
-Err(EvalError::TypeError("division by zero".to_string()))
-Err(EvalError::TypeError("pattern match failed".to_string()))
-```
-
-### 2. Propagate Errors with `?`
-
-```rust
-fn evaluate_program(code: &str) -> Result<Value, String> {
-    let expr = parse_expr(code)?;
-    eval(&expr, &Environment::new()).map_err(|e| e.to_string())
-}
-```
-
-### 3. Add Context When Re-throwing
-
-```rust
-fn load_and_eval(path: &str) -> Result<Value, String> {
-    let code = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to load {}: {}", path, e))?;
-    
-    parse_and_eval(&code)
-        .map_err(|e| format!("Error in {}: {}", path, e))
-}
-```
-
-### 4. Test Error Conditions
-
-Always test that errors are properly raised:
-
-```rust
-#[test]
-fn test_division_by_zero() {
-    let code = "42 / 0";
-    let result = parse_and_eval(code);
-    assert!(result.is_err());
-    assert!(result.unwrap_err().contains("Division by zero"));
-}
-```
-
-### 5. Document Known Limitations
-
-When errors indicate limitations, document them:
-
-```rust
-// Known limitation: i64::MIN cannot be parsed as a literal
-// Use expression instead: -9223372036854775807 - 1
-#[test]
-fn test_i64_min_literal() {
-    let code = "-9223372036854775808";
-    assert!(parse_expr(code).is_err());
-}
-```
-
-## Error Recovery
-
-### Parser Recovery
-
-The parser does not implement error recovery. A single syntax error causes parsing to fail entirely.
-
-**Future improvement:** Implement error recovery to:
-- Report multiple errors at once
-- Continue parsing after errors
-- Provide better error locations
-
-### Type Checker Recovery
-
-The type checker stops at the first type error.
-
-**Workaround:** Fix errors one at a time, starting from the first reported error.
-
-### Runtime Recovery
-
-Runtime errors stop execution immediately. There is no exception handling or error recovery mechanism.
-
-**Workaround:** Use pattern matching and conditionals to handle edge cases:
-
-```parlang
-let safe_divide = fun x -> fun y ->
-    if y == 0
-    then None
-    else Some (x / y)
-```
-
-## Debugging Error Cases
-
-### Enable Type Checking
-
-Type checking can catch many errors before runtime:
-
-```bash
-cargo run
-```
-
-### Use Smaller Test Cases
-
-Break down complex expressions:
-
-```parlang
-# Instead of:
-let x = (fun y -> y + z) (a + b)
-
-# Try:
-let temp1 = a + b in
-let temp2 = fun y -> y + z in
-temp2 temp1
-```
-
-### Check Sub-expressions
-
-Evaluate parts of the expression separately:
-
-```parlang
-> let f = fun x -> x + 1
-> f 42  # Works
-> f true  # Error: type mismatch
-```
-
-### Add Logging
-
-When embedding ParLang, add logging:
-
-```rust
-match eval(&expr, &env) {
-    Ok(value) => {
-        println!("DEBUG: Evaluated to {:?}", value);
-        Ok(value)
-    },
-    Err(e) => {
-        eprintln!("DEBUG: Error during evaluation: {:?}", e);
-        Err(e)
-    },
-}
-```
-
-## Common Error Patterns
-
-### Pattern 1: Overflow in Recursive Functions
-
-```parlang
-# Problem: Stack overflow or arithmetic overflow
-rec factorial -> fun n ->
-    if n == 0 then 1 else n * factorial (n - 1)
-    
-factorial 100  # Stack overflow or arithmetic overflow
-```
-
-**Solution:** Use accumulator with TCO:
-```parlang
-let factorial = rec helper -> fun acc -> fun n ->
-    if n == 0 then acc else helper (acc * n) (n - 1)
-in factorial 1
-```
-
-### Pattern 2: Non-Exhaustive Pattern Match
-
-```parlang
-# Problem: Missing patterns
-data Option a = Some a | None in
-match opt with
-| Some x -> x
-# Missing None case
-```
-
-**Solution:** Add all patterns:
-```parlang
-match opt with
-| Some x -> x
-| None -> default_value
-```
-
-### Pattern 3: Field Access on Wrong Type
-
-```parlang
-# Problem: Accessing field on non-record
-let x = 42 in x.field
-```
-
-**Solution:** Ensure x is a record:
-```parlang
-let x = { field: 42 } in x.field
-```
-
-## Error Handling Checklist
-
-When implementing new features:
-
-- [ ] Define specific error types
-- [ ] Add error messages with context
-- [ ] Test error conditions
-- [ ] Document known limitations
-- [ ] Handle overflow/boundary cases
-- [ ] Provide helpful error messages
-- [ ] Test error recovery behavior
-
-## Future Improvements
-
-Planned error handling improvements:
-
-1. **Better error locations**: Line and column numbers in error messages
-2. **Error recovery**: Multiple errors per run
-3. **Suggestions**: "Did you mean X?" style messages
-4. **Stack traces**: Show call stack for runtime errors
-5. **Type error explanations**: More detailed type mismatch explanations
-6. **Warnings**: Non-fatal warnings for suspicious code
+This transcript is from the Core REPL. There is one exception: until an
+input has imported a module, fixity declarations are kept even if the input
+fails. Ctrl+C at the prompt prints ^C and submits the pending lines. It
+cannot interrupt an evaluation that is already running.
+
+## Handling Errors from Rust
+
+The pipeline functions in `crates/parlang/src/pipeline.rs` return
+`Result<_, String>`. The string already carries the stage prefix, so
+embedders can print it as is:
+
+- `link_file_imports` links the imports and the implicit prelude. It
+  returns `Ok(None)` only when the source has no imports and does not
+  parse; call `parse_program` on it to get the parse error.
+- `prepare_surface` type checks and inserts dictionaries. Then run
+  `eval_program` through `run_on_evaluator_stack`.
+- `run_core` runs a program end to end on Core.
+- `CoreSession::run_input` evaluates input incrementally.
+
+For typed errors, `TypeError`, `EvalError`, `EvaluatorStackError` and
+`ElabError` are re-exported from the `parlang` crate root. `ModuleError`,
+`FixityError`, `DictError` and `EraseError` live in their modules. The Core
+errors come from `parlang_core`.
+
+## Testing
+
+Error behaviour is tested in these places:
+
+- `crates/parlang/tests/cli_tests.rs`: prefixes and exit status.
+- `crates/parlang/tests/overflow_tests.rs`: checked arithmetic.
+- `crates/parlang/tests/type_inference_tests.rs`: type errors.
+- `crates/parlang/tests/exhaustiveness_tests.rs`: match coverage.
+- Unit tests in `main.rs` and `pipeline.rs`: REPL rollback and modules.
+- `crates/parlang-driver/tests/golden.rs`: driver output.
 
 ## See Also
 
-- [TEST_GUIDELINES.md](TEST_GUIDELINES.md) - Testing error conditions
-- [TYPE_SYSTEM.md](TYPE_SYSTEM.md) - Type error details
-- [SECURITY.md](SECURITY.md) - Security-related errors
-- [CONTRIBUTING.md](../CONTRIBUTING.md) - Error handling standards
+- [CLI and REPL](CLI_AND_REPL.md)
+- [Type Checker Module](MODULE_TYPECHECKER.md)
+- [Modules](MODULE_MODULES.md)
+- [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md)
+- [Type System](TYPE_SYSTEM.md)
+- [Core Evaluator](MODULE_CORE_EVAL.md)
+- [Test Guidelines](TEST_GUIDELINES.md)
+- [Security](SECURITY.md)
+- [Contributing](../CONTRIBUTING.md)

@@ -23,7 +23,11 @@ Hindley-Milner inference, every node annotated with its type.
 ## The System F Core term
 
 Output of `parlang mvp.par --dump --stage core`: the elaborated,
-explicitly typed Core term.
+explicitly typed Core term. Because `mvp.par` uses the prelude `List`
+(through `Nil`, `Cons` and a string literal), the module loader links the
+prelude's `data List` declaration into the program, so the dump shows it
+next to `Tree`. `simple.par` uses no prelude names, so nothing from the
+prelude is linked into it.
 
 ```{.text include="book/build/dumps/mvp-core.txt"}
 ```

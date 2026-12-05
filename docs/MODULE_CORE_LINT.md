@@ -7,8 +7,10 @@ Core `Term` IR introduced across slices 6a-6d. It performs **no inference and
 no unification**: every `Term` node either carries enough type annotation to
 synthesize its type directly (`Lam`, `LetRec`, `Con`'s explicit type
 arguments), or its type is wholly determined by the synthesized types of its
-children (`App`, `Let`, `If`/arithmetic/`eq` primitives, `TyLam`/`TyApp`,
-`Case`). This is possible only because slice 6 made Core explicitly typed
+children (`App`, `Let`, `If`/arithmetic/`eq` primitives, the show
+primitives `$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`,
+`TyLam`/`TyApp`, `Case`). This is possible only because slice 6 made Core
+explicitly typed
 (ADR 0007); Lint would otherwise have to re-derive the information inference
 already computed.
 
@@ -93,9 +95,12 @@ default case.
   (`NotAForall` otherwise); `ty` must be well-formed; the result is
   `body.subst(a, ty)` (capture-avoiding substitution, ADR 0005's named-binder
   `subst`, not a De Bruijn shift).
-- **Primitives via `Con`** (reserved names `if`, `+`, `-`, `*`, `/`, `<`,
-  `eq`; a non-reserved `Con` name goes through the data-constructor rule
-  instead):
+- **Primitives via `Con`** (the 11 reserved names in `RESERVED_PRIMS` in
+  `crates/parlang-core/src/lint.rs`: `if`, `+`, `-`, `*`, `/`, `<`, `eq`,
+  `$show_len`, `$show_at`, `$show_str_len`, `$show_str_at`; `synth_con`
+  sends them to `synth_prim`, and a non-reserved `Con` name goes through
+  the data-constructor rule instead). A wrong argument count is
+  `PrimArgCount` (`primitive {prim}: expected {n} arguments, found {m}`):
   - `if`: exactly 3 args; the condition must synthesize `Bool`
     (`PrimArgMismatch` otherwise); the two branches' synthesized types must be
     alpha-equivalent (`BranchTypeMismatch` otherwise); result is that type.
@@ -109,6 +114,10 @@ default case.
     (`NonBaseEq` otherwise); the two base types must be equal
     (`EqTypeMismatch` otherwise); result is `Bool`. A reserved primitive given
     explicit type arguments is rejected with `ReservedPrimWithTypeArgs`.
+  - Show primitives (checked by `synth_show`): `$show_len v` is `Int` and
+    `$show_at v i` is `Char`, where `v` is `Int`, `Float` or `Char` and `i`
+    is `Int`. `$show_str_len c` is `Int` and `$show_str_at c i` is `Char`,
+    where `c` is `Char` and `i` is `Int`.
 - **Data `Con(name, ty_args, args)`** (non-reserved `name`): `name` must be a
   registered constructor (`UnknownConstructor` otherwise), owned by a
   registered data type (`UnknownType` otherwise); `ty_args` must match the
@@ -176,6 +185,21 @@ lists. The prelude function `not : Bool -> Bool` (built in `prelude.rs` as
 `LintEnv` (it needs no data environment), confirming that explicitly-typed
 prelude terms are Lint-clean.
 
+In the product, Lint checks every elaborated program. `check_elaborated` in
+`crates/parlang/src/elaborate.rs` calls `parlang_core::lint` on the
+elaborated term with the elaborated environment. It then compares the
+linted type with the surface type, and a difference is
+`ElabError::TypeMismatch`. This check runs for `--core` file mode
+(`run_core` in `pipeline.rs`), `--dump --stage lint`, `trace`,
+`kernel-check` (through `elaborate_and_lint`) and the Core REPL (through
+`ElabSession::lint`). `--dump --stage core` skips Lint.
+
+The environment used there is the elaborator's data environment, not
+`prelude_env()`. It holds the user data types, the synthesized tuple and
+record types, the linked prelude `List` and any lazily registered `$Dict_*`
+dictionary types. `prelude_env()` registers only `List` and is re-exported
+for tests.
+
 ## References
 
 - `docs/adr/0007-core-explicit-typing-and-lint.md`
@@ -183,3 +207,4 @@ prelude terms are Lint-clean.
 - `docs/adr/0003-core-case-eliminator.md`
 - `docs/MODULE_CORE_EVAL.md`
 - `docs/MODULE_CORE_PRELUDE.md`
+- `docs/MODULE_ELABORATE.md`

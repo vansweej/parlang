@@ -2,6 +2,12 @@
 
 ## Purpose
 
+The input is a linked program. The module loader links imports and the
+implicit prelude before type checking. Clashing imported names are renamed
+to `#module.name`; in file mode, only contested names are renamed. The
+prelude's `data List` declaration reaches Core as an ordinary data
+declaration, with no special Core support.
+
 This module translates a type-checked `TypedProgram` into an explicitly typed
 Core IR term (`parlang_core::Term`), using the `parlang_core::builder` smart
 constructors. The result is checked with `check_elaborated`, which runs Core
@@ -25,6 +31,30 @@ expected surface-derived type.
   types), `Lint` (the elaborated term failed Core Lint), `TypeMismatch` (the
   Core-checked type does not match the expected surface type), and `Build` (a
   term failed to build).
+
+### Incremental API
+
+The Core REPL elaborates one input at a time through an incremental API
+in `crates/parlang/src/elaborate.rs`:
+
+- `ElaboratedInput` is the result of elaborating one input. Its `globals`
+  field is a list of name and term pairs, one per top-level definition, and
+  each term is already wrapped in the built-in dictionaries it uses. Its
+  `body` field is the optional trailing expression term. Its `ty` field is
+  the input's Core type, with residual type variables defaulted to `Unit`.
+- `ElabSession` keeps elaboration state between inputs. Its methods are
+  `elaborate_input` (elaborate one dictionary-translated input), `lint`
+  (lint a term against the session environment), `add_global` (record a
+  linted global's type so later inputs can see it) and `env` (the current
+  `LintEnv`). `elaborate_input` can leave partial registrations behind when
+  it fails, so callers elaborate on a clone of the session.
+
+`CoreSession` in `crates/parlang/src/pipeline.rs` drives this API.
+`run_input` works on a clone of the session. It declares the input's types,
+type checks the input, runs `insert_dictionaries` and then
+`elaborate_input`. For each global it lints the term, evaluates it, calls
+`add_global` and extends the value environment. Last, it lints the body,
+checks the body against the expected type, then evaluates and renders it.
 
 ## Type translation
 
@@ -165,7 +195,9 @@ Match expressions are compiled to Core decision trees by `elaborate/match_compil
 - Pattern variables are bound with `let` at the leaf. If a pattern binds a name twice, the last occurrence in source order wins, matching the surface evaluator.
 - Arm bodies reached from more than one leaf are bound once as join points `$j<n>`. A join point is a lambda over the arm's variables, or over a `Unit` parameter when the arm binds none, and each leaf calls it. Arms reached from a single leaf are inlined.
 - Output is deterministic: fresh names, constructor order and literal order are all fixed.
-- Slice 7c guarantees exhaustiveness and declared constructors before elaboration. A violated invariant yields `ElabError::Unsupported` rather than a panic.
+- The type checker's match coverage check (`match_coverage.rs`) guarantees
+  exhaustiveness and declared constructors before elaboration. A violated
+  invariant yields `ElabError::Unsupported` rather than a panic.
 
 ## Dictionaries
 
@@ -177,8 +209,28 @@ Class programs are elaborated after dictionary insertion
   the superclass dictionaries `$Dict_S p` first (ADR 0016), then the
   method types in class order. Method type variables other than `p` are
   `Forall`-bound.
-- `$Dict_Eq` is registered lazily. The built-in `Eq` dictionaries are bound
-  at the outermost level, and only when referenced.
+- Each instance dictionary is bound under the name
+  `$dict_<Class>_<Tycon>`, for example `$dict_Eq_Int`.
+- `ensure_dict_type` registers dictionary types lazily, the first time
+  they are needed. `$Dict_Eq` holds the equality method. `$Dict_Ord` holds
+  a `$Dict_Eq` superclass field and then `compare : p -> p -> Ordering`.
+  The dictionary type of a user class is registered the same way.
+- The built-in dictionaries are `$dict_Eq_Int`, `$dict_Eq_Bool`,
+  `$dict_Eq_Char` and `$dict_Eq_Float` (over the primitive `eq`);
+  `$dict_Ord_Int`, `$dict_Ord_Char` and `$dict_Ord_Float` (each with its
+  `Eq` superclass field); and `$dict_Eq_Ordering` and `$dict_Ord_Ordering`.
+  `wrap_builtin_dicts` binds them at the outermost level, and only when
+  they are referenced.
+- Base-type `Show` code (`crates/parlang/src/dictionary/show.rs`) builds
+  its text with reserved primitives. `$show_len` and `$show_at` read the
+  text of an `Int`, `Float` or `Char`. `$show_str_len` and `$show_str_at`
+  read characters inside strings. These primitives elaborate as Core
+  `Con` nodes with no type arguments.
+- Derived instances (`deriving`) reach the elaborator as ordinary instance
+  declarations: the type checker builds them with `derive.rs` while it
+  checks the `data` declaration.
+  Structural `Eq`, `Ord` and `Show` for tuples and records is resolved by
+  the type checker and dictionary insertion, with no special Core support.
 - An instance dictionary is a `TyLam` over the instance variables around a
   monomorphic `letrec`, or a unit thunk when the instance has no context.
 - Method selection is a `Case` on the dictionary followed by one `TyApp`
@@ -191,10 +243,6 @@ Class programs are elaborated after dictionary insertion
 
 ## Unsupported constructs
 
-- **`load`** expressions are rejected as unsupported: `load` bodies are not
-  type-checked by the surface typechecker (they carry an untyped body with a
-  fresh, unconstrained type variable), so there is nothing well-typed for
-  elaboration to translate.
 - **Untranslated constrained bindings** (a `let` whose generalized scheme
   carries class constraints but which did not pass through dictionary
   insertion) are an invariant error reported as unsupported; elaboration

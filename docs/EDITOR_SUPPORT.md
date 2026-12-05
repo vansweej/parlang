@@ -43,7 +43,8 @@ MISSING nodes; highlight captures via a tree-sitter query over
 test-only theme `editors/sublime/test/ParLangScopes.tmTheme`; both grammars
 checked against `parlang::parser::KEYWORDS`; the tests fail (rather than
 skip) if `tree-sitter`, `node`, or `bat` is missing; and `nix flake check`
-additionally builds the tree-sitter grammar package.
+additionally builds the `tree-sitter-parlang`, `parlang-nvim` and
+`parlang-bat-syntax` packages.
 
 ## Limitations
 
