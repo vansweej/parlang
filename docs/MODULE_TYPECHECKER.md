@@ -109,6 +109,121 @@ It does not re-export `infer` or `typecheck_program_output_with_env`.
 | `strings` | string-literal constructor names |
 | `show_list` | owner of the seeded `Show (List a)` instance |
 
+## Inference
+
+Inference follows Algorithm W in `crates/parlang/src/typechecker.rs`.
+
+- Each unknown gets a fresh type variable. Solutions are kept in a
+  `Substitution` (`pub(crate)`). `apply_subst` applies a substitution and
+  `compose_subst` composes two of them.
+- `unify` solves equations between two types and runs the occurs check, so
+  infinite types are rejected. `unify_pairwise` unifies records, tuples and
+  sum types component by component. `unify_var_app` handles applied type
+  variables.
+- At `let`, `infer_let` generalises the bound type with
+  `generalize_constrained`. Top-level declarations are generalised the same
+  way. `generalize` and `instantiate` convert between types and schemes; a
+  scheme gets fresh variables each time a name is used.
+- `infer_rec` binds the recursive name to one fresh variable. It infers the
+  body, then unifies. Nothing is generalised inside the body, so `rec` is
+  monomorphic in its own body (no polymorphic recursion).
+
+## Operators and Defaulting
+
+`infer_binop` handles comparisons:
+
+- `==` and `!=` unify their operands, record an `Eq t` constraint and
+  return `Bool`.
+- `<`, `<=`, `>` and `>=` record an `Ord t` constraint.
+
+`infer_arith_binop` handles `+`, `-`, `*` and `/`. These operators have no
+class. If one operand is `Int` or `Float`, the other operand must have the
+same type. If both are unknown, they default to `Int`. Any other case is a
+unification error against `Int`. Apart from this arithmetic default and
+output defaulting, the checker does no defaulting.
+
+## Classes and Instances
+
+`builtin_classes` seeds three classes:
+
+- `Eq`, with method `eq`.
+- `Ord`, which has superclass `Eq` and method `compare`.
+- `Show`. `refresh_show_method` installs its methods once a string type
+  exists.
+
+Class data lives in `ClassInfo`, `MethodInfo` and `InstanceInfo`.
+`superclass_closure` computes the set of superclasses.
+
+`builtin_instances` holds these instances:
+
+- Eq: Int, Bool, Char, Float, Ordering, Unit.
+- Ord: Int, Char, Float, Ordering, Unit. There is no Ord instance for Bool.
+- Show: Int, Float, Char, Bool, Ordering, Unit.
+
+`matching_instance` matches `Eq`, `Ord` and `Show` structurally for every
+tuple and every non-empty record. The instance context requires the same
+class on each component (see `structural_parts`).
+`refresh_show_list_instance` adds `Show a => Show (List a)` for the string
+owner type when no overlapping instance exists.
+
+`check_class_decl` and `check_instance_decl` check user classes and
+instances. A user class cannot be named `Eq`, `Ord` or `Show`
+(`DuplicateClass`). When a string type exists, which the implicit prelude
+provides, a class method named `show` is rejected with `DuplicateMethod`.
+
+These are the class-related errors: `NoInstance`, `AmbiguousConstraint`,
+`DuplicateClass`, `DuplicateMethod`, `MethodSignatureMissingClassParam`,
+`UnknownClass`, `InvalidInstanceHead`, `TypeSynonymInstance`,
+`DuplicateInstance`, `InvalidInstanceContext`, `InvalidSuperclassContext`,
+`UnknownInstanceMethod`, `DuplicateInstanceMethod`,
+`MissingInstanceMethod` and `InstanceMethodTooSpecific`.
+
+## Constraints and Dictionaries
+
+`want` adds a constraint to the `wanted` list. At generalisation,
+`reduce_constraints` and `generalize_constrained` move the constraints into
+`TypeScheme.constraints`. The checker reports `AmbiguousConstraint` in two
+cases:
+
+- A leftover constraint's variable is neither generalised nor fixed by the
+  environment.
+- In output mode, a constraint blocks defaulting.
+
+The typed program records `method_uses` and `body_constraints`
+(`typed_ast.rs`). `insert_dictionaries` in `dictionary/program.rs` reads
+them and makes two changes:
+
+- Instances become dictionary `let`s.
+- Constrained `let`s become dictionary lambdas.
+
+Both evaluators then run the resulting dictionary-passing program.
+
+## Deriving
+
+`deriving` is a field of top-level `data` declarations only.
+`check_derived_instances` runs these steps:
+
+1. `derive::validate_deriving` accepts only `Eq`, `Ord` and `Show` and
+   rejects duplicates.
+2. Every type parameter must have kind `*`.
+3. `derive::derive_instances` builds the instances in `Eq`, `Ord`, `Show`
+   order. Each instance is checked by `check_instance_decl`, like a user
+   instance.
+
+Derived `Show` is skipped when the built-in `show` method is missing (no
+string type is in scope) or when the string type is declared later in the
+same program. `CannotDerive` gives one of these reasons:
+
+- "only Eq, Ord and Show can be derived"
+- "the class is listed more than once"
+- "type parameter p has kind k, not *"
+
+```parlang
+-- Eq, Ord and Show instances are derived for Color
+data Color = Red | Green deriving (Eq, Ord, Show);
+compare Red Green
+```
+
 ## See Also
 
 - [Types Module](MODULE_TYPES.md)
