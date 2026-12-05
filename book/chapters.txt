@@ -27,15 +27,15 @@ doc|docs/MODULE_CORE_PRELUDE.md
 doc|docs/KERNEL_ELIGIBILITY.md
 md|book/front/reduction-walkthrough.md
 part|Environment and tooling|book/front/part-tooling.md
-doc|docs/MODULE_MAIN.md
+doc|docs/CLI_AND_REPL.md
 doc|docs/EDITOR_SUPPORT.md
 md|book/front/nix-flake.md
 part|Standard library|book/front/part-stdlib.md
 doc|docs/PRELUDE.md
 doc|docs/MAP_LIBRARY.md
 part|Inside the interpreter|book/front/part-internals.md
-doc|docs/MODULE_AST.md
-doc|docs/MODULE_PARSER.md
+doc|docs/SYNTAX_TREE.md
+doc|docs/PARSER_GUIDE.md
 doc|docs/MODULE_TYPES.md
 doc|docs/MODULE_TYPECHECKER.md
 doc|docs/MODULE_DOT.md
