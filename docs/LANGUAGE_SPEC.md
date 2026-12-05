@@ -250,4 +250,269 @@ sections.
 | `_` | wildcard pattern |
 | `=` `->` `<-` `=>` `\|` `:` | reserved syntax (§3) |
 
+## 3. Grammar
+
+This section gives the concrete syntax of ParLang. It follows the
+combinator parser in `crates/parlang/src/parser.rs`. Lexical tokens
+(identifiers, literals, operator spellings, comments) are defined in
+§2. Whitespace and comments may appear between any two tokens.
+
+### 3.1 Notation
+
+The grammar uses a compact EBNF:
+
+```
+name ::= ...        production
+"text"              terminal, written literally
+A B                 sequence
+A | B               alternative
+[ A ]               optional (zero or one)
+{ A }               repetition (zero or more)
+{ A }+              repetition (one or more)
+( A )               grouping
+```
+
+The nonterminals `ident` (an identifier that is not a keyword; value
+names start with a lower-case letter by convention),
+`Upper` (identifier starting with an upper-case letter), `op` (a
+symbolic operator that is not reserved), `int`, `float`, `char`,
+`string` and `digit` are lexical classes from §2. Where the parser
+tries alternatives in a fixed order, the grammar lists them in that
+order.
+
+### 3.2 Programs and Declarations
+
+A program is an optional module header, then imports, then top-level
+declarations, then an optional body expression. Every header, import
+and declaration ends with `;`.
+
+```
+program     ::= [ module_hdr ] { import } { top_decl } [ expr ]
+
+module_hdr  ::= "module" "(" [ export { "," export } ] ")" ";"
+export      ::= "module" Upper
+              | qual_item
+              | item
+qual_item   ::= Upper "." Upper [ members ]
+              | Upper "." ident
+              | "(" Upper "." op ")"
+item        ::= Upper [ members ]
+              | binder
+members     ::= "(" ".." ")"
+              | "(" [ member { "," member } ] ")"
+member      ::= Upper | binder
+
+import      ::= "import" import_head [ import_list ] ";"
+import_head ::= "qualified" string "as" Upper
+              | string [ "as" Upper ]
+import_list ::= "hiding" "(" [ item { "," item } ] ")"
+              | "(" [ item { "," item } ] ")"
+
+binder      ::= ident | "(" op ")"
+qualifier   ::= Upper "."          -- no space before or after "."
+```
+
+A qualified import must have an alias. An empty member list `T()`
+means the same as the bare name `T`. `qualified`, `hiding`, `as` and
+`deriving` are contextual words (§2), not keywords.
+
+```
+top_decl    ::= let_decl | data_decl | alias_decl
+              | class_decl | instance_decl | fixity_decl
+
+let_decl    ::= "let" binder [ ":" type ] "=" expr ";"
+
+data_decl   ::= data_head [ deriving ] ";"
+data_head   ::= "data" Upper { tyvar } "=" ctor_def { "|" ctor_def }
+ctor_def    ::= Upper { field_type }
+deriving    ::= "deriving" class_name
+              | "deriving" "(" class_name { "," class_name } ")"
+class_name  ::= [ qualifier ] Upper
+
+alias_decl  ::= "type" ident "=" alias_type ";"
+
+class_decl  ::= "class" [ context "=>" ] Upper tyvar "where"
+                "{" [ sig { ";" sig } [ ";" ] ] "}" ";"
+sig         ::= binder ":" type
+
+instance_decl
+            ::= "instance" [ context "=>" ] class_name field_type
+                "where" "{" [ meth { ";" meth } [ ";" ] ] "}" ";"
+meth        ::= binder "=" expr
+
+context     ::= constraint
+              | "(" constraint { "," constraint } ")"
+constraint  ::= class_name tyvar
+
+fixity_decl ::= ( "infixl" | "infixr" | "infix" ) digit
+                fix_op { "," fix_op } ";"
+fix_op      ::= op | "`" ident "`"
+```
+
+Notes:
+
+- `tyvar` is a lower-case identifier that is not a keyword.
+- A `deriving` clause is allowed only on a top-level `data`
+  declaration. The expression form of `data` (§3.3) has none.
+- Only user-defined operators can be bound by `binder` or named in a
+  fixity declaration. The ten built-in operators (§8) cannot be
+  rebound.
+- The fixity precedence is exactly one digit, 0 to 9. An operator may
+  appear only once in one fixity declaration.
+- The instance head is a single `field_type` (§3.5). The type checker
+  restricts its shape (§5).
+
+### 3.3 Expressions
+
+```
+expr       ::= app_expr { infix_op app_expr }
+
+infix_op   ::= op
+             | Upper "." op
+             | "`" [ qualifier ] ident "`"
+
+app_expr   ::= proj_expr { proj_expr }
+proj_expr  ::= primary { "." ( { digit }+ | ident ) }
+
+primary    ::= data_head "in" expr
+             | "type" ident "=" alias_type "in" expr
+             | "let" binder [ ":" type ] "=" expr "in" expr
+             | "if" expr "then" expr "else" expr
+             | "match" expr "with" { "|" pattern "->" expr }+
+             | "rec" ident "->" expr
+             | "fun" fun_param "->" expr
+             | "do" "{" do_stmt { ";" do_stmt } [ ";" ] "}"
+             | atom
+
+fun_param  ::= ident
+             | "(" ident ":" type ")"
+
+do_stmt    ::= ident "<-" expr
+             | "let" ident [ ":" type ] "=" expr
+             | expr
+
+atom       ::= "true" | "false" | string | char | float | int
+             | "{" [ field { "," field } ] "}"
+             | qualifier ident
+             | qualifier Upper
+             | Upper
+             | ident
+             | "(" ( op | Upper "." op ) ")"
+             | paren
+
+field      ::= ident ":" expr
+
+paren      ::= "(" ")"
+             | "(" expr ")"
+             | "(" expr { "," expr }+ ")"
+             | "(" app_expr { infix_op app_expr } infix_op ")"
+             | "(" infix_op app_expr { infix_op app_expr } ")"
+```
+
+The expression forms are:
+
+- **Infix chains.** The parser reads `expr` as a flat sequence of
+  operands and operators. It then resolves the sequence into a tree
+  from the fixity table in force (§8). Mixing two non-associative
+  operators of the same precedence, as in `1 < 2 < 3`, is a parse
+  error.
+- **Application** is juxtaposition and associates to the left. It
+  binds tighter than every infix operator. If the head of an
+  application is a constructor, the arguments become the
+  constructor's payload (`Some 1`, `Cons 1 Nil`).
+- **Projection.** `e.0`, `e.1`, ... select a tuple component and
+  `e.x` selects a record field. Projection binds tighter than
+  application, so `f r.x` means `f (r.x)`.
+- **Operator values.** `(op)` is the operator as a curried
+  function. For a built-in operator such as `(+)` this is
+  `fun a -> fun b -> a + b`.
+- **Sections.** `(e op)` means `fun y -> e op y` and `(op e)` means
+  `fun y -> y op e`. The section operator must end up at the root of
+  the resolved chain. Otherwise the section is a parse error, and you
+  must add parentheses. `(- e)` is rejected with an error that
+  suggests `(fun x -> x - e)`; `(-1)` is the literal minus one. A
+  section cannot be a tuple element.
+- **Parentheses.** `()` is the unit value, `(e)` groups, and
+  `(e1, ..., en)` with n >= 2 builds a tuple.
+- **Records.** `{x: 1, y: true}` builds a closed record. `{}` is the
+  empty record.
+- **Qualified names.** `M.f`, `M.Cons` and `M.++` refer to names that
+  an import aliased as `M` provides (§6). No space is allowed around
+  the dot.
+- **`do` blocks.** A `do` block desugars from right to left.
+  `x <- e; rest` becomes `bind e (fun x -> rest)`, a bare `e; rest`
+  binds an anonymous name in the same way, and `let x = e; rest`
+  becomes `let x = e in rest`. The last statement must be an
+  expression. An empty block is a parse error.
+- **Local types.** `data ... in e` and `type ... in e` declare a type
+  whose scope is `e`.
+
+`let`, `if`, `match`, `fun`, `rec` and `do` have no terminator, so
+their final sub-expression extends as far to the right as possible.
+
+### 3.4 Patterns
+
+```
+pattern  ::= "{" [ ident ":" pattern { "," ident ":" pattern } ] "}"
+           | "(" [ pattern { "," pattern } ] ")"
+           | "_"
+           | "true" | "false"
+           | char
+           | [ "-" ] { digit }+
+           | ctor { pat_atom }
+           | ident
+
+pat_atom ::= "_" | "true" | "false" | char | [ "-" ] { digit }+
+           | "(" [ pattern { "," pattern } ] ")"
+           | ctor
+           | ident
+
+ctor     ::= [ qualifier ] Upper
+```
+
+A constructor pattern takes its arguments in curried form, for
+example `Cons x xs`. A nested constructor that has arguments must be
+put in parentheses: `Cons x (Cons y rest)`. Inside a constructor
+argument, `(p)` only groups. In an arm's top-level pattern, and in
+tuple and record pattern elements, `(p)` is a one-element tuple
+pattern, not grouping: write `p` without parentheses there. A
+literal pattern can be an integer, a
+Boolean or a character. Float and string literals cannot be patterns.
+
+### 3.5 Types and Annotations
+
+Type annotations appear on `let` bindings, on parenthesised `fun`
+parameters, on `do` lets, in class method signatures, in constructor
+fields and as instance heads.
+
+```
+type       ::= type_app [ "->" type ]
+type_app   ::= ( [ qualifier ] Upper | tyvar ) { field_type }+
+             | field_type
+field_type ::= "(" type ")"
+             | [ qualifier ] Upper
+             | tyvar
+```
+
+- `->` associates to the right: `Int -> Int -> Bool` is
+  `Int -> (Int -> Bool)`.
+- Type application associates to the left. Its head can be a type
+  constructor (`List Int`) or a type variable (`f a`, higher-kinded,
+  see §4.1).
+- In a constructor definition each field is a `field_type`. An
+  applied field type must be put in parentheses:
+  `Cons a (List a)`.
+- A type alias right-hand side has the restricted form below. It
+  covers `Int`, `Bool`, parenthesised types, arrows and other alias
+  names:
+
+```
+alias_type ::= alias_atom [ "->" alias_type ]
+alias_atom ::= "Int" | "Bool" | "(" alias_type ")" | ident
+```
+
+Class constraints are written only in class and instance contexts
+(§3.2) as `C a` or `(C a, D b)` followed by `=>`. An annotation
+cannot contain a constraint. Constraints are inferred (§4).
+
 **End of Specification**
