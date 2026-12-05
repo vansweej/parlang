@@ -41,7 +41,7 @@ The default development shell provides the Rust 1.93.1 toolchain
 with cargo, clippy, rustfmt and rust-analyzer, plus tree-sitter, bat,
 node, git, nixpkgs-fmt, cargo-tarpaulin, cargo-deny, cargo-edit,
 cargo-watch, cargo-outdated and cargo-update. The `book` shell
-provides TeX Live 2024 with LuaLaTeX and latexmk, pandoc 3.1 and the
+provides TeX Live with LuaLaTeX and latexmk, pandoc and the
 interpreter on `PATH`. It also sets `OSFONTDIR` to the flake's fonts.
 
 To list every output:
@@ -70,7 +70,8 @@ after `--` go to `parlang`. With no file argument you get the REPL:
 nix run .
 ```
 
-Pass a file to run it. This prints the program's value:
+Pass a file to run it. This prints the program's result as its `show`
+text:
 
 ```bash
 nix run . -- crates/parlang/examples/simple.par
@@ -86,9 +87,10 @@ nix run . -- --version
 The chapter on the command-line interface and REPL describes every
 option.
 
-Example programs that `load` other files, such as
-`load "examples/stdlib.par"`, use paths relative to `crates/parlang`.
-Run those programs from inside `crates/parlang`.
+A program can use other files with `import "file.par";`. The path is
+resolved relative to the importing file's directory first, then in the
+directories listed in `PARLANG_PATH`, then in the embedded standard
+library. The directory you run `parlang` from does not matter.
 
 ## Developing
 
@@ -145,6 +147,12 @@ shell. It writes its output to `book/build/`:
 ```bash
 nix develop .#book --command bash book/build-book
 ```
+
+Mermaid diagrams are typeset from pictures committed in
+`book/diagrams`. If you add or change a mermaid block, the build stops
+because its pictures are missing. After that failed build, render them
+on the host with `bash book/tools/render-diagrams`, commit
+`book/diagrams`, and build again.
 
 ## Checks
 
