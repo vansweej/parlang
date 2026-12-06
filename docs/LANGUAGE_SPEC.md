@@ -627,8 +627,10 @@ binding more general than its definition.
 
 `type T = τ` introduces an alias that is fully expanded during
 checking, so `T` and `τ` are interchangeable. Cyclic top-level
-aliases are an error. An alias cannot be used in a data constructor
-field, and an alias cannot be an instance head.
+aliases are an error. An alias used in a data constructor field is
+expanded when the declaration is checked, so `data P = P Name` works
+on both evaluators. Such an alias cannot be applied to type arguments,
+and an alias cannot be an instance head.
 
 ```parlang
 type IntFn = Int -> Int;

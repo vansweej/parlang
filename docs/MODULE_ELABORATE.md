@@ -93,8 +93,8 @@ types by a mapping that mirrors the surface `type_annotation_to_type`
 function: only the names `Int`, `Bool`, `Char`, and `Float` are recognized as
 concrete base types; any other concrete name becomes a nullary Core type
 constructor reference. This mapping performs no alias resolution of its own;
-the typechecker rejects type aliases and unknown names in data payloads at
-declaration time, so a data declaration's payload annotations contain only
+the typechecker expands type aliases in data payloads and rejects unknown
+names at declaration time, so a data declaration's payload annotations contain only
 base types, declared data types, and type variables. The parameter kinds
 come from the typechecker (`param_kinds` on `TypedDecl::Data` and
 `TypedExprKind::TypeDef`). Each data

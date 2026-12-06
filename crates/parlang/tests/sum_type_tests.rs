@@ -493,11 +493,33 @@ fn test_payload_unknown_nested_name_is_error() {
     assert_eq!(parlang::typecheck(&expr), unknown_payload_type("Foo"));
 }
 
-/// A type alias in a payload is rejected with a dedicated error
+/// A bare type alias in a payload expands to its definition, at top level
+/// and in a local data declaration
 #[test]
-fn test_payload_type_alias_is_error() {
-    let program =
-        parlang::parse_program("type Name = Int ;\ndata P = P Name ;\n0").expect("Parse failed");
+fn test_payload_type_alias_expands() {
+    let source = "type Name = Int ;\ndata P = P Name ;\nmatch P 3 with | P n -> n + 1";
+    let program = parlang::parse_program(source).expect("Parse failed");
+    assert_eq!(parlang::typecheck_program(&program), Ok(parlang::Type::Int));
+    let local = "type Flag = Bool in data Q = Q Flag in match Q true with | Q b -> b";
+    let expr = parse(local).expect("Parse failed");
+    assert_eq!(parlang::typecheck(&expr), Ok(parlang::Type::Bool));
+}
+
+/// A local data type shadowing an alias of the same name keeps its
+/// recursive fields
+#[test]
+fn test_payload_local_data_shadows_alias() {
+    let source = "type T = Int in data T = Leaf | Node T T in \
+                  match Node Leaf Leaf with | Leaf -> 0 | Node l r -> 1";
+    let expr = parse(source).expect("Parse failed");
+    assert_eq!(parlang::typecheck(&expr), Ok(parlang::Type::Int));
+}
+
+/// A type alias applied to type arguments in a payload is rejected
+#[test]
+fn test_payload_applied_type_alias_is_error() {
+    let source = "type Name = Int ;\ndata P = P (Name Int) ;\n0";
+    let program = parlang::parse_program(source).expect("Parse failed");
     assert_eq!(
         parlang::typecheck_program(&program),
         Err(parlang::TypeError::TypeAliasInDataPayload(
