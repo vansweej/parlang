@@ -4,12 +4,14 @@ use crate::ast::{
     BinOp, Decl, ExportItem, Expr, ImportDecl, ImportItem, ImportList, Literal, Members, Pattern,
     Program, TypeAnnotation,
 };
-use crate::depth::nesting_error;
+use crate::depth::{check_program_depth, depth_error, nesting_error, MAX_AST_DEPTH};
 use crate::fixity::{
     current_fixities, resolve_infix, tolerate, with_parse_state, Assoc, Fixity, FixityTable,
     InfixOp,
 };
-use crate::fixity::{enter_nesting, leave_nesting, nesting_exceeded};
+use crate::fixity::{
+    depth_exceeded, enter_nesting, leave_nesting, nesting_exceeded, record_depth_exceeded,
+};
 use combine::error::{Commit, StreamError};
 use combine::parser::char::{alpha_num, letter, string};
 use combine::stream::StreamErrorFor;
@@ -884,6 +886,22 @@ fn section_fun(body: Expr) -> Expr {
     Expr::Fun(SECTION_PARAM.to_string(), None, Box::new(body))
 }
 
+/// [`resolve_infix`] with the installed fixities, unless the chain has
+/// [`MAX_AST_DEPTH`] or more operators: fixity resolution recurses per
+/// operator of a right-nested chain and the result is as deep as the chain,
+/// so such a chain is recorded (the parse then fails with the expression
+/// depth error) and a placeholder is returned instead.
+fn resolve_chain(
+    first: Expr,
+    rest: Vec<(InfixOp, Expr)>,
+) -> Result<Expr, crate::fixity::FixityError> {
+    if rest.len() >= MAX_AST_DEPTH {
+        record_depth_exceeded();
+        return Ok(Expr::Tuple(Vec::new()));
+    }
+    resolve_infix(&current_fixities(), first, rest)
+}
+
 /// Turns the left section `(first op1 e1 ... op)` into
 /// `fun $sec -> first op1 e1 ... op $sec`. The section operator `op` must
 /// end up at the root of the resolved tree.
@@ -893,7 +911,7 @@ fn resolve_left_section(
     op: InfixOp,
 ) -> Result<Expr, String> {
     rest.push((op, Expr::Var(SECTION_PARAM.to_string())));
-    let tree = resolve_infix(&current_fixities(), first, rest)
+    let tree = resolve_chain(first, rest)
         .or_else(tolerate)
         .map_err(|err| err.to_string())?;
     match root_operands(&tree) {
@@ -920,13 +938,9 @@ fn resolve_right_section(
     let mut chain = Vec::with_capacity(rest.len() + 1);
     chain.push((op, first));
     chain.extend(rest);
-    let tree = resolve_infix(
-        &current_fixities(),
-        Expr::Var(SECTION_PARAM.to_string()),
-        chain,
-    )
-    .or_else(tolerate)
-    .map_err(|err| err.to_string())?;
+    let tree = resolve_chain(Expr::Var(SECTION_PARAM.to_string()), chain)
+        .or_else(tolerate)
+        .map_err(|err| err.to_string())?;
     match root_operands(&tree) {
         Some((lhs, _)) if is_section_param(lhs) => Ok(section_fun(tree)),
         _ => tolerate(
@@ -950,7 +964,7 @@ fn classify_paren_chain(
             .into_iter()
             .filter_map(|(op, rhs)| rhs.map(|operand| (op, operand)))
             .collect();
-        let tree = resolve_infix(&current_fixities(), first, chain)
+        let tree = resolve_chain(first, chain)
             .or_else(tolerate)
             .map_err(|err| err.to_string())?;
         return Ok(ParenItem::Plain(tree));
@@ -1856,7 +1870,7 @@ parser! {
             )),
         )
             .and_then(|(first, rest): (Expr, Vec<(InfixOp, Expr)>)| {
-                resolve_infix(&current_fixities(), first, rest)
+                resolve_chain(first, rest)
                     .or_else(tolerate)
                     .map_err(StreamErrorFor::<Input>::message_format)
             })
@@ -2174,7 +2188,10 @@ fn parse_with_installed(input: &str) -> Result<Program, String> {
     if nesting_exceeded() {
         return Err(nesting_error());
     }
-    parsed
+    if depth_exceeded() {
+        return Err(depth_error());
+    }
+    check_program_depth(parsed?)
 }
 
 /// Run the program parser with the currently installed fixity state,
@@ -2245,6 +2262,18 @@ mod tests {
     fn nesting_past_the_limit_is_a_parse_error() {
         let input = nested_parens(crate::depth::MAX_PARSE_NESTING);
         assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+    }
+
+    #[test]
+    fn over_long_infix_chain_is_a_depth_error() {
+        let input = format!("1{}", " + 1".repeat(10_000));
+        assert_eq!(parse_on_big_stack(input), Err(depth_error()));
+    }
+
+    #[test]
+    fn over_long_string_literal_is_a_depth_error() {
+        let input = format!("\"{}\"", "a".repeat(10_000));
+        assert_eq!(parse_on_big_stack(input), Err(depth_error()));
     }
 
     #[test]

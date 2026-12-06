@@ -141,11 +141,11 @@ pub fn current_fixities() -> FixityTable {
 pub(crate) fn enter_nesting() -> bool {
     STATE.with(|state| {
         let mut current = state.borrow_mut();
-        if current.too_deep {
+        if current.flags.too_deep {
             return false;
         }
         if current.depth >= MAX_PARSE_NESTING {
-            current.too_deep = true;
+            current.flags.too_deep = true;
             return false;
         }
         current.depth = current.depth.saturating_add(1);
@@ -163,7 +163,27 @@ pub(crate) fn leave_nesting() {
 
 /// Whether the current parse refused an entry at [`MAX_PARSE_NESTING`].
 pub(crate) fn nesting_exceeded() -> bool {
-    STATE.with(|state| state.borrow().too_deep)
+    STATE.with(|state| state.borrow().flags.too_deep)
+}
+
+/// Record that the parser refused an infix chain as too long.
+pub(crate) fn record_depth_exceeded() {
+    STATE.with(|state| state.borrow_mut().flags.too_long = true);
+}
+
+/// Whether the current parse refused an infix chain as too long.
+pub(crate) fn depth_exceeded() -> bool {
+    STATE.with(|state| state.borrow().flags.too_long)
+}
+
+/// Sticky flags recording refusals during the current parse.
+#[derive(Debug, Default)]
+struct DepthFlags {
+    /// Set once an entry was refused at [`MAX_PARSE_NESTING`]; never
+    /// cleared while this state is installed.
+    too_deep: bool,
+    /// Set once the parser met an infix chain too long to resolve.
+    too_long: bool,
 }
 
 /// Parser state that infix resolution reads on the current thread.
@@ -177,9 +197,8 @@ struct ParseState {
     suppressed: bool,
     /// Expression levels currently open.
     depth: usize,
-    /// Set once an entry was refused at [`MAX_PARSE_NESTING`]; never
-    /// cleared while this state is installed.
-    too_deep: bool,
+    /// Sticky refusal flags.
+    flags: DepthFlags,
 }
 
 thread_local! {
@@ -211,7 +230,7 @@ pub fn with_parse_state<R>(table: FixityTable, lenient: bool, f: impl FnOnce() -
         lenient,
         suppressed: false,
         depth: 0,
-        too_deep: false,
+        flags: DepthFlags::default(),
     };
     let previous = STATE.with(|state| state.replace(installed));
     let guard = StateGuard { previous };
