@@ -338,9 +338,15 @@ fn main() {
         return;
     }
 
-    match run(&cli) {
-        Ok(text) => print!("{text}"),
-        Err(e) => {
+    // Every front-end pass recurses on the input's nesting depth, so the
+    // whole run gets the evaluator stack instead of the 8 MiB main thread.
+    match run_on_evaluator_stack(move || run(&cli)) {
+        Err(error) => {
+            eprintln!("Error: {error}");
+            process::exit(1);
+        }
+        Ok(Ok(text)) => print!("{text}"),
+        Ok(Err(e)) => {
             eprintln!("{e}");
             process::exit(1);
         }
@@ -403,7 +409,7 @@ fn repl(core: bool) -> bool {
                     let accumulated = lines.concat();
                     let accumulated_trimmed = accumulated.trim();
 
-                    if parse_program_with_fixities(accumulated_trimmed, &fixities).is_ok() {
+                    if input_is_complete(accumulated_trimmed, &fixities) {
                         // Input is complete and parseable, submit it
                         break;
                     }
@@ -463,6 +469,21 @@ fn repl(core: bool) -> bool {
     }
 
     !failed
+}
+
+/// Whether the accumulated REPL `text` parses as a complete program under
+/// `fixities`.
+///
+/// The parse recurses on the nesting depth of `text`, so it runs on a
+/// short-lived thread with the evaluator stack rather than on the main
+/// thread. A worker that cannot start or panics counts as incomplete input:
+/// the REPL keeps reading, and the evaluator worker reports the real error
+/// once the input is submitted.
+fn input_is_complete(text: &str, fixities: &FixityTable) -> bool {
+    let owned = text.to_string();
+    let table = fixities.clone();
+    run_on_evaluator_stack(move || parse_program_with_fixities(&owned, &table).is_ok())
+        .unwrap_or(false)
 }
 
 fn start_repl_worker(
@@ -591,6 +612,14 @@ mod tests {
         let result = run_args(&args);
         let _ = std::fs::remove_file(&path);
         result
+    }
+
+    #[test]
+    fn input_completeness_check_handles_deep_input() {
+        let table = parlang::fixity::FixityTable::default();
+        let deep = format!("{}1{}", "(1 + ".repeat(2000), ")".repeat(2000));
+        assert!(super::input_is_complete(&deep, &table));
+        assert!(!super::input_is_complete("let x =", &table));
     }
 
     #[test]

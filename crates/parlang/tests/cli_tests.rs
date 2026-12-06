@@ -454,6 +454,51 @@ fn test_cli_trace_step_limit() {
 }
 
 #[test]
+fn test_cli_deeply_nested_input_runs_on_the_evaluator_stack() {
+    let source = nested_additions(2000);
+    let cases = [
+        ("deep_surface", &[][..], "2001"),
+        ("deep_core", &["--core"][..], "2001"),
+        (
+            "deep_lint",
+            &["--dump", "--stage", "lint"][..],
+            "lint ok: Int",
+        ),
+    ];
+    for (tag, args, expected) in cases {
+        let output = run_cli_on_source(tag, &source, args);
+        assert!(
+            output.status.success(),
+            "{tag}: stderr was: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.trim(), expected, "{tag}");
+    }
+}
+
+/// Writes `source` to a pid-unique temp file tagged `tag`, runs the CLI with
+/// `args` followed by that path, then removes the file.
+fn run_cli_on_source(tag: &str, source: &str, args: &[&str]) -> std::process::Output {
+    let name = format!("parlang_cli_{}_{tag}.par", std::process::id());
+    let test_file = env::temp_dir().join(name);
+    fs::write(&test_file, source).unwrap();
+    let output = Command::new("cargo")
+        .args(["run", "--quiet", "--"])
+        .args(args)
+        .arg(&test_file)
+        .output()
+        .expect("Failed to execute command");
+    let _ = fs::remove_file(&test_file);
+    output
+}
+
+/// `count` right-nested additions of `1`, which evaluate to `count + 1`.
+fn nested_additions(count: usize) -> String {
+    format!("{}1{}", "(1 + ".repeat(count), ")".repeat(count))
+}
+
+#[test]
 fn test_cli_kernel_check() {
     let test_file = env::temp_dir().join("test_cli_kernel_check.par");
     fs::write(&test_file, "let inc = fun x -> x + 1;\n0").unwrap();
