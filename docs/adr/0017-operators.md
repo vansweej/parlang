@@ -7,6 +7,10 @@ Accepted (OP-1, OP-2, OP-3, OP-4).
 Builds on `docs/adr/0013-type-classes.md` and
 `docs/adr/0015-do-notation.md`.
 
+Later changes: fixities now travel with exported operators across
+imports (`docs/adr/0018-typed-modules-and-prelude.md`). The implicit
+prelude declares the operators >>= (infixl 1) and <$>, <*> (infixl 4).
+
 ## Context
 
 The parser had three fixed layers (`cmp_expr`, `add_expr`,
