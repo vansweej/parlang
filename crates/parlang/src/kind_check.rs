@@ -139,6 +139,9 @@ struct KindChecker<'env> {
     group: HashMap<String, Vec<KindTerm>>,
     /// Kinds of the type variables in scope.
     vars: HashMap<String, KindTerm>,
+    /// Name of the data declaration whose payload is being checked; empty
+    /// outside payload checking.
+    data: String,
 }
 
 impl<'env> KindChecker<'env> {
@@ -149,15 +152,26 @@ impl<'env> KindChecker<'env> {
             solver: KindSolver::default(),
             group: HashMap::new(),
             vars: HashMap::new(),
+            data: String::new(),
         }
     }
 
-    fn var_kind(&mut self, name: &str) -> KindTerm {
-        let solver = &mut self.solver;
-        self.vars
-            .entry(name.to_string())
-            .or_insert_with(|| solver.fresh())
-            .clone()
+    /// The kind of the type variable `name`. Outside payload checking an
+    /// unseen variable gets a fresh kind; in a data payload it must be a
+    /// declared parameter of the declaration.
+    fn var_kind(&mut self, name: &str) -> Result<KindTerm, TypeError> {
+        if let Some(kind) = self.vars.get(name) {
+            return Ok(kind.clone());
+        }
+        if matches!(self.site, Site::Payload) {
+            return Err(TypeError::UndeclaredTypeVariable {
+                var: name.to_string(),
+                data: self.data.clone(),
+            });
+        }
+        let kind = self.solver.fresh();
+        self.vars.insert(name.to_string(), kind.clone());
+        Ok(kind)
     }
 
     /// Remaining parameter kinds of an alias target: a partially applied data
@@ -221,7 +235,7 @@ impl<'env> KindChecker<'env> {
             TypeAnnotation::Concrete(name) => self.check_con(name, &[], expected),
             TypeAnnotation::App(name, args) => self.check_con(name, args, expected),
             TypeAnnotation::Var(name) => {
-                let found = self.var_kind(name);
+                let found = self.var_kind(name)?;
                 self.expect(name, &found, expected)
             }
             TypeAnnotation::VarApp(name, args) => {
@@ -231,7 +245,7 @@ impl<'env> KindChecker<'env> {
                     self.check(arg, &kind)?;
                     arg_kinds.push(kind);
                 }
-                let found = self.var_kind(name);
+                let found = self.var_kind(name)?;
                 self.expect(name, &found, &arrows(&arg_kinds, expected.clone()))
             }
             TypeAnnotation::Fun(arg, ret) => {
@@ -297,7 +311,9 @@ pub(crate) struct DataSig<'decl> {
 /// Returns `TypeError::KindMismatch` for an ill-kinded field,
 /// `TypeError::TypeConstructorArityMismatch` for a constructor applied to too
 /// many arguments or left unapplied where `*` is expected, and the
-/// unknown-name errors of payload checking.
+/// unknown-name errors of payload checking, and
+/// `TypeError::UndeclaredTypeVariable` for a payload type variable (or
+/// applied variable head) that is not a parameter of its declaration.
 pub(crate) fn infer_data_kinds(
     env: &TypeEnv,
     decls: &[DataSig<'_>],
@@ -309,6 +325,7 @@ pub(crate) fn infer_data_kinds(
     }
     for decl in decls {
         let params = checker.group.get(decl.name).cloned().unwrap_or_default();
+        decl.name.clone_into(&mut checker.data);
         checker.vars = decl.params.iter().cloned().zip(params).collect();
         for (_, fields) in decl.ctors {
             for field in fields {
