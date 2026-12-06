@@ -4,11 +4,13 @@ use crate::ast::{
     BinOp, Decl, ExportItem, Expr, ImportDecl, ImportItem, ImportList, Literal, Members, Pattern,
     Program, TypeAnnotation,
 };
+use crate::depth::nesting_error;
 use crate::fixity::{
     current_fixities, resolve_infix, tolerate, with_parse_state, Assoc, Fixity, FixityTable,
     InfixOp,
 };
-use combine::error::StreamError;
+use crate::fixity::{enter_nesting, leave_nesting, nesting_exceeded};
+use combine::error::{Commit, StreamError};
 use combine::parser::char::{alpha_num, letter, string};
 use combine::stream::StreamErrorFor;
 use combine::{
@@ -1737,11 +1739,33 @@ parser! {
     }
 }
 
+/// Open one expression level around `inner`.
+///
+/// When [`crate::depth::MAX_PARSE_NESTING`] levels are already open this
+/// fails without parsing; the refusal stays recorded in the parse state,
+/// and the public entry points report it whatever the combinator result.
+fn nested<Input, P>(mut inner: P) -> impl Parser<Input, Output = Expr>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+    P: Parser<Input, Output = Expr>,
+{
+    parser(move |input: &mut Input| {
+        if !enter_nesting() {
+            let error = Input::Error::empty(input.position());
+            return Err(Commit::Peek(error.into()));
+        }
+        let result = inner.parse_stream(input).into_result();
+        leave_nesting();
+        result
+    })
+}
+
 parser! {
     fn primary[Input]()(Input) -> Expr
     where [Input: Stream<Token = char>]
     {
-        choice((
+        nested(choice((
             attempt(type_def_expr()),  // Try type def before type alias
             attempt(type_alias_expr()),
             attempt(let_expr()),
@@ -1751,7 +1775,7 @@ parser! {
             attempt(fun_expr()),
             attempt(do_expr()),
             attempt(atom()),
-        ))
+        )))
     }
 }
 
@@ -2146,6 +2170,20 @@ pub fn parse_outline(input: &str) -> Result<Program, String> {
 ///
 /// Returns an error for invalid syntax or unexpected trailing input.
 fn parse_with_installed(input: &str) -> Result<Program, String> {
+    let parsed = parse_unchecked(input);
+    if nesting_exceeded() {
+        return Err(nesting_error());
+    }
+    parsed
+}
+
+/// Run the program parser with the currently installed fixity state,
+/// without the depth checks of [`parse_with_installed`].
+///
+/// # Errors
+///
+/// Returns an error for invalid syntax or unexpected trailing input.
+fn parse_unchecked(input: &str) -> Result<Program, String> {
     match program().easy_parse(input) {
         Ok((expr, rest)) => {
             if rest.is_empty() {
@@ -2181,6 +2219,41 @@ pub fn parse_expr(input: &str) -> Result<Expr, String> {
 mod tests {
     use super::parse_expr as parse;
     use super::*;
+
+    /// `n` nested parentheses around `1`; parsing opens `n + 1` levels.
+    fn nested_parens(n: usize) -> String {
+        format!("{}1{}", "(".repeat(n), ")".repeat(n))
+    }
+
+    /// Parse `input` on a thread with a 256 MiB stack, like the front ends.
+    fn parse_on_big_stack(input: String) -> Result<Expr, String> {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(move || parse(&input))
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn nesting_at_the_limit_parses() {
+        let input = nested_parens(crate::depth::MAX_PARSE_NESTING - 1);
+        assert_eq!(parse_on_big_stack(input), Ok(Expr::Int(1)));
+    }
+
+    #[test]
+    fn nesting_past_the_limit_is_a_parse_error() {
+        let input = nested_parens(crate::depth::MAX_PARSE_NESTING);
+        assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+    }
+
+    #[test]
+    fn huge_nesting_is_a_parse_error_not_an_abort() {
+        assert_eq!(
+            parse_on_big_stack(nested_parens(1_000_000)),
+            Err(nesting_error())
+        );
+    }
 
     #[test]
     fn test_parse_expr_requires_an_expression() {

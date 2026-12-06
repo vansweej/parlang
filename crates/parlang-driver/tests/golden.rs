@@ -394,7 +394,7 @@ fn trace_raw_arithmetic() {
 
 #[test]
 fn deeply_nested_input_runs_on_the_evaluator_stack() {
-    let source = format!("{}1{}", "(1 + ".repeat(2000), ")".repeat(2000));
+    let source = format!("{}1{}", "(1 + ".repeat(999), ")".repeat(999));
     for (tag, args) in [("deep_surface", &[][..]), ("deep_core", &["--core"][..])] {
         let output = run_driver_on_source(tag, &source, args);
         assert!(
@@ -403,7 +403,7 @@ fn deeply_nested_input_runs_on_the_evaluator_stack() {
             String::from_utf8_lossy(&output.stderr)
         );
         let stdout = String::from_utf8(output.stdout).expect("stdout is valid utf-8");
-        assert_eq!(stdout.trim(), "2001", "{tag}");
+        assert_eq!(stdout.trim(), "1000", "{tag}");
     }
 }
 

@@ -13,6 +13,7 @@ use std::iter::Peekable;
 use std::vec::IntoIter;
 
 use crate::ast::{BinOp, Expr};
+use crate::depth::MAX_PARSE_NESTING;
 
 /// Associativity of an infix operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +133,39 @@ pub fn current_fixities() -> FixityTable {
     STATE.with(|state| state.borrow().table.clone())
 }
 
+/// Open one expression level.
+///
+/// Returns `false` without opening when [`MAX_PARSE_NESTING`] levels are
+/// already open, or once any entry was refused, and records the refusal so
+/// that backtracking cannot hide it.
+pub(crate) fn enter_nesting() -> bool {
+    STATE.with(|state| {
+        let mut current = state.borrow_mut();
+        if current.too_deep {
+            return false;
+        }
+        if current.depth >= MAX_PARSE_NESTING {
+            current.too_deep = true;
+            return false;
+        }
+        current.depth = current.depth.saturating_add(1);
+        true
+    })
+}
+
+/// Close a level opened by [`enter_nesting`].
+pub(crate) fn leave_nesting() {
+    STATE.with(|state| {
+        let mut current = state.borrow_mut();
+        current.depth = current.depth.saturating_sub(1);
+    });
+}
+
+/// Whether the current parse refused an entry at [`MAX_PARSE_NESTING`].
+pub(crate) fn nesting_exceeded() -> bool {
+    STATE.with(|state| state.borrow().too_deep)
+}
+
 /// Parser state that infix resolution reads on the current thread.
 #[derive(Debug, Default)]
 struct ParseState {
@@ -141,6 +175,11 @@ struct ParseState {
     lenient: bool,
     /// Set when [`tolerate`] swallowed an error in lenient mode.
     suppressed: bool,
+    /// Expression levels currently open.
+    depth: usize,
+    /// Set once an entry was refused at [`MAX_PARSE_NESTING`]; never
+    /// cleared while this state is installed.
+    too_deep: bool,
 }
 
 thread_local! {
@@ -171,6 +210,8 @@ pub fn with_parse_state<R>(table: FixityTable, lenient: bool, f: impl FnOnce() -
         table,
         lenient,
         suppressed: false,
+        depth: 0,
+        too_deep: false,
     };
     let previous = STATE.with(|state| state.replace(installed));
     let guard = StateGuard { previous };

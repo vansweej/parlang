@@ -478,10 +478,10 @@ fn test_cli_trace_step_limit() {
 
 #[test]
 fn test_cli_deeply_nested_input_runs_on_the_evaluator_stack() {
-    let source = nested_additions(2000);
+    let source = nested_additions(999);
     let cases = [
-        ("deep_surface", &[][..], "2001"),
-        ("deep_core", &["--core"][..], "2001"),
+        ("deep_surface", &[][..], "1000"),
+        ("deep_core", &["--core"][..], "1000"),
         (
             "deep_lint",
             &["--dump", "--stage", "lint"][..],
