@@ -181,6 +181,22 @@ message unchanged; for a syntax error, combine's own message then begins
 `nope.par` gives a message starting `module error: module "nope.par"
 imported by `.
 
+### Limit Errors
+
+The front ends stop untrusted or runaway input with these messages
+(see SECURITY.md for the full list of limits):
+
+- Failed to read file '<f>': file exceeds the size limit of 8388608 bytes
+  (input files and modules are limited to 8 MiB; non-regular files give
+  not a regular file).
+- module error: import chain deeper than 256 modules at <module>.
+- Parse error: nesting depth limit of 1000 exceeded (parentheses and
+  keyword expressions such as let, if, fun, match and do count together).
+- Parse error: expression depth limit of 10000 exceeded.
+- A step-limit error when opt-in --fuel N runs out on either evaluator
+  (the surface evaluator counts its own evaluation steps, --core counts
+  CEK machine steps); trace uses 10000 steps by default.
+
 ## The REPL
 
 ```bash
