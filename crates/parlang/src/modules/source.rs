@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Prefix of the keys of embedded standard-library modules.
@@ -176,8 +177,48 @@ impl ModuleSource for FsSource {
                 .map(|(_, text)| (*text).to_string())
                 .ok_or_else(|| format!("unknown standard module {name}"));
         }
-        fs::read_to_string(key).map_err(|err| err.to_string())
+        read_source_file(Path::new(key))
     }
+}
+
+/// Largest program or module file, in bytes, that [`read_source_file`]
+/// accepts (8 MiB).
+pub const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Read the program or module file at `path` as UTF-8 text.
+///
+/// The file must be a regular file of at most [`MAX_MODULE_BYTES`] bytes.
+/// The path is checked before it is opened (so a FIFO is never opened), the
+/// opened handle is checked again, and the read itself stops one byte past
+/// the limit, so a file that grows after the checks is still rejected.
+///
+/// # Errors
+///
+/// Returns the error text when the file cannot be opened or read, is not a
+/// regular file, is larger than [`MAX_MODULE_BYTES`] or is not valid UTF-8.
+pub fn read_source_file(path: &Path) -> Result<String, String> {
+    let not_regular = || "not a regular file".to_string();
+    let too_large = || format!("file exceeds the size limit of {MAX_MODULE_BYTES} bytes");
+    if !fs::metadata(path).map_err(|err| err.to_string())?.is_file() {
+        return Err(not_regular());
+    }
+    let file = fs::File::open(path).map_err(|err| err.to_string())?;
+    let metadata = file.metadata().map_err(|err| err.to_string())?;
+    if !metadata.is_file() {
+        return Err(not_regular());
+    }
+    if metadata.len() > MAX_MODULE_BYTES {
+        return Err(too_large());
+    }
+    let mut text = String::new();
+    let read = file
+        .take(MAX_MODULE_BYTES.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(|err| err.to_string())?;
+    if u64::try_from(read).unwrap_or(u64::MAX) > MAX_MODULE_BYTES {
+        return Err(too_large());
+    }
+    Ok(text)
 }
 
 /// Split a `PARLANG_PATH`-style value into directories, skipping empty
@@ -300,6 +341,35 @@ mod tests {
             vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")]
         );
         assert!(search_path_from(None).is_empty());
+    }
+
+    #[test]
+    fn fs_source_rejects_oversized_modules_and_directories() {
+        let root =
+            std::env::temp_dir().join(format!("parlang-modules-{}-limits", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let big = root.join("big.par");
+        fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_MODULE_BYTES + 1)
+            .unwrap();
+        fs::write(root.join("small.par"), "1").unwrap();
+        let source = FsSource::new(root.clone(), Vec::new());
+        let too_large = Err(format!(
+            "file exceeds the size limit of {MAX_MODULE_BYTES} bytes"
+        ));
+
+        let big_key = source.resolve(None, "big.par").unwrap();
+        assert_eq!(source.read(&big_key), too_large);
+        assert_eq!(read_source_file(&big), too_large);
+        let small_key = source.resolve(None, "small.par").unwrap();
+        assert_eq!(source.read(&small_key), Ok("1".to_string()));
+        assert_eq!(
+            source.read(root.to_str().unwrap()),
+            Err("not a regular file".to_string())
+        );
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

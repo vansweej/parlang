@@ -48,6 +48,14 @@ cycles are rejected with a cycle error, missing modules with a not-found
 error and unreadable files with a read error. The REPL loads each module
 once per session.
 
+Every file the front ends read (the CLI input file, the parlang-driver
+input file and each imported module, including modules imported at the
+REPL) must be a regular file of at most 8 MiB (MAX_MODULE_BYTES, 8388608
+bytes). Directories, devices and FIFOs are rejected with the message not
+a regular file, and a larger file fails with file exceeds the size limit
+of 8388608 bytes. The limit is also enforced while reading, so a file
+that grows after the check is still rejected.
+
 Recommendations for untrusted code: start the interpreter from a
 controlled working directory, set PARLANG_PATH explicitly (or unset it),
 and run it inside a container or sandbox that exposes only the files the

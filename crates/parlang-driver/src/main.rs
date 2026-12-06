@@ -1,4 +1,3 @@
-use std::fs;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -145,7 +144,7 @@ impl Loaded {
 /// without imports parses exactly as before), returning the user-facing
 /// error on failure.
 fn load_program(path: &std::path::Path) -> Result<Loaded, String> {
-    let source = fs::read_to_string(path)
+    let source = parlang::modules::read_source_file(path)
         .map_err(|err| format!("error: cannot read {}: {err}", path.display()))?;
     if let Some(linked) = parlang::pipeline::link_file_imports(path, &source)? {
         return Ok(Loaded::Linked(linked));
