@@ -7,6 +7,13 @@ Accepted (M2.5a, M2.5b, M2.5c).
 Builds on `docs/adr/0013-type-classes.md` and
 `docs/adr/0014-dictionary-passing.md`.
 
+Later changes: the implicit prelude declares the hierarchy
+`Functor => Applicative => Monad`
+(`docs/adr/0018-typed-modules-and-prelude.md`). The built-in `Ord`
+has superclass `Eq`, and Core keeps the `Eq` dictionary as the
+superclass field of `$dict_Ord_<Base>`
+(`docs/adr/0019-built-in-ord-show-and-deriving.md`).
+
 ## Context
 
 ADR 0013 parsed no superclasses, so a class such as `Ord` could not
