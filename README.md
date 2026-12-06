@@ -72,7 +72,7 @@ Run `parlang` with no file to start the surface REPL:
 
 ```text
 ParLang v0.2.0 - A small ML-alike functional language
-Type expressions to evaluate them. Press Ctrl+C to exit.
+Type expressions to evaluate them. Press Ctrl+D to exit.
 
 > let x = 41;
 Declarations added.
@@ -87,8 +87,8 @@ false
 ```
 
 The prompt is `> ` and continuation lines show `... `. Each expression
-prints `Type:` and its type, then its value. Despite the banner, Ctrl+C does
-not exit; press Ctrl+D to leave, and the REPL prints `Goodbye!`.
+prints `Type:` and its type, then its value. Ctrl+C discards the input typed
+so far; press Ctrl+D to leave, and the REPL prints `Goodbye!`.
 
 ### The Core REPL
 
@@ -97,7 +97,7 @@ to Core, linted and run on the CEK machine. It does not print types:
 
 ```text
 ParLang v0.2.0 - A small ML-alike functional language
-Type expressions to evaluate them. Press Ctrl+C to exit.
+Type expressions to evaluate them. Press Ctrl+D to exit.
 Evaluating on the Core CEK machine (--core).
 
 > 1 + 2
