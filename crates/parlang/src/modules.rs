@@ -30,7 +30,7 @@ mod source;
 
 use std::fmt;
 
-pub use graph::{load_graph, LoadedModule, ModuleGraph, ROOT_KEY};
+pub use graph::{load_graph, LoadedModule, ModuleGraph, MAX_IMPORT_DEPTH, ROOT_KEY};
 
 pub use link::{link, Linked};
 
@@ -77,6 +77,15 @@ pub enum ModuleError {
     /// An import cycle; the keys are in import order and the first equals
     /// the last. Displays as `import cycle: a.par -> b.par -> a.par`.
     Cycle(Vec<String>),
+    /// Loading `module` would put more than `limit` ([`MAX_IMPORT_DEPTH`])
+    /// modules, the root included, on one import chain. Displays as
+    /// `import chain deeper than <limit> modules at <module>`.
+    ImportTooDeep {
+        /// Key of the module whose load would pass the limit.
+        module: String,
+        /// The limit that was reached.
+        limit: usize,
+    },
     /// The same operator arrives unqualified from two different defining
     /// modules with different fixities. Displays as
     /// `conflicting fixities for operator <operator> imported into <module>`.
@@ -168,6 +177,9 @@ impl fmt::Display for ModuleError {
             }
             ModuleError::Parse { module, message } => write!(f, "in module {module}: {message}"),
             ModuleError::Cycle(keys) => write!(f, "import cycle: {}", keys.join(" -> ")),
+            ModuleError::ImportTooDeep { module, limit } => {
+                write!(f, "import chain deeper than {limit} modules at {module}")
+            }
             ModuleError::FixityConflict { operator, module } => write!(
                 f,
                 "conflicting fixities for operator {operator} imported into {module}"
@@ -230,6 +242,18 @@ mod tests {
             "a.par".to_string(),
         ]);
         assert_eq!(err.to_string(), "import cycle: a.par -> b.par -> a.par");
+    }
+
+    #[test]
+    fn import_too_deep_names_the_module_and_limit() {
+        let err = ModuleError::ImportTooDeep {
+            module: "m255.par".to_string(),
+            limit: 256,
+        };
+        assert_eq!(
+            err.to_string(),
+            "import chain deeper than 256 modules at m255.par"
+        );
     }
 
     #[test]

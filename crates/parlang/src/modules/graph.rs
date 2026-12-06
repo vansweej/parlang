@@ -122,6 +122,10 @@ pub fn load_graph_with(
     })
 }
 
+/// Most modules, the root included, that one import chain may hold while
+/// loading. The loader recurses once per link, so this bounds its stack use.
+pub const MAX_IMPORT_DEPTH: usize = 256;
+
 /// Depth-first loader state.
 struct Loader<'s> {
     /// Where module text comes from.
@@ -193,6 +197,12 @@ impl Loader<'_> {
         }
         if let Some(&index) = self.index.get(&target) {
             return Ok(index);
+        }
+        if self.stack.len() >= MAX_IMPORT_DEPTH {
+            return Err(ModuleError::ImportTooDeep {
+                module: target,
+                limit: MAX_IMPORT_DEPTH,
+            });
         }
         let text = self
             .source
@@ -419,6 +429,50 @@ mod tests {
         let source = MemorySource::new().with_file("app/helper.par", "let h = 1;");
         let graph = load_graph(&source, Some("app/main.par"), "import \"helper.par\";\n1").unwrap();
         assert_eq!(keys(&graph), ["app/helper.par", "app/main.par"]);
+    }
+
+    /// Modules `m0.par` to `m<last>.par`, where each one imports the next.
+    fn import_chain(last: usize) -> MemorySource {
+        (0..=last).fold(MemorySource::new(), |source, i| {
+            let text = if i == last {
+                format!("let v{i} = 1;")
+            } else {
+                format!("import \"m{}.par\";\nlet v{i} = 1;", i + 1)
+            };
+            source.with_file(&format!("m{i}.par"), &text)
+        })
+    }
+
+    /// Run `f` on a thread with a 64 MiB stack; the loader recurses per link.
+    fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn import_chain_at_the_depth_limit_loads() {
+        let loaded = on_big_stack(|| {
+            let source = import_chain(MAX_IMPORT_DEPTH - 2);
+            load_graph(&source, None, "import \"m0.par\";\n1").map(|graph| graph.modules.len())
+        });
+        assert_eq!(loaded, Ok(MAX_IMPORT_DEPTH));
+    }
+
+    #[test]
+    fn import_chain_past_the_depth_limit_is_an_error() {
+        let result = on_big_stack(|| {
+            let source = import_chain(299);
+            load_graph(&source, None, "import \"m0.par\";\n1").map(|graph| graph.modules.len())
+        });
+        let expected = ModuleError::ImportTooDeep {
+            module: "m255.par".to_string(),
+            limit: MAX_IMPORT_DEPTH,
+        };
+        assert_eq!(result, Err(expected));
     }
 
     #[test]

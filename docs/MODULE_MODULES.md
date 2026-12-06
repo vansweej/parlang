@@ -154,6 +154,8 @@ linked on the first input.
 - `NotFound`, `Read` (also for non-regular files and files over the
   8 MiB size limit) and `Parse`;
 - `Cycle` (for example `import cycle: a -> b -> a`);
+- `ImportTooDeep` (an import chain longer than 256 modules, the root
+  included);
 - `FixityConflict`;
 - `NotExported`, `UnknownExport`, `UnknownAlias` and
   `AmbiguousExport`;

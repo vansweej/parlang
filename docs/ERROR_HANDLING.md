@@ -111,7 +111,7 @@ the `Parse` variant below).
 ## Module Errors
 
 Loading and linking imports fails with `module error: ` (`Module error: ` in
-the REPL). The `ModuleError` enum has 13 variants:
+the REPL). The `ModuleError` enum has 14 variants:
 
 - `NotFound`: module "path" imported by an importer was not found; the
   message lists the searched places: the importer's directory,
@@ -121,6 +121,8 @@ the REPL). The `ModuleError` enum has 13 variants:
   (modules are limited to 8 MiB; see SECURITY.md).
 - `Parse`: in module m, followed by the parser message.
 - `Cycle`: import cycle, shown as a chain such as `a -> b -> a`.
+- `ImportTooDeep`: import chain deeper than 256 modules at m; an import
+  chain may hold at most 256 modules, the root included.
 - `FixityConflict`: conflicting fixities for an imported operator.
 - `NotExported`: an import names something the module does not export.
 - `UnknownExport`: a module exports a name that is not in scope.

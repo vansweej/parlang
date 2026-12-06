@@ -1548,6 +1548,7 @@ The module loader (see §6) reports these errors after the
 - `cannot read module <m>: <reason>`
 - `in module <m>: <parse error>`
 - `import cycle: <a> -> <b> -> ...`
+- `import chain deeper than 256 modules at <m>`
 - `conflicting fixities for operator <op> imported into <m>`
 - `<m> imports <x> from <n>, which does not export it`
 - `module <m> exports <x>, which is not in scope`
