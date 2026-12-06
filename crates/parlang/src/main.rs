@@ -12,8 +12,9 @@ use parlang::pipeline::CoreSession;
 use parlang::typechecker::typecheck_program_output_with_env;
 use parlang::Program;
 use parlang::{
-    eval_program, eval_program_with_env, parse_program, parse_program_with_fixities,
-    program_to_dot, run_on_evaluator_stack, Environment, TypeEnv, EVALUATOR_STACK_SIZE,
+    eval_program_with_env_and_fuel, eval_program_with_fuel, parse_program,
+    parse_program_with_fixities, program_to_dot, run_on_evaluator_stack, Environment, TypeEnv,
+    EVALUATOR_STACK_SIZE,
 };
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
@@ -75,6 +76,8 @@ struct ReplState {
     /// Modules imported by earlier inputs and the names they bring into
     /// scope; replaced only when an input succeeds.
     session: Session,
+    /// Opt-in step budget for each surface evaluation; `None` is unlimited.
+    fuel: Option<usize>,
 }
 
 impl ReplState {
@@ -86,6 +89,7 @@ impl ReplState {
             core: None,
             fixities: FixityTable::default(),
             session: Session::default(),
+            fuel: None,
         }
     }
 
@@ -101,6 +105,7 @@ impl ReplState {
     /// `None` keeps evaluation unlimited.
     #[must_use]
     fn with_fuel(mut self, fuel: Option<usize>) -> Self {
+        self.fuel = fuel;
         if let Some(core) = self.core.as_mut() {
             core.set_fuel(fuel);
         }
@@ -122,7 +127,7 @@ impl ReplState {
         let response = if let Some(core) = self.core.as_mut() {
             evaluate_core_repl_input(&program, core)
         } else {
-            evaluate_repl_input(&program, &mut self.env, &mut self.type_env)
+            evaluate_repl_input(&program, &mut self.env, &mut self.type_env, self.fuel)
         };
         let response = ReplResponse {
             type_line: response.type_line.map(|line| next.demangle(&line)),
@@ -299,9 +304,11 @@ fn run_program(cli: &Cli, program: &Program) -> Result<String, String> {
     // there is one and print the `show` text of the result.
     let (program, shown) = parlang::pipeline::prepare_surface(program)?;
 
+    let fuel = cli.fuel;
     let text = run_on_evaluator_stack(move || {
         let env = Environment::new();
-        let value = eval_program(&program, &env).map_err(|error| format!("Error: {error}"))?;
+        let value = eval_program_with_fuel(&program, &env, fuel)
+            .map_err(|error| format!("Error: {error}"))?;
         parlang::output::surface_output(&value, &shown).map_err(|error| format!("Error: {error}"))
     })
     .map_err(|error| format!("Error: {error}"))??;
@@ -553,6 +560,7 @@ fn evaluate_repl_input(
     program: &Program,
     env: &mut Environment,
     type_env: &mut TypeEnv,
+    fuel: Option<usize>,
 ) -> ReplResponse {
     let mut next_type_env = type_env.clone();
     let (typed, shown) = match typecheck_program_output_with_env(program, &mut next_type_env) {
@@ -577,7 +585,7 @@ fn evaluate_repl_input(
     };
     // The type line shows the type of the body itself, not of its `show`.
     let type_line = program.body.is_some().then(|| format!("Type: {shown}"));
-    let (value, new_env) = match eval_program_with_env(&runnable, env) {
+    let (value, new_env) = match eval_program_with_env_and_fuel(&runnable, env, fuel) {
         Ok(result) => result,
         Err(error) => {
             return ReplResponse {
@@ -657,6 +665,20 @@ mod tests {
         assert_eq!(out, Err(expected.clone()));
         let mut state = ReplState::new_core().with_fuel(Some(1000));
         assert_eq!(state.eval_input(src).outcome, Err(expected));
+        assert_eq!(state.eval_input("1 + 2").outcome, Ok("3".to_string()));
+    }
+
+    #[test]
+    fn surface_fuel_stops_file_mode_and_surface_repl() {
+        let src = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
+        let out = run_src("surface_fuel", src, &["--fuel", "1000"]);
+        assert_eq!(out, Err("Error: step limit exceeded".to_string()));
+        let mut state = ReplState::new().with_fuel(Some(1000));
+        let stopped = state.eval_input(src).outcome;
+        assert_eq!(
+            stopped,
+            Err("Evaluation error: step limit exceeded".to_string())
+        );
         assert_eq!(state.eval_input("1 + 2").outcome, Ok("3".to_string()));
     }
 
