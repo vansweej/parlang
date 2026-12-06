@@ -506,6 +506,46 @@ fn test_payload_type_alias_is_error() {
     );
 }
 
+/// Expected error for a payload type variable that is not a declared parameter
+fn undeclared_payload_var(var: &str, data: &str) -> Result<parlang::Type, parlang::TypeError> {
+    Err(parlang::TypeError::UndeclaredTypeVariable {
+        var: var.to_string(),
+        data: data.to_string(),
+    })
+}
+
+/// A payload type variable must be a declared parameter of its data type
+#[test]
+fn test_payload_undeclared_type_variable_is_error() {
+    let program = parlang::parse_program("data T = A a ;\n0").expect("Parse failed");
+    assert_eq!(
+        parlang::typecheck_program(&program),
+        undeclared_payload_var("a", "T")
+    );
+    let expr = parse("data T = A a in 0").expect("Parse failed");
+    assert_eq!(parlang::typecheck(&expr), undeclared_payload_var("a", "T"));
+    let expr = parse("data T a = A a b in 0").expect("Parse failed");
+    assert_eq!(parlang::typecheck(&expr), undeclared_payload_var("b", "T"));
+    let expr = parse("data T a = A a in 0").expect("Parse failed");
+    assert_eq!(parlang::typecheck(&expr), Ok(parlang::Type::Int));
+}
+
+/// An undeclared applied head or a variable inside a function field is rejected
+#[test]
+fn test_payload_undeclared_type_variable_head_is_error() {
+    let program = parlang::parse_program("data T = A (f Int) ;\n0").expect("Parse failed");
+    assert_eq!(
+        parlang::typecheck_program(&program),
+        undeclared_payload_var("f", "T")
+    );
+    let source = "data T = A Int ;\ndata U = B (T -> x) ;\n0";
+    let program = parlang::parse_program(source).expect("Parse failed");
+    assert_eq!(
+        parlang::typecheck_program(&program),
+        undeclared_payload_var("x", "U")
+    );
+}
+
 /// Self and mutual recursion are accepted; `in` forward references are not
 #[test]
 fn test_payload_recursion_and_forward_reference() {

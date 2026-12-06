@@ -712,7 +712,10 @@ A `data` declaration introduces a type constructor `T` with zero or
 more type parameters and one or more constructors. Type names and
 constructor names start with an uppercase letter. Each constructor is
 a curried function from its field types to `T a1 .. an`; a constructor
-without fields is a constant. Types may be recursive.
+without fields is a constant. Types may be recursive. Every type
+variable in a field type, including the head of an applied variable
+such as `f` in `(f a)`, must be one of the parameters `a1 .. an`; any
+other variable is the type error `UndeclaredTypeVariable`.
 
 Values of a data type are taken apart with `match` (see §7). Every
 `match` must be exhaustive; a missing case is the type error

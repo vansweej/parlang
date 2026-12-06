@@ -1223,6 +1223,12 @@ pub enum TypeError {
         ty: String,
         reason: String,
     },
+    /// A data constructor payload mentions a type variable that is not a
+    /// parameter of its declaration: the variable and the data type.
+    UndeclaredTypeVariable {
+        var: String,
+        data: String,
+    },
 }
 
 impl fmt::Display for TypeError {
@@ -1320,14 +1326,16 @@ impl fmt::Display for TypeError {
             | TypeError::DuplicateInstanceMethod { .. }
             | TypeError::MissingInstanceMethod { .. }
             | TypeError::InstanceMethodTooSpecific { .. }
-            | TypeError::CannotDerive { .. } => self.fmt_class_error(f),
+            | TypeError::CannotDerive { .. }
+            | TypeError::UndeclaredTypeVariable { .. } => self.fmt_class_error(f),
         }
     }
 }
 
 impl TypeError {
-    /// Display text of the type-class errors, split out of `Display::fmt`
-    /// to keep that function short.
+    /// Display text of the type-class errors and of
+    /// `UndeclaredTypeVariable`, split out of `Display::fmt` to keep that
+    /// function short.
     fn fmt_class_error(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             TypeError::NoInstance(constraint) => write!(f, "no instance for {constraint}"),
@@ -1374,6 +1382,9 @@ impl TypeError {
             ),
             TypeError::CannotDerive { class, ty, reason } => {
                 write!(f, "cannot derive {class} for {ty}: {reason}")
+            }
+            TypeError::UndeclaredTypeVariable { var, data } => {
+                write!(f, "Undeclared type variable {var} in data declaration {data}")
             }
             other => write!(f, "{other:?}"),
         }

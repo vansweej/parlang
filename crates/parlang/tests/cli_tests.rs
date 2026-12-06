@@ -572,6 +572,20 @@ fn nested_additions(count: usize) -> String {
 }
 
 #[test]
+fn test_cli_undeclared_payload_type_variable_is_rejected_on_both_evaluators() {
+    let source = "data T = A a;\n0";
+    for args in [&[][..], &["--core"][..]] {
+        let output = run_cli_on_source("undeclared_tyvar", source, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("Undeclared type variable a in data declaration T"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn test_cli_core_fuel_stops_a_divergent_program() {
     let source = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
     let output = run_cli_on_source("core_fuel", source, &["--core", "--fuel", "1000"]);
