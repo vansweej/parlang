@@ -16,9 +16,9 @@ Thank you for your interest in contributing to ParLang! This document provides g
 
 ### Prerequisites
 
-- Rust 1.70 or later (edition 2021)
-- Cargo (comes with Rust)
-- Optional: Nix with flakes (for reproducible builds)
+- Nix with flakes (required): the dev shell from flake.nix pins the Rust
+  toolchain (edition 2021) and provides clippy, rustfmt and tarpaulin
+- Run every build command as nix develop . --command <cmd>
 
 ### Development Setup
 
@@ -30,22 +30,18 @@ Thank you for your interest in contributing to ParLang! This document provides g
 
 2. **Build the project**:
    ```bash
-   cargo build
+   nix develop . --command cargo build
    ```
 
-3. **Run tests**:
+3. **Run tests** (always pass --workspace; see the safe wrapper below):
    ```bash
-   cargo test --workspace
+   nix develop . --command cargo test --workspace
    ```
 
-4. **Run the REPL**:
+4. **Run the REPL or a file** (type checking runs automatically):
    ```bash
-   cargo run
-   ```
-
-5. **Run it** (type checking runs automatically):
-   ```bash
-   cargo run
+   nix develop . --command cargo run
+   nix develop . --command cargo run -- crates/parlang/examples/simple.par
    ```
 
 ## Code Quality Guidelines
@@ -241,7 +237,7 @@ mod tests {
 
 ### Integration Tests
 
-Place integration tests in the `tests/` directory. These test the system as a whole.
+Place integration tests in the `crates/parlang/tests/` directory. These test the system as a whole.
 Each file is a separate crate that links the full parser dependency stack, so prefer
 extending an existing feature test file rather than adding a new crate when practical.
 
@@ -256,6 +252,7 @@ systemd-run --user --scope -p MemoryAccounting=1 -p MemoryMax=70% -p MemorySwapM
 ```
 
 Use the same wrapper for clippy, formatting checks, and coverage commands.
+For coverage (cargo tarpaulin), add RUST_MIN_STACK=67108864 to the wrapper's env.
 
 ### Test Coverage Goals
 
@@ -319,7 +316,9 @@ User-facing documentation goes in the `docs/` directory:
 - **docs/TYPE_SYSTEM.md**: Type system guide for users
 - **docs/TYPE_INFERENCE.md**: Deep dive into type inference
 - **docs/ARCHITECTURE.md**: System architecture
+- **docs/CLI_AND_REPL.md**, **docs/SYNTAX_TREE.md**, **docs/PARSER_GUIDE.md**: component guides
 - **docs/MODULE_*.md**: Module-specific documentation
+- **docs/README.md**: Index of all documentation under docs/
 
 #### Documentation Structure
 
@@ -335,19 +334,22 @@ Each documentation file should include:
 
 ### Before Submitting
 
-1. **Run tests**: Ensure all tests pass
+Prefix each command below with the memory-contained wrapper shown under
+"Running the Test Suite Safely", and run them in this order:
+
+1. **Run clippy**: Fix any warnings
    ```bash
-   cargo test --workspace
+   nix develop . --command cargo clippy --workspace --all-targets --all-features -- -D warnings
    ```
 
-2. **Run clippy**: Fix any warnings
+2. **Format code**: Use rustfmt
    ```bash
-   cargo clippy --workspace --all-targets --all-features -- -D warnings
+   nix develop . --command cargo fmt
    ```
 
-3. **Format code**: Use rustfmt
+3. **Run tests**: Ensure all tests pass
    ```bash
-   cargo fmt
+   nix develop . --command cargo test --workspace
    ```
 
 4. **Update documentation**: Add or update docs for any changes
@@ -413,7 +415,7 @@ Why is this change needed? What problem does it solve?
 ### Medium Priority
 
 1. **Better error messages**: More context in error messages
-2. **Standard library**: Expand the standard library (`examples/stdlib.par`)
+2. **Standard library**: Expand the standard library (`crates/parlang/examples/stdlib.par`)
 3. **Editor support**: Language server protocol implementation
 
 ### Documentation Needs
