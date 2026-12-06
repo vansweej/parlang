@@ -71,10 +71,10 @@ wrote `Eq` instances by hand.
 - `==` and `compare` work on tuples, records, `()` and derived types.
   Values print the same way on every evaluator.
 - Known limits:
-  - A user class that declares its own method named `show` replaces
-    the built-in `show`. Derived `Show` instances are then skipped,
-    and a result that does not print natively reports
-    `NoStringType`.
+  - A user class cannot redeclare `Show` (`DuplicateClass`) or
+    declare a method named `show` (`DuplicateMethod`). A value
+    binding named `show` shadows the method in user code, as for
+    any method (`docs/adr/0013-type-classes.md`).
   - The parenthesisation rule can fire wrongly for hand-written show
     text that starts with an uppercase letter and contains a space.
   - Derived `show` costs O(depth x size).

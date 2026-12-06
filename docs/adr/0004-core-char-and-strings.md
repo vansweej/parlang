@@ -8,6 +8,14 @@ Supersedes the "`String` base type" outcome recorded in
 `crates/parlang-core/README.md` and partly supersedes the C4 primitive-string
 note in `docs/adr/0001-arc-c-eval-model.md` (Decision 3).
 
+Later changes: strings are now the implicit prelude's `List Char`
+(`docs/adr/0018-typed-modules-and-prelude.md`). The text that shows
+a string comes from the hidden prims `$show_len`, `$show_at`,
+`$show_str_len` and `$show_str_at` in `parlang_core::show_text`, and
+from the hidden `$showList` field of `Show`. The program's string
+type is found through `StringNames`
+(`docs/adr/0019-built-in-ord-show-and-deriving.md`).
+
 ## Context
 
 An earlier arc (C4) added a primitive string to Core: `Lit::Str`,

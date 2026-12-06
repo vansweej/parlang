@@ -9,6 +9,15 @@ Builds on `docs/adr/0013-type-classes.md` (classes and instances),
 contract) and `docs/adr/0009-surface-to-core-elaboration.md`.
 Implements slices M2.3a, M2.3b, M2.3c1 and M2.3c2.
 
+Later changes: there are now built-in dictionaries for `Ord` and
+`Show` (`$dict_Ord_<Base>`, and `$Dict_Show` with a hidden `$showList`
+field), plus structural dictionaries for tuples and records
+(`docs/adr/0019-built-in-ord-show-and-deriving.md`;
+`dictionary/show.rs`, `dictionary/structural.rs`). On the surface
+path, dictionaries are inserted and then erased back to an untyped
+program (`dictionary/erase.rs`, `pipeline::surface_program`), so
+both evaluators run dictionary-passing code.
+
 ## Context
 
 ADR 0013 made classes and instances type-check but rejected every

@@ -8,6 +8,16 @@ Supersedes in part `docs/adr/0005-core-type-enum.md` (its rejection of tuples
 and records). Resolves Findings F2 and F3 of
 `docs/adr/0003-core-case-eliminator.md`.
 
+Later changes: the import graph is linked into one flat program
+before type checking and elaboration
+(`docs/adr/0018-typed-modules-and-prelude.md`). Classes elaborate to
+dictionaries (`docs/adr/0014-dictionary-passing.md`), including the
+built-in `$dict_Ord_<Base>` dictionaries and the built-in `Show`
+(`docs/adr/0019-built-in-ord-show-and-deriving.md`). Core output now
+uses `show` instead of the temporary renderer, and `render.rs` is
+gone. The Core REPL elaborates its input incrementally through
+`ElabSession` in `elaborate.rs`, driven by `pipeline::CoreSession`.
+
 ## Context
 
 Roadmap slice 7 connects the surface language to the explicitly typed Core IR
