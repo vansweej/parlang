@@ -22,15 +22,20 @@ from the surface `parlang::ast::Expr`.
   constructors) for hand-writing Core in tests.
 - A strict, call-by-value CEK abstract machine with a steppable trace and
   read-back view (`eval`, `Value`, `Environment`, `EvalError`) over `Term`,
-  reserved primitives (`if`, `+`, `-`, `*`, `/`, `<`, `eq`), and recursion via
+  reserved primitives (`if`, `+`, `-`, `*`, `/`, `<`, `eq`, `$show_len`,
+  `$show_at`, `$show_str_len`, `$show_str_at`), and recursion via
   `LetRec` / `Value::RecClosure`. See ADR 0008.
-- A small `prelude()` environment (`not`) built on those primitives.
+- A small `prelude()` environment (`not`) built on those primitives: a tiny
+  seed environment used by tests (run_core does not use it).
+- Later modules: `machine` (CEK machine, the only Core evaluator), `readback`,
+  `value_display`, `lint` (Core Lint, see `docs/MODULE_CORE_LINT.md`), `kind`,
+  `ty`, `eligibility` (kernel-check), and `show_text`.
 
 Core now includes a `Case` tag-switch eliminator (one alternative per
-constructor; see `docs/adr/0003-core-case-eliminator.md`). A full elaboration
-pass (surface -> Core) is not yet shipped; a deliberately throwaway elaborator
-probe lives in `crates/parlang/tests/elaborator_probe.rs` and exercises the
-`Case` shape against real `match` compilation.
+constructor; see `docs/adr/0003-core-case-eliminator.md`). The elaboration
+pass (surface -> Core) ships in `crates/parlang/src/elaborate.rs`; see
+`docs/MODULE_ELABORATE.md`. The earlier throwaway elaborator probe test has
+been removed.
 
 ## ADR outcomes
 

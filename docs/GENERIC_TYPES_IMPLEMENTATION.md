@@ -45,7 +45,7 @@ Implemented generic types support for the ParLang compiler, enabling type-safe p
 - Improved error messages for better debugging
 
 ### 4. Testing
-All tests in `tests/generic_types_tests.rs`:
+All tests in `crates/parlang/tests/generic_types_tests.rs`:
 - ✓ Basic generic types (Option, Either, List, Result, Tree)
 - ✓ Type inference for constructors
 - ✓ Nested generic types (e.g., `Option (List Int)`)
@@ -134,9 +134,9 @@ Some (Cons 1 (Cons 2 Nil))
 ```
 
 ## Files Modified
-1. `src/types.rs`: Added SumType variant and tests
-2. `src/typechecker.rs`: Implemented generic type checking
-3. `tests/generic_types_tests.rs`: generic type tests (NEW)
+1. `crates/parlang/src/types.rs`: Added SumType variant and tests
+2. `crates/parlang/src/typechecker.rs`: Implemented generic type checking
+3. `crates/parlang/tests/generic_types_tests.rs`: generic type tests (NEW)
 4. `docs/GENERIC_TYPES.md`: Complete documentation (NEW)
 5. `README.md`: Updated with generic types feature
 6. `examples/generic_*.par`: 4 example files (NEW)
