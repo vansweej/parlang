@@ -760,6 +760,8 @@ mod tests {
             ),
             ("method_use", "eq 1 2", "false\n"),
             ("eq_op", "1 == 2", "false\n"),
+            ("bool_eq", "true == false", "false\n"),
+            ("bool_neq", "true != false", "true\n"),
         ];
         for (name, src, expected) in cases {
             assert_eq!(run_src(name, src, &[]), Ok(expected.to_string()), "{src}");

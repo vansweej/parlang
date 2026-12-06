@@ -21,10 +21,13 @@ type CtorSignature = (String, Vec<TypeAnnotation>);
 /// An additional `| Ctor T1 T2 ...` clause after the first constructor in a
 /// `type` definition, as `(pipe_token, ctor_name, ctor_payload_types)`.
 type AdditionalCtor = (char, String, Vec<TypeAnnotation>);
-/// One step in a chained tuple-projection / field-access expression, as
-/// `(kind_tag, tuple_index, field_name, unused)`. The fourth field is
-/// always `None` (array indexing has been removed).
-type ProjectionStep = (u8, usize, String, Option<Expr>);
+/// One step in a chained tuple-projection or field-access expression.
+enum ProjectionStep {
+    /// `.n`: tuple projection at index `n`.
+    Index(usize),
+    /// `.name`: record field access.
+    Field(String),
+}
 /// Helper function to check if a string starts with an uppercase ASCII character.
 /// Used to distinguish concrete types (Int, Bool) from type variables (a, b).
 fn starts_with_uppercase(s: &str) -> bool {
@@ -1766,21 +1769,18 @@ parser! {
                 // Try to parse a number first (tuple projection)
                 attempt(many1(combine::parser::char::digit()).and_then(|s: String| {
                     s.parse::<usize>()
-                        .map(|n| (0, n, String::new(), None))
+                        .map(ProjectionStep::Index)
                         .map_err(|_| StreamErrorFor::<Input>::unexpected_static_message("index overflow"))
                 })),
                 // Otherwise parse an identifier (field access)
-                identifier().map(|name| (1, 0, name, None))
+                identifier().map(ProjectionStep::Field)
             )))))
         )
             .map(|(base, projs): (Expr, Vec<ProjectionStep>)| {
                 projs.into_iter()
-                    .fold(base, |expr, (proj_type, index, field, _index_expr)| {
-                        match proj_type {
-                            0 => Expr::TupleProj(Box::new(expr), index),
-                            1 => Expr::FieldAccess(Box::new(expr), field),
-                            _ => unreachable!("Invalid projection type: {}", proj_type),
-                        }
+                    .fold(base, |expr, step| match step {
+                        ProjectionStep::Index(index) => Expr::TupleProj(Box::new(expr), index),
+                        ProjectionStep::Field(field) => Expr::FieldAccess(Box::new(expr), field),
                     })
             })
     }
