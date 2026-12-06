@@ -923,6 +923,16 @@ mod tests {
         }
     }
 
+    /// `()` in a data payload and in annotations runs on both evaluators.
+    #[test]
+    fn unit_type_annotations_run_on_both_evaluators() {
+        let src = "data Box = B () Int deriving (Show);\n\
+            let unbox = fun (b : Box) -> (match b with | B u n -> n);\n\
+            let ignore = fun (u : ()) -> 1;\n\
+            show (B () (unbox (B () 2) + ignore ()))";
+        assert_eq!(string_result(&translated_show(src)), "B () 3");
+    }
+
     #[test]
     fn ordering_compares_on_both_evaluators() {
         let cases = [

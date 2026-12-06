@@ -1324,6 +1324,10 @@ parser! {
                 token(')').skip(spaces()),
                 type_annotation()
             )),
+            // Unit type: ()
+            attempt(token('(').skip(spaces()).skip(token(')')))
+                .skip(spaces())
+                .map(|_| TypeAnnotation::Concrete("()".to_string())),
             // Qualified type name: M.T
             qualified_upper().map(TypeAnnotation::Concrete),
             // Simple identifier: Int, Bool, a, b

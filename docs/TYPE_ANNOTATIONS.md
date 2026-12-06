@@ -35,7 +35,7 @@ class Describe a where { describe : a -> List Char };
 
 An annotation type is built from these forms:
 
-- Base types: `Int`, `Bool`, `Char`, `Float`.
+- Base types: `Int`, `Bool`, `Char`, `Float` and the unit type `()`.
 - Function types: `Int -> Bool`. The arrow associates to the right, so
   `Int -> Int -> Int` means `Int -> (Int -> Int)`.
 - Applied types: `List Int`, `Option (List Char)`.
@@ -69,9 +69,9 @@ requires that the argument and result types are the same.
 
 ## What Cannot Be Annotated
 
-- Annotations have no tuple, record or unit form: `(Int, Bool)` and
-  `()` do not parse as annotation types. Leave those bindings
-  unannotated and let inference find the type.
+- Annotations have no tuple or record form: `(Int, Bool)` does not
+  parse as an annotation type. Leave those bindings unannotated and
+  let inference find the type. The unit type () can be written.
 - Annotations cannot contain class constraints (`=>`).
 - Arithmetic defaults to `Int` when neither operand's type is known,
   and a `let` annotation is checked only after the value is inferred.

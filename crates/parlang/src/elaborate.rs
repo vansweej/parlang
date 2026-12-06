@@ -197,6 +197,7 @@ impl Elab {
                 "Bool" => CoreType::Base(BaseType::Bool),
                 "Char" => CoreType::Base(BaseType::Char),
                 "Float" => CoreType::Base(BaseType::Float),
+                "()" => CoreType::Base(BaseType::Unit),
                 other => CoreType::Con(other.to_string()),
             },
             TypeAnnotation::Var(p) => CoreType::Var(p.clone()),

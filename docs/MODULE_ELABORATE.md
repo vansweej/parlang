@@ -90,7 +90,7 @@ checks the body against the expected type, then evaluates and renders it.
 
 Surface `TypeAnnotation`s attached to data constructors are converted to Core
 types by a mapping that mirrors the surface `type_annotation_to_type`
-function: only the names `Int`, `Bool`, `Char`, and `Float` are recognized as
+function: only the names `Int`, `Bool`, `Char`, `Float` and the unit type () are recognized as
 concrete base types; any other concrete name becomes a nullary Core type
 constructor reference. This mapping performs no alias resolution of its own;
 the typechecker expands type aliases in data payloads and rejects unknown

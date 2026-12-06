@@ -190,7 +190,7 @@ impl<'env> KindChecker<'env> {
     /// Parameter kinds of the type constructor `name`; `bare` is `true`
     /// when it is not applied to any argument.
     fn head_params(&self, name: &str, bare: bool) -> Result<Vec<KindTerm>, TypeError> {
-        if matches!(name, "Int" | "Bool" | "Char" | "Float") {
+        if matches!(name, "Int" | "Bool" | "Char" | "Float" | "()") {
             return Ok(Vec::new());
         }
         if let Some(params) = self.group.get(name) {
