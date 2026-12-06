@@ -242,7 +242,7 @@ type error: Unbound variable: x
 
 This transcript is from the Core REPL. There is one exception: until an
 input has imported a module, fixity declarations are kept even if the input
-fails. Ctrl+C at the prompt prints ^C and submits the pending lines. It
+fails. Ctrl+C at the prompt prints ^C and discards the pending lines. It
 cannot interrupt an evaluation that is already running.
 
 ## Handling Errors from Rust

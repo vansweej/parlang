@@ -183,7 +183,7 @@ The plain REPL prints:
 
 ```
 ParLang v0.2.0 - A small ML-alike functional language
-Type expressions to evaluate them. Press Ctrl+C to exit.
+Type expressions to evaluate them. Press Ctrl+D to exit.
 
 > 1 + 2
 ```
@@ -192,16 +192,16 @@ The Core REPL (`parlang --core`) prints:
 
 ```
 ParLang v0.2.0 - A small ML-alike functional language
-Type expressions to evaluate them. Press Ctrl+C to exit.
+Type expressions to evaluate them. Press Ctrl+D to exit.
 Evaluating on the Core CEK machine (--core).
 
 > 1 + 2
 ```
 
 The test `docs_show_current_banners` pins both banners (it also checks
-`README.md`). The version comes from `crates/parlang/Cargo.toml`. Despite
-the banner text, Ctrl+C does not exit: it prints `^C` and submits any
-pending lines. Ctrl+D exits.
+`README.md`). The version comes from `crates/parlang/Cargo.toml`. Ctrl+C
+prints `^C` and discards any pending lines, then shows a fresh prompt.
+Ctrl+D exits.
 
 ### Entering Input
 
@@ -284,7 +284,7 @@ type error: Duplicate type name: Color
 | Key | Effect |
 |-----|--------|
 | Enter on an empty line | submit the pending input |
-| Ctrl+C | print `^C` and submit the pending lines, if any |
+| Ctrl+C | print `^C` and discard the pending lines |
 | Ctrl+D | print `Goodbye!` and exit with status 0 |
 
 ## Inspecting a Program

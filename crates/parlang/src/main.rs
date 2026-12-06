@@ -314,7 +314,7 @@ fn run(cli: &Cli) -> Result<String, String> {
 /// Returns the exact REPL start-up banner text, ending with an empty line;
 /// the `--core` notice line is included when `core` is set.
 fn banner(core: bool) -> String {
-    let hint = "Type expressions to evaluate them. Press Ctrl+C to exit.\n";
+    let hint = "Type expressions to evaluate them. Press Ctrl+D to exit.\n";
     let mut text = format!(
         "ParLang v{} - A small ML-alike functional language\n",
         env!("CARGO_PKG_VERSION")
@@ -1358,7 +1358,7 @@ mod tests {
     fn banner_lines_match_main_output() {
         let version = env!("CARGO_PKG_VERSION");
         let head = format!("ParLang v{version} - A small ML-alike functional language\n");
-        let hint = "Type expressions to evaluate them. Press Ctrl+C to exit.\n";
+        let hint = "Type expressions to evaluate them. Press Ctrl+D to exit.\n";
         let core_line = "Evaluating on the Core CEK machine (--core).\n";
         assert_eq!(banner(false), format!("{head}{hint}\n"));
         assert_eq!(banner(true), format!("{head}{hint}{core_line}\n"));
