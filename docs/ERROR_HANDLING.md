@@ -116,7 +116,9 @@ the REPL). The `ModuleError` enum has 13 variants:
 - `NotFound`: module "path" imported by an importer was not found; the
   message lists the searched places: the importer's directory,
   `PARLANG_PATH` and the standard library.
-- `Read`: cannot read module m.
+- `Read`: cannot read module m, followed by the reason, for example
+  not a regular file or file exceeds the size limit of 8388608 bytes
+  (modules are limited to 8 MiB; see SECURITY.md).
 - `Parse`: in module m, followed by the parser message.
 - `Cycle`: import cycle, shown as a chain such as `a -> b -> a`.
 - `FixityConflict`: conflicting fixities for an imported operator.
