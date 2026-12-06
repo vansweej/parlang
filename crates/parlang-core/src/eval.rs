@@ -203,7 +203,17 @@ pub type EvalResult = Result<Value, EvalError>;
 /// zero, arithmetic overflow, or application of a non-function. Runs
 /// unbounded, replacing native-stack recursion.
 pub fn eval(term: &Term, env: &Environment) -> EvalResult {
-    crate::machine::run(term, env, None)
+    eval_with_fuel(term, env, None)
+}
+
+/// Evaluates `term` under `env` like [`eval`], performing at most `fuel`
+/// machine transitions when `fuel` is `Some`; `None` runs unbounded.
+///
+/// # Errors
+/// The errors of [`eval`], plus [`EvalError::StepLimit`] when `fuel` is
+/// exhausted before a value is reached.
+pub fn eval_with_fuel(term: &Term, env: &Environment, fuel: Option<usize>) -> EvalResult {
+    crate::machine::run(term, env, fuel)
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +230,17 @@ mod tests {
 
     fn env() -> Environment {
         Environment::new()
+    }
+
+    #[test]
+    fn eval_with_fuel_honours_the_budget() {
+        assert_eq!(eval_with_fuel(&int(42), &env(), None), Ok(Value::Int(42)));
+        assert_eq!(
+            eval_with_fuel(&int(42), &env(), Some(100)),
+            Ok(Value::Int(42))
+        );
+        let starved = eval_with_fuel(&int(42), &env(), Some(0));
+        assert!(matches!(starved, Err(EvalError::StepLimit)), "{starved:?}");
     }
 
     #[test]

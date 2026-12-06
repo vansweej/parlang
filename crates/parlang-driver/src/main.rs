@@ -31,6 +31,10 @@ struct Cli {
     /// Evaluate the program on the Core CEK machine instead of the surface evaluator.
     #[arg(long, conflicts_with = "dump_mode")]
     core: bool,
+
+    /// Stop evaluation after N steps; unlimited when omitted.
+    #[arg(long, value_name = "N", conflicts_with = "dump_mode")]
+    fuel: Option<usize>,
 }
 
 #[derive(Subcommand)]
@@ -194,7 +198,7 @@ fn run_cli(cli: &Cli) -> ExitCode {
 
     if cli.core {
         // The result value is printed as computed; only errors are demangled.
-        let outcome = parlang::pipeline::run_core(loaded.program());
+        let outcome = parlang::pipeline::run_core_with_fuel(loaded.program(), cli.fuel);
         return print_outcome(outcome.map_err(|message| loaded.demangle(&message)));
     }
 

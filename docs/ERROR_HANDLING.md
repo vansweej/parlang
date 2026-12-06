@@ -214,7 +214,8 @@ or `evaluator worker panicked`.
 
 With `--core`, the Core evaluator reports `eval error: ` followed by
 `integer division by zero` or `integer arithmetic overflow`; it runs
-without a step limit.
+without a step limit unless `--fuel N` is given, and then reports
+`eval error: step limit of N exceeded` when the budget runs out.
 `trace` reports `trace error: step limit of N exceeded` when it runs out
 of fuel.
 

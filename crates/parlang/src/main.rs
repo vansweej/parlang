@@ -48,6 +48,10 @@ struct Cli {
     /// Evaluate on the Core CEK machine instead of the surface evaluator (file mode or REPL); redundant with the trace subcommand, which always runs on Core.
     #[arg(long, conflicts_with = "dump_mode")]
     core: bool,
+
+    /// Stop evaluation after N steps; unlimited when omitted.
+    #[arg(long, value_name = "N", conflicts_with = "dump_mode")]
+    fuel: Option<usize>,
 }
 
 struct ReplResponse {
@@ -91,6 +95,16 @@ impl ReplState {
             core: Some(CoreSession::default()),
             ..Self::new()
         }
+    }
+
+    /// Applies the opt-in step limit `fuel` to the selected evaluator;
+    /// `None` keeps evaluation unlimited.
+    #[must_use]
+    fn with_fuel(mut self, fuel: Option<usize>) -> Self {
+        if let Some(core) = self.core.as_mut() {
+            core.set_fuel(fuel);
+        }
+        self
     }
 
     /// Evaluates `input` on the selected evaluator, committing state only
@@ -278,7 +292,7 @@ fn run_program(cli: &Cli, program: &Program) -> Result<String, String> {
     }
 
     if cli.core {
-        return parlang::pipeline::run_core(program);
+        return parlang::pipeline::run_core_with_fuel(program, cli.fuel);
     }
 
     // Type check for output, then run the erased dictionary translation when
@@ -332,7 +346,7 @@ fn main() {
 
     if wants_repl(&cli) {
         print!("{}", banner(cli.core));
-        if !repl(cli.core) {
+        if !repl(cli.core, cli.fuel) {
             process::exit(1);
         }
         return;
@@ -353,11 +367,11 @@ fn main() {
     }
 }
 
-fn repl(core: bool) -> bool {
+fn repl(core: bool, fuel: Option<usize>) -> bool {
     let mut rl = DefaultEditor::new().expect("Failed to initialize line editor");
     let (input_sender, input_receiver) = mpsc::channel::<String>();
     let (response_sender, response_receiver) = mpsc::channel::<(ReplResponse, FixityTable)>();
-    let worker = match start_repl_worker(input_receiver, response_sender, core) {
+    let worker = match start_repl_worker(input_receiver, response_sender, core, fuel) {
         Ok(worker) => worker,
         Err(error) => {
             eprintln!("Error starting evaluator worker: {error}");
@@ -490,16 +504,18 @@ fn start_repl_worker(
     input_receiver: mpsc::Receiver<String>,
     response_sender: mpsc::Sender<(ReplResponse, FixityTable)>,
     core: bool,
+    fuel: Option<usize>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .stack_size(EVALUATOR_STACK_SIZE)
         .spawn(move || {
-            let mut state = if core {
+            let state = if core {
                 ReplState::new_core()
             } else {
                 ReplState::new()
             };
 
+            let mut state = state.with_fuel(fuel);
             while let Ok(input) = input_receiver.recv() {
                 let response = state.eval_input(&input);
                 if response_sender
@@ -620,6 +636,28 @@ mod tests {
         let deep = format!("{}1{}", "(1 + ".repeat(2000), ")".repeat(2000));
         assert!(super::input_is_complete(&deep, &table));
         assert!(!super::input_is_complete("let x =", &table));
+    }
+
+    #[test]
+    fn fuel_flag_is_separate_from_trace_fuel() {
+        let trace = Cli::try_parse_from(["parlang", "trace", "f.par", "--fuel", "5"]);
+        let trace = trace.expect("trace accepts its own --fuel");
+        assert!(trace.fuel.is_none());
+        let top = Cli::try_parse_from(["parlang", "f.par", "--core", "--fuel", "5"]);
+        assert_eq!(top.expect("--fuel is accepted").fuel, Some(5));
+        let dump = Cli::try_parse_from(["parlang", "f.par", "--dump", "--fuel", "5"]);
+        assert!(dump.is_err());
+    }
+
+    #[test]
+    fn core_fuel_stops_file_mode_and_core_repl() {
+        let src = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
+        let out = run_src("core_fuel", src, &["--core", "--fuel", "1000"]);
+        let expected = "eval error: step limit of 1000 exceeded".to_string();
+        assert_eq!(out, Err(expected.clone()));
+        let mut state = ReplState::new_core().with_fuel(Some(1000));
+        assert_eq!(state.eval_input(src).outcome, Err(expected));
+        assert_eq!(state.eval_input("1 + 2").outcome, Ok("3".to_string()));
     }
 
     #[test]

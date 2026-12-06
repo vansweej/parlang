@@ -15,7 +15,8 @@ use crate::{
     Program,
 };
 use parlang_core::{
-    check_function, core_to_dot, eval, reduction_terms, trace, Environment, EvalError, Report, Type,
+    check_function, core_to_dot, eval_with_fuel, reduction_terms, trace, Environment, EvalError,
+    Report, Type,
 };
 
 /// Elaborates `program` to Core without running Core Lint: type checks it,
@@ -148,11 +149,34 @@ pub fn prepare_surface(program: &Program) -> Result<(Program, crate::types::Type
 /// result without a `Show` instance), fails to elaborate into Core, fails
 /// Core Lint, or fails to evaluate.
 pub fn run_core(program: &Program) -> Result<String, String> {
+    run_core_with_fuel(program, None)
+}
+
+/// Like [`run_core`], but stops the Core machine after `fuel` transitions
+/// when `fuel` is `Some`; `None` runs unbounded.
+///
+/// # Errors
+///
+/// The errors of [`run_core`], plus `eval error: step limit of N exceeded`
+/// when the machine exhausts `fuel` before reaching a value.
+pub fn run_core_with_fuel(program: &Program, fuel: Option<usize>) -> Result<String, String> {
     let (typed, env, shown) = typecheck_output(program)?;
     let elab = elaborate_translated(&typed, &env)?;
     check_elaborated(&elab).map_err(|e| format!("lint error: {e}"))?;
-    let value = eval(&elab.term, &Environment::new()).map_err(|e| format!("eval error: {e}"))?;
+    let value = eval_with_fuel(&elab.term, &Environment::new(), fuel)
+        .map_err(|e| eval_error_text(&e, fuel))?;
     crate::output::core_output(&value, &shown).map(with_newline)
+}
+
+/// Renders a Core evaluation `error` as `eval error: ...`, naming the
+/// exhausted budget when `fuel` was set and the machine hit its step limit.
+fn eval_error_text(error: &EvalError, fuel: Option<usize>) -> String {
+    match (error, fuel) {
+        (EvalError::StepLimit, Some(limit)) => {
+            format!("eval error: step limit of {limit} exceeded")
+        }
+        (other, _) => format!("eval error: {other}"),
+    }
 }
 
 /// Core REPL state kept across inputs: the type environment, the
@@ -169,6 +193,9 @@ pub struct CoreSession {
     type_names: BTreeSet<String>,
     /// Data constructor names declared so far.
     constructors: BTreeSet<String>,
+    /// Opt-in step budget applied afresh to each evaluated global and body;
+    /// `None` runs unbounded.
+    fuel: Option<usize>,
 }
 
 impl CoreSession {
@@ -202,6 +229,12 @@ impl CoreSession {
         Ok(())
     }
 
+    /// Sets the opt-in step budget: each later evaluated global and body may
+    /// take at most `fuel` machine transitions; `None` runs unbounded.
+    pub fn set_fuel(&mut self, fuel: Option<usize>) {
+        self.fuel = fuel;
+    }
+
     /// Type checks, elaborates, lints and runs REPL input `program` against
     /// what earlier inputs committed, without processing them again. Each
     /// top-level value is linted and evaluated in order, so a
@@ -230,7 +263,8 @@ impl CoreSession {
                 .elab
                 .lint(term)
                 .map_err(|e| format!("lint error: {e}"))?;
-            let value = eval(term, &next.values).map_err(|e| format!("eval error: {e}"))?;
+            let value = eval_with_fuel(term, &next.values, next.fuel)
+                .map_err(|e| eval_error_text(&e, next.fuel))?;
             next.elab.add_global(name, ty);
             next.values = next.values.extend(name, value);
         }
@@ -246,7 +280,8 @@ impl CoreSession {
             let mismatch = ElabError::TypeMismatch { surface, core };
             return Err(format!("lint error: {mismatch}"));
         }
-        let value = eval(body, &next.values).map_err(|e| format!("eval error: {e}"))?;
+        let value = eval_with_fuel(body, &next.values, next.fuel)
+            .map_err(|e| eval_error_text(&e, next.fuel))?;
         let text = crate::output::core_output(&value, &shown)?;
         Ok((Some(text), next))
     }
@@ -575,7 +610,8 @@ mod tests {
         let elab = elaborate_program(translated).expect("elaborates");
         let checked = check_elaborated(&elab);
         assert!(checked.is_ok(), "{checked:?}\n{}", elab.term.to_text());
-        let core_value = eval(&elab.term, &Environment::new()).expect("Core evaluates");
+        let core_value =
+            eval_with_fuel(&elab.term, &Environment::new(), None).expect("Core evaluates");
         let text = surface_text(&surface_value);
         assert_eq!(text, core_text(&core_value), "surface {surface_value}");
         text.expect("a string result")
@@ -1180,6 +1216,37 @@ mod tests {
             trace_core(&prog("1 + 2 * 3"), 1, false),
             Err("trace error: step limit of 1 exceeded".to_string())
         );
+    }
+
+    #[test]
+    fn run_core_with_fuel_stops_a_divergent_program() {
+        let src = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
+        assert_eq!(
+            run_core_with_fuel(&prog(src), Some(1000)),
+            Err("eval error: step limit of 1000 exceeded".to_string())
+        );
+        assert_eq!(
+            run_core_with_fuel(&prog("1 + 2"), Some(1000)),
+            Ok("3\n".to_string())
+        );
+        assert_eq!(
+            run_core_with_fuel(&prog("1 + 2"), None),
+            Ok("3\n".to_string())
+        );
+    }
+
+    #[test]
+    fn core_session_fuel_stops_a_divergent_input() {
+        let src = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
+        let mut session = CoreSession::default();
+        session.set_fuel(Some(1000));
+        let outcome = session.run_input(&prog(src)).map(|(text, _)| text);
+        assert_eq!(
+            outcome,
+            Err("eval error: step limit of 1000 exceeded".to_string())
+        );
+        let fine = session.run_input(&prog("1 + 2")).map(|(text, _)| text);
+        assert_eq!(fine, Ok(Some("3".to_string())));
     }
 
     #[test]

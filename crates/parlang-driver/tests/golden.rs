@@ -424,6 +424,15 @@ fn run_driver_on_source(tag: &str, source: &str, args: &[&str]) -> std::process:
 }
 
 #[test]
+fn core_fuel_stops_a_divergent_program() {
+    let source = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
+    let output = run_driver_on_source("core_fuel", source, &["--core", "--fuel", "1000"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
+    assert!(stderr.contains("step limit"), "stderr was: {stderr}");
+}
+
+#[test]
 fn trace_step_limit() {
     let output = run_driver(&["trace", "--fuel", "1"], "arithmetic.par");
     assert!(!output.status.success());
