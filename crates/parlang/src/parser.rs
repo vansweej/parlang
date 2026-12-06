@@ -2151,7 +2151,9 @@ fn parse_with_installed(input: &str) -> Result<Program, String> {
             if rest.is_empty() {
                 Ok(expr)
             } else {
-                Err(format!("Unexpected input after expression: '{rest}'"))
+                Err(format!(
+                    "Parse error: Unexpected input after expression: '{rest}'"
+                ))
             }
         }
         Err(err) => Err(format!("Parse error: {err}")),

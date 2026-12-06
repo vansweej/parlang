@@ -399,3 +399,35 @@ fn trace_step_limit() {
     let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
     assert!(stderr.contains("step limit"), "stderr was: {stderr}");
 }
+
+/// Writes `files` into a pid-unique temp directory tagged `tag`, runs the
+/// driver with `args` followed by the path of `main.par` there, then removes
+/// the directory.
+fn run_temp_modules(tag: &str, files: &[(&str, &str)], args: &[&str]) -> std::process::Output {
+    let dir = std::env::temp_dir().join(format!("parlang_driver_{}_{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp module directory");
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).expect("write temp module");
+    }
+    let output = Command::cargo_bin("parlang-driver")
+        .expect("driver binary should be built")
+        .args(args)
+        .arg(dir.join("main.par"))
+        .output()
+        .expect("driver should run");
+    let _ = std::fs::remove_dir_all(&dir);
+    output
+}
+
+#[test]
+fn parse_error_has_a_single_prefix() {
+    let output = run_temp_modules("parse_error", &[("main.par", "let x = in y")], &[]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
+    assert_eq!(
+        stderr.matches("Parse error:").count(),
+        1,
+        "stderr was: {stderr}"
+    );
+    assert!(!stderr.contains("parse error:"), "stderr was: {stderr}");
+}
