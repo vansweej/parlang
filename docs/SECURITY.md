@@ -59,7 +59,7 @@ program needs.
 |-------|-------------------|--------------|-------|
 | Recursion depth | 4000 non-tail frames | none (heap continuation) | none |
 | Step limit | none | none | --fuel, default 10000 |
-| Stack | 256 MiB evaluator thread | calling thread (REPL: worker), heap frames | main thread |
+| Stack | 256 MiB evaluator thread | 256 MiB evaluator thread (REPL: worker), heap frames | 256 MiB evaluator thread |
 | Time | none | none | bounded by fuel |
 | Memory | none | none | none |
 
@@ -75,9 +75,12 @@ divergent program loops forever and a deep one grows memory without
 bound. Only the trace subcommand of the CLI and of parlang-driver passes
 fuel to the machine.
 
-The parser, type checker and elaborator have no nesting-depth limit and
-run on the main thread. Deeply nested input may exhaust the stack; no test covers pathological
-nesting, so treat this as a risk rather than a measured bound.
+The parser, type checker and elaborator have no nesting-depth limit. The
+CLI and parlang-driver run every pass (parse, type check, elaboration,
+lint, dumps, trace and kernel-check) on the 256 MiB evaluator thread, and
+the REPL runs its line-completeness parse there too. Tests run 2000
+nested additions through both binaries; deeper input can still exhaust
+the stack, so treat larger depths as a risk rather than a measured bound.
 
 ## Arithmetic
 
