@@ -904,6 +904,25 @@ mod tests {
         }
     }
 
+    /// Type aliases in data payloads expand at declaration time, so the
+    /// types run and derive `Eq`, `Ord` and `Show` on both evaluators.
+    #[test]
+    fn alias_payloads_run_on_both_evaluators() {
+        let decls = "type Name = Int;\ntype Flag = Int;\ntype Step = Int -> Int;\n\
+            data Rec = Rec Name Flag deriving (Eq, Ord, Show);\n\
+            data Op = Op Step;\n";
+        let cases = [
+            ("show (Rec 3 7)", "Rec 3 7"),
+            ("show (Rec 1 5 == Rec 1 5)", "true"),
+            ("show (compare (Rec 1 5) (Rec 2 4))", "LT"),
+            ("show (match Op (fun n -> n + 1) with | Op f -> f 41)", "42"),
+        ];
+        for (src, expected) in cases {
+            let translated = translated_show(&format!("{decls}{src}"));
+            assert_eq!(string_result(&translated), expected, "{src}");
+        }
+    }
+
     #[test]
     fn ordering_compares_on_both_evaluators() {
         let cases = [

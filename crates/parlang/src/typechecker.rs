@@ -1148,8 +1148,8 @@ pub enum TypeError {
     /// A type constructor applied to the wrong number of type arguments:
     /// type name, expected, actual (expected is 0 for base types).
     TypeConstructorArityMismatch(String, usize, usize),
-    /// A type alias was used in a data constructor payload, which is not
-    /// supported yet because payload annotations are not alias-expanded.
+    /// A type alias was applied to type arguments in a data constructor
+    /// payload; aliases take no parameters, so only bare uses expand.
     TypeAliasInDataPayload(String),
     /// A type whose kind does not fit its position: type, expected kind,
     /// found kind (e.g. `Int` where `* -> *` is expected).
@@ -1295,7 +1295,7 @@ impl fmt::Display for TypeError {
                 )
             }
             TypeError::TypeAliasInDataPayload(name) => {
-                write!(f, "Type alias in data payload is not supported yet: {name}")
+                write!(f, "Type alias cannot be applied in a data payload: {name}")
             }
             TypeError::KindMismatch(ty, expected, found) => {
                 write!(
@@ -1562,6 +1562,100 @@ fn apply_subst_env(subst: &Substitution, env: &mut TypeEnv) {
             *constraint = apply_subst_constraint(subst, constraint);
         }
     }
+}
+
+/// The payload annotation spelling the resolved alias target `ty`, or
+/// `None` when no payload annotation can spell it.
+fn alias_target_annotation(ty: &Type) -> Option<crate::ast::TypeAnnotation> {
+    use crate::ast::TypeAnnotation as Ann;
+    match ty {
+        Type::Int => Some(Ann::Concrete("Int".to_string())),
+        Type::Bool => Some(Ann::Concrete("Bool".to_string())),
+        Type::Char => Some(Ann::Concrete("Char".to_string())),
+        Type::Float => Some(Ann::Concrete("Float".to_string())),
+        Type::Fun(arg, ret) => Some(Ann::Fun(
+            Box::new(alias_target_annotation(arg)?),
+            Box::new(alias_target_annotation(ret)?),
+        )),
+        Type::SumType(name, args) if args.is_empty() => Some(Ann::Concrete(name.clone())),
+        Type::SumType(name, args) => {
+            let fields: Option<Vec<Ann>> = args.iter().map(alias_target_annotation).collect();
+            Some(Ann::App(name.clone(), fields?))
+        }
+        Type::Unit | Type::Var(_) | Type::VarApp(..) | Type::Tuple(_) | Type::Record(_) => None,
+    }
+}
+
+/// `ann` with every bare type alias name other than `skip` replaced by the
+/// annotation of its target in `env`, so a data payload mentions no alias.
+///
+/// `skip` is the data type being declared, which shadows an alias of the
+/// same name. An alias applied to type arguments, or one whose target
+/// `alias_target_annotation` cannot spell, is kept for the kind checker to
+/// reject.
+fn expand_payload_aliases(
+    ann: &crate::ast::TypeAnnotation,
+    skip: &str,
+    env: &TypeEnv,
+) -> crate::ast::TypeAnnotation {
+    use crate::ast::TypeAnnotation as Ann;
+    match ann {
+        Ann::Concrete(name) if name == skip => ann.clone(),
+        Ann::Concrete(name) => env
+            .resolve_type_alias(name)
+            .and_then(|target| alias_target_annotation(&target))
+            .unwrap_or_else(|| ann.clone()),
+        Ann::Fun(arg, ret) => Ann::Fun(
+            Box::new(expand_payload_aliases(arg, skip, env)),
+            Box::new(expand_payload_aliases(ret, skip, env)),
+        ),
+        Ann::App(name, args) => Ann::App(
+            name.clone(),
+            args.iter()
+                .map(|arg| expand_payload_aliases(arg, skip, env))
+                .collect(),
+        ),
+        Ann::VarApp(name, args) => Ann::VarApp(
+            name.clone(),
+            args.iter()
+                .map(|arg| expand_payload_aliases(arg, skip, env))
+                .collect(),
+        ),
+        Ann::Var(_) => ann.clone(),
+    }
+}
+
+/// `constructors` of the data type `skip` with `expand_payload_aliases`
+/// applied to every payload field.
+fn expand_ctor_aliases(
+    constructors: &[(String, Vec<crate::ast::TypeAnnotation>)],
+    skip: &str,
+    env: &TypeEnv,
+) -> Vec<(String, Vec<crate::ast::TypeAnnotation>)> {
+    constructors
+        .iter()
+        .map(|(name, fields)| {
+            let expanded: Vec<crate::ast::TypeAnnotation> = fields
+                .iter()
+                .map(|field| expand_payload_aliases(field, skip, env))
+                .collect();
+            (name.clone(), expanded)
+        })
+        .collect()
+}
+
+/// `program` with the payload aliases of every `data` declaration expanded
+/// by `expand_ctor_aliases`, so kind checking, constructor registration,
+/// deriving and elaboration all see alias-free payloads. Nothing is
+/// skipped: a top-level data name is its own alias in `env`.
+fn expand_program_payload_aliases(program: &Program, env: &TypeEnv) -> Program {
+    let mut expanded = program.clone();
+    for decl in &mut expanded.decls {
+        if let Decl::Data { constructors, .. } = decl {
+            *constructors = expand_ctor_aliases(constructors, "", env);
+        }
+    }
+    expanded
 }
 
 /// Convert a `TypeExpr` to a Type, resolving any aliases
@@ -2495,6 +2589,8 @@ fn infer_type_def(
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     check_not_builtin_type(name, constructors)?;
+    let expanded = expand_ctor_aliases(constructors, name, env);
+    let constructors = expanded.as_slice();
     let sig = crate::kind_check::DataSig {
         name,
         params: type_params,
@@ -3749,6 +3845,8 @@ fn check_top_level_program(
         program_env.define_type_alias(name.clone(), ty);
     }
 
+    let expanded = expand_program_payload_aliases(program, &program_env);
+    let program = &expanded;
     let data_kinds = define_program_data_kinds(program, &mut program_env)?;
     for decl in &program.decls {
         if let Decl::Data {
