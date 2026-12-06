@@ -68,16 +68,20 @@ program needs.
 
 ## Resource Limits
 
-| Limit | Surface evaluator | Core machine | trace |
-|-------|-------------------|--------------|-------|
-| Recursion depth | 4000 non-tail frames | none (heap continuation) | none |
-| Step limit | --fuel N, opt-in, default none | --fuel N, opt-in, default none | --fuel, default 10000 |
-| Stack | 256 MiB evaluator thread | 256 MiB evaluator thread (REPL: worker), heap frames | 256 MiB evaluator thread |
-| Time | none | none | bounded by fuel |
-| Memory | none | none | none |
+| Limit | Value | Applies to |
+|-------|-------|------------|
+| File size | 8 MiB, regular files only | CLI and parlang-driver input files, every imported module (also at the REPL) |
+| Import chain depth | 256 modules, root included | module loader, files and REPL |
+| Parser nesting | 1000 open levels | parser, all front ends |
+| Expression depth | 10000 levels | every parsed program, all front ends |
+| Recursion depth | 4000 non-tail frames | surface evaluator (the Core machine keeps its continuation on the heap) |
+| Step limit | opt-in --fuel N on both evaluators; trace defaults to 10000 | surface evaluator, Core machine, trace |
+| Stack | 256 MiB evaluator thread | parser, type checker, elaborator, lint and both evaluators |
+| Time | none; bound it with --fuel or OS limits | all |
+| Memory | none; bound it with OS limits | all |
 
 The surface evaluator counts non-tail evaluation depth and stops with the
-error recursion limit exceeded when it passes 4000. Tail calls run in a
+error recursion limit exceeded when it reaches 4000. Tail calls run in a
 loop and do not grow the depth; top-level let bindings start again at
 depth zero. The CLI, the REPL worker and parlang-driver run the surface
 evaluator on a dedicated thread with a 256 MiB stack. With --fuel N the
@@ -93,12 +97,12 @@ bound. The trace subcommand always passes fuel (default 10000). --core
 file mode and the Core REPL, on both binaries, pass it only when --fuel N
 is given, and then stop with eval error: step limit of N exceeded.
 
-The parser, type checker and elaborator have no nesting-depth limit. The
-CLI and parlang-driver run every pass (parse, type check, elaboration,
-lint, dumps, trace and kernel-check) on the 256 MiB evaluator thread, and
-the REPL runs its line-completeness parse there too. Tests run 2000
-nested additions through both binaries; deeper input can still exhaust
-the stack, so treat larger depths as a risk rather than a measured bound.
+The CLI and parlang-driver run every pass (parse, module loading, type
+check, elaboration, lint, dumps, trace and kernel-check) on the 256 MiB
+evaluator thread, and the REPL runs its line-completeness parse there
+too. The nesting and expression depth limits below keep every recursive
+front-end pass within that stack; calibration tests run input at the
+limits through the CLI on both evaluators.
 
 The parser keeps at most 1000 expression levels open at once.
 Parentheses and keyword expressions (let, if, fun, match, do) count
@@ -137,8 +141,10 @@ file, so entered input is not persisted to disk.
 
 - Apply OS memory and time limits, for example a systemd-run user scope
   with MemoryMax, or ulimit together with timeout.
-- Prefer the surface evaluator, which has a depth guard, over --core.
-- Pass --fuel N (or use trace) when you need a hard step bound.
+- Pass --fuel N to bound the number of evaluation steps on either
+  evaluator; without it a divergent program runs until stopped.
+- Prefer the surface evaluator for deep non-tail recursion: it stops at
+  depth 4000 with a clean error, while --core grows heap memory.
 - Keep PARLANG_PATH away from directories holding sensitive files.
 - Run from a controlled working directory inside a container or sandbox.
 
@@ -151,11 +157,30 @@ systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 \
 
 ## Known Gaps
 
-- No default step limit (--fuel N is opt-in) and no time limit on --core or the Core REPL.
-- No parser or type checker nesting-depth limit.
-- No import sandbox: absolute and .. paths reach any readable file.
-- Integer overflow is reported as a TypeError variant on the surface path.
+- No default step limit (--fuel N is opt-in) and no time limit on either
+  evaluator.
+- No import sandbox, by design: absolute and .. import paths reach any
+  file the user can read. Isolate untrusted programs with a container or
+  sandbox instead.
+- Integer overflow is reported as a TypeError variant on the surface
+  path.
 - No fuzz targets or benchmarks exist.
+- The surface evaluator evaluates the Cons spine of a string literal at
+  one depth level per character, so literals of roughly 4000 or more
+  characters stop with recursion limit exceeded on the surface
+  evaluator; --core handles them up to the 10000-level expression depth
+  limit.
+- --fuel counts different units on the two evaluators (tree-walking
+  steps on the surface evaluator, CEK machine steps on --core), so a
+  fuel value does not transfer exactly between them.
+- The trace subcommand keeps every step in memory; only --fuel bounds
+  its size.
+- Ctrl+C at the REPL discards the current input but cannot interrupt a
+  running evaluation; use --fuel to bound evaluation.
+- Name demangling applies to error messages and dumps, not to program
+  output.
+- Nesting inside patterns, type annotations and block comments is not
+  depth-limited.
 
 ## Reporting a Vulnerability
 
