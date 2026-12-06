@@ -61,6 +61,56 @@ fn test_cli_rejects_an_oversized_file() {
 }
 
 #[test]
+fn calibration_nesting_at_the_parser_limit_runs() {
+    let parens = parlang::depth::MAX_PARSE_NESTING - 1;
+    let source = format!("{}1{}", "(".repeat(parens), ")".repeat(parens));
+    for args in [&[][..], &["--core"][..]] {
+        let output = run_cli_on_source("calib-nesting", &source, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+    }
+}
+
+#[test]
+fn calibration_long_string_literal_runs() {
+    let source = format!("\"{}\"", "a".repeat(3_000));
+    for args in [&[][..], &["--core"][..]] {
+        let output = run_cli_on_source("calib-string", &source, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn calibration_deep_infix_chain_never_aborts() {
+    let terms = parlang::depth::MAX_AST_DEPTH - 10;
+    let source = format!("1{}", " + 1".repeat(terms - 1));
+    let modes: [&[&str]; 3] = [&[], &["--core"], &["--dump", "--stage", "lint"]];
+    for args in modes {
+        let output = run_cli_on_source("calib-chain", &source, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.code().is_some(),
+            "{args:?} died by signal: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn calibration_chain_past_the_depth_limit_is_a_clean_error() {
+    let terms = parlang::depth::MAX_AST_DEPTH + 1;
+    let source = format!("1{}", " + 1".repeat(terms - 1));
+    let output = run_cli_on_source("calib-too-deep", &source, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr was: {stderr}");
+    assert!(
+        stderr.contains("expression depth limit of 10000 exceeded"),
+        "stderr was: {stderr}"
+    );
+}
+
+#[test]
 fn test_cli_file_not_found() {
     // Try to execute a non-existent file
     let nonexistent = env::temp_dir().join("nonexistent_file.par");
