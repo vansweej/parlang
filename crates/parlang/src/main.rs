@@ -18,7 +18,6 @@ use parlang::{
 };
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
-use std::fs;
 use std::path::Path;
 use std::process;
 use std::sync::mpsc;
@@ -255,8 +254,8 @@ fn with_file_program(
     demangle_output: bool,
     action: impl FnOnce(&Program) -> Result<String, String>,
 ) -> Result<String, String> {
-    let contents =
-        fs::read_to_string(file).map_err(|e| format!("Failed to read file '{file}': {e}"))?;
+    let contents = parlang::modules::read_source_file(Path::new(file))
+        .map_err(|e| format!("Failed to read file '{file}': {e}"))?;
     if let Some(linked) = parlang::pipeline::link_file_imports(Path::new(file), &contents)? {
         let output = action(&linked.program).map_err(|text| linked.demangle(&text))?;
         if demangle_output {

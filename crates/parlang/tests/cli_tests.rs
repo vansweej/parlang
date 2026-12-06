@@ -38,6 +38,29 @@ fn test_repl_eof_exits_successfully() {
 }
 
 #[test]
+fn test_cli_rejects_an_oversized_file() {
+    let path = env::temp_dir().join(format!("parlang-{}-oversized.par", std::process::id()));
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(parlang::modules::MAX_MODULE_BYTES + 1)
+        .unwrap();
+    let output = Command::new("cargo")
+        .args(["run", "--quiet", "--"])
+        .arg(&path)
+        .output()
+        .expect("Failed to execute command");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Failed to read file"),
+        "stderr was: {stderr}"
+    );
+    assert!(stderr.contains("size limit"), "stderr was: {stderr}");
+}
+
+#[test]
 fn test_cli_file_not_found() {
     // Try to execute a non-existent file
     let nonexistent = env::temp_dir().join("nonexistent_file.par");
