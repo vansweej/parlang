@@ -71,6 +71,9 @@ Options:
       --core
           Evaluate on the Core CEK machine instead of the surface evaluator (file mode or REPL); redundant with the trace subcommand, which always runs on Core
 
+      --fuel <N>
+          Stop evaluation after N steps; unlimited when omitted
+
   -h, --help
           Print help (see a summary with '-h')
 
