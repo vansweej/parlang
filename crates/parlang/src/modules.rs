@@ -46,6 +46,8 @@ pub use source::{
     STD_MODULES,
 };
 
+pub use source::{read_source_file, MAX_MODULE_BYTES};
+
 /// Error produced while loading modules or computing their interfaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModuleError {
