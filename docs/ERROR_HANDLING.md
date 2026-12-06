@@ -67,8 +67,9 @@ Other modes use their own spellings:
   messages keep their usual lowercase prefixes.
 
 With no file argument, `parlang` starts the REPL instead.
-File mode, `trace` and `kernel-check` show linked names with their original
-spelling. `parlang-driver` does not demangle them.
+File mode, `trace` and `kernel-check` demangle linked names in errors, dumps
+and trace or kernel-check text; program results are printed verbatim.
+`parlang-driver` does the same.
 
 ## Exit Status and Output
 

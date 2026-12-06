@@ -431,3 +431,28 @@ fn parse_error_has_a_single_prefix() {
     );
     assert!(!stderr.contains("parse error:"), "stderr was: {stderr}");
 }
+
+#[test]
+fn renamed_names_are_demangled_in_errors() {
+    let lib = "data T = A;\nlet a = A;";
+    let main = "import \"lib.par\";\ndata T = A;\nlet f = fun (t : T) -> 1;\nf a";
+    let files = [("lib.par", lib), ("main.par", main)];
+    let output = run_temp_modules("renamed_error", &files, &[]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
+    assert!(stderr.contains("lib.T"), "stderr was: {stderr}");
+    assert!(!stderr.contains('#'), "stderr was: {stderr}");
+}
+
+#[test]
+fn result_values_are_printed_verbatim() {
+    let lib = "let f = fun x -> x + 1;";
+    let main = "import \"lib.par\";\nlet f = fun x -> x;\n\"#lib.f\"";
+    let files = [("lib.par", lib), ("main.par", main)];
+    for (tag, args) in [("verbatim", &[][..]), ("verbatim_core", &["--core"][..])] {
+        let output = run_temp_modules(tag, &files, args);
+        assert!(output.status.success(), "driver failed for {tag}");
+        let stdout = String::from_utf8(output.stdout).expect("stdout is valid utf-8");
+        assert_eq!(stdout.trim(), "\"#lib.f\"", "unexpected output for {tag}");
+    }
+}

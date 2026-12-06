@@ -107,7 +107,7 @@ parlang crates/parlang/examples/simple.par --core  # same, on Core
 `pipeline::link_file_imports`, which links the file's imports and the
 implicit prelude. If linking returns nothing (the lenient outline parse finds no imports
 and the program does not parse), it falls back to `parse_program` to report the parse error.
-Internal names are demangled in output and errors.
+Internal names are demangled in errors, dumps, traces and kernel-check verdicts, but not in a program's result value.
 
 `run_program` then picks a path:
 
@@ -359,8 +359,8 @@ The REPL resolves imports from the current directory.
 `crates/parlang-driver` builds a runner binary without a REPL or
 kernel-check. It accepts a `PATH` argument with `--dump`, `--dump-dot`,
 `--stage` and `--core`, and the subcommand `trace PATH [--fuel] [--raw]`. It
-loads files through `link_file_imports`. Its output matches `parlang` except
-that renamed (linked) names are not demangled. Its own error prefixes are
+loads files through `link_file_imports`. Its output matches `parlang`,
+including where renamed (linked) names are demangled. Its own error prefixes are
 `error: cannot read`; parse errors keep the parser's `Parse error: ` prefix, and other errors are the shared pipeline
 messages, for example `module error:`, `type error:` and `eval error:`.
 Golden tests are in

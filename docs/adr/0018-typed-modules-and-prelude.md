@@ -9,6 +9,11 @@ Builds on `docs/adr/0013-type-classes.md`,
 `docs/adr/0014-dictionary-passing.md` and
 `docs/adr/0017-operators.md`.
 
+Later changes: demangling applies to error messages, type lines, dumps,
+traces and kernel-check text, but not to a program's result value, which
+is printed as computed (derived `Show` already prints source names). The
+`parlang-driver` runner demangles the same way.
+
 ## Context
 
 Code was shared with the expression `load "f" in e`. The expression
