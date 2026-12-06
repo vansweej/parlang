@@ -198,6 +198,7 @@ can happen:
   carries an inner prefix of its own.
 - `recursion limit exceeded`: evaluation nested more than 4000 levels
   deep, usually from deep non-tail recursion.
+- `step limit exceeded`: the opt-in `--fuel N` budget ran out.
 
 ```parlang
 -- Int addition that overflows

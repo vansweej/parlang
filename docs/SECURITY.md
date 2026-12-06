@@ -58,7 +58,7 @@ program needs.
 | Limit | Surface evaluator | Core machine | trace |
 |-------|-------------------|--------------|-------|
 | Recursion depth | 4000 non-tail frames | none (heap continuation) | none |
-| Step limit | none | --fuel N, opt-in, default none | --fuel, default 10000 |
+| Step limit | --fuel N, opt-in, default none | --fuel N, opt-in, default none | --fuel, default 10000 |
 | Stack | 256 MiB evaluator thread | 256 MiB evaluator thread (REPL: worker), heap frames | 256 MiB evaluator thread |
 | Time | none | none | bounded by fuel |
 | Memory | none | none | none |
@@ -67,7 +67,11 @@ The surface evaluator counts non-tail evaluation depth and stops with the
 error recursion limit exceeded when it passes 4000. Tail calls run in a
 loop and do not grow the depth; top-level let bindings start again at
 depth zero. The CLI, the REPL worker and parlang-driver run the surface
-evaluator on a dedicated thread with a 256 MiB stack.
+evaluator on a dedicated thread with a 256 MiB stack. With --fuel N the
+surface evaluator also stops with step limit exceeded after N evaluation
+steps (each expression evaluation and each tail-call iteration counts).
+The surface evaluator counts AST evaluation steps, not CEK steps, so the
+same N is not comparable across evaluators.
 
 The Core machine (the --core flag and the Core REPL) keeps its
 continuation in a heap vector and by default runs without a step limit, so a

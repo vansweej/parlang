@@ -95,6 +95,10 @@ Flag rules (checked by clap):
   REPL: `parlang --core` and `parlang --core repl` both start the Core REPL.
   `parlang --core trace f.par` is accepted. `parlang f.par --core --dump` is
   rejected.
+- On the surface evaluator, `--fuel N` stops file mode with
+  `Error: step limit exceeded` and the REPL with
+  `Evaluation error: step limit exceeded`. It counts AST evaluation steps,
+  not CEK steps, so the same N is not comparable across evaluators.
 - `--fuel N` is opt-in: `--core` file mode and the Core REPL stop with
   `eval error: step limit of N exceeded` after N machine steps (the REPL
   gives each top-level value and the body a fresh budget). Without it,

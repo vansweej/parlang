@@ -160,6 +160,7 @@ fallback frame. It also contains the constructor registry. Use `new`,
 | `ConstructorArityMismatch` | Wrong number of constructor arguments |
 | `PatternMatchNonExhaustive` | No match arm applied |
 | `RecursionLimit` | Evaluation depth guard tripped |
+| `StepLimit` | Opt-in step budget (`--fuel`) exhausted |
 | `ClassesNotExecutable` | Class declarations reached the evaluator |
 
 The evaluator recurses natively. `run_on_evaluator_stack` runs a closure on

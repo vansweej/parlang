@@ -163,6 +163,8 @@ See [CLI_AND_REPL](CLI_AND_REPL.md).
 
 - The surface evaluator stops non-tail recursion at depth 4000 with
   `RecursionLimit`; tail calls loop in `eval_with_tco`.
+- With the opt-in `--fuel N`, the surface evaluator stops with `StepLimit`
+  after N evaluation steps; there is no default step limit.
 - The surface evaluator runs on a 256 MiB stack thread
   (`run_on_evaluator_stack`); the CEK machine is iterative and runs on the
   calling thread.
