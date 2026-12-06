@@ -56,6 +56,11 @@ a regular file, and a larger file fails with file exceeds the size limit
 of 8388608 bytes. The limit is also enforced while reading, so a file
 that grows after the check is still rejected.
 
+An import chain may hold at most 256 modules, the root included
+(MAX_IMPORT_DEPTH), in files and at the REPL alike. Loading a module past
+that depth fails with the module error import chain deeper than 256
+modules at <module>. This bounds the loader's recursion.
+
 Recommendations for untrusted code: start the interpreter from a
 controlled working directory, set PARLANG_PATH explicitly (or unset it),
 and run it inside a container or sandbox that exposes only the files the
