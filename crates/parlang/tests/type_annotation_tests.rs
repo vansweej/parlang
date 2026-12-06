@@ -16,6 +16,46 @@ fn test_parse_fun_with_type_annotation() {
     }
 }
 
+/// `()` parses as the unit type, alone and in an arrow
+#[test]
+fn test_parse_unit_type_annotation() {
+    let unit = TypeAnnotation::Concrete("()".to_string());
+    let expr = parse_expr("fun (x : ()) -> x").expect("parses");
+    assert!(
+        matches!(&expr, Expr::Fun(_, Some(ann), _) if *ann == unit),
+        "{expr:?}"
+    );
+    let arrow = parse_expr("fun (f : () -> Int) -> f ()").expect("parses");
+    assert!(
+        matches!(&arrow, Expr::Fun(_, Some(TypeAnnotation::Fun(_, _)), _)),
+        "{arrow:?}"
+    );
+}
+
+/// `()` in an annotation and in a data payload is the unit type
+#[test]
+fn test_typecheck_unit_type_annotation() {
+    let expr = parse_expr("let f = fun (x : ()) -> x in f").expect("parses");
+    let unit_fn = Type::Fun(Box::new(Type::Unit), Box::new(Type::Unit));
+    assert_eq!(typecheck(&expr), Ok(unit_fn));
+    let src = "data Box = B () Int;\nmatch B () 3 with | B u n -> n";
+    let program = parse_program(src).expect("parses");
+    assert_eq!(parlang::typecheck_program(&program), Ok(Type::Int));
+}
+
+/// `()` is not a valid user instance head
+#[test]
+fn test_unit_instance_head_is_error() {
+    let src = "class Describe a where { describe : a -> Int };\n\
+               instance Describe () where { describe = fun u -> 0 };\n0";
+    let program = parse_program(src).expect("parses");
+    let result = parlang::typecheck_program(&program);
+    assert!(
+        matches!(result, Err(parlang::TypeError::InvalidInstanceHead(_))),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn test_parse_fun_without_type_annotation() {
     // fun x -> x + 1
