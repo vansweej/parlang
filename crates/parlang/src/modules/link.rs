@@ -120,17 +120,18 @@ impl LinkTable {
             .is_some_and(|own| own[ns as usize].contains(name))
     }
 
-    /// The linked name of the entity `origin` in namespace `ns`.
+    /// The linked name of the entity `origin` in namespace `ns`. An origin
+    /// whose module has no mangle prefix keeps its source name instead of
+    /// panicking; the tables built by `new` and `with_session` always have
+    /// one prefix per module.
     pub(super) fn linked(&self, ns: Ns, origin: &Origin) -> String {
-        if origin.module != self.root
-            && (self.mangle_all || self.contested[ns as usize].contains(&origin.name))
-        {
-            format!("#{}.{}", self.names[origin.module], origin.name)
-        } else {
-            origin.name.clone()
+        let mangle = origin.module != self.root
+            && (self.mangle_all || self.contested[ns as usize].contains(&origin.name));
+        match self.names.get(origin.module) {
+            Some(prefix) if mangle => format!("#{prefix}.{}", origin.name),
+            _ => origin.name.clone(),
         }
     }
-
     /// Every changed name, mapped to its module key and source name.
     fn renamed(&self, graph: &ModuleGraph) -> BTreeMap<String, (String, String)> {
         let mut map = BTreeMap::new();
@@ -421,6 +422,18 @@ mod tests {
         let surface = surface_program(&program, &typed, &env)?;
         let value = eval_program(&surface, &Environment::new()).map_err(|e| e.to_string())?;
         crate::output::surface_output(&value, &shown)
+    }
+
+    #[test]
+    fn linked_keeps_the_source_name_without_a_prefix() {
+        let table = LinkTable {
+            entities: Vec::new(),
+            contested: Entities::default(),
+            names: Vec::new(),
+            root: 0,
+            mangle_all: true,
+        };
+        assert_eq!(table.linked(Ns::Value, &Origin::new(3, "f")), "f");
     }
 
     #[test]

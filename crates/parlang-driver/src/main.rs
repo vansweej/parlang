@@ -117,7 +117,7 @@ fn load_program(path: &std::path::Path) -> Result<parlang::Program, String> {
     if let Some(linked) = parlang::pipeline::link_file_imports(path, &source)? {
         return Ok(linked.program);
     }
-    parlang::parse_program(&source).map_err(|err| format!("parse error: {err}"))
+    parlang::parse_program(&source)
 }
 
 fn main() -> ExitCode {

@@ -241,7 +241,7 @@ fn with_file_program(
             .map(|text| linked.demangle(&text))
             .map_err(|text| linked.demangle(&text))
     } else {
-        let program = parse_program(&contents).map_err(|e| format!("Parse error: {e}"))?;
+        let program = parse_program(&contents)?;
         action(&program)
     }
 }
@@ -497,9 +497,7 @@ fn repl_front_end(
     let pending = session
         .process(&FsSource::from_env(base), input, fixities)
         .map_err(|error| match error {
-            ModuleError::Parse { module, message } if module == ROOT_KEY => {
-                format!("Parse error: {message}")
-            }
+            ModuleError::Parse { module, message } if module == ROOT_KEY => message,
             error => format!("Module error: {}", session.demangle(&error.to_string())),
         })?;
     Ok((pending.program, pending.session, pending.fixities))
@@ -741,6 +739,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_errors_carry_one_prefix() {
+        let out = run_src("parse_err_once", "let x = in y", &[]);
+        let err = out.expect_err("the program does not parse");
+        assert_eq!(err.matches("Parse error:").count(), 1, "{err}");
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            let response = state.eval_input("let x = in y");
+            let err = response.outcome.expect_err("the input does not parse");
+            assert_eq!(err.matches("Parse error:").count(), 1, "{err}");
+        }
+    }
+
+    #[test]
     fn class_programs_run_identically_on_both_evaluators() {
         let cases = [
             (
@@ -750,6 +760,8 @@ mod tests {
             ),
             ("method_use", "eq 1 2", "false\n"),
             ("eq_op", "1 == 2", "false\n"),
+            ("bool_eq", "true == false", "false\n"),
+            ("bool_neq", "true != false", "true\n"),
         ];
         for (name, src, expected) in cases {
             assert_eq!(run_src(name, src, &[]), Ok(expected.to_string()), "{src}");

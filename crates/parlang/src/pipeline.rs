@@ -135,7 +135,8 @@ pub fn prepare_surface(program: &Program) -> Result<(Program, crate::types::Type
 /// program output: the `show` text of the result (see [`crate::output`])
 /// with a trailing newline.
 ///
-/// Elaborated programs never reference prelude bindings such as `not`, so no
+/// Prelude bindings the program uses are already part of `program` (file
+/// mode links the implicit prelude in through [`link_file_imports`]), so no
 /// prelude environment is threaded in here. Core `eval` runs on the CEK
 /// machine, which has no native recursion, so this call runs directly on the
 /// calling thread rather than via `run_on_evaluator_stack`; the output

@@ -299,7 +299,11 @@ impl<'a> Inserter<'a> {
     ) -> Result<TypedExpr, DictError> {
         let left_out = self.expr(left)?;
         let right_out = self.expr(right)?;
-        let base = matches!(left.ty, Type::Int | Type::Bool | Type::Char | Type::Float);
+        // `Bool` has an `Eq` but no `Ord` instance, so it stays primitive
+        // only for `==` and `!=`.
+        let equality = matches!(op, BinOp::Eq | BinOp::Neq);
+        let base = matches!(left.ty, Type::Int | Type::Char | Type::Float)
+            || (equality && matches!(left.ty, Type::Bool));
         let arithmetic = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
         if base || arithmetic {
             return Ok(TypedExpr {

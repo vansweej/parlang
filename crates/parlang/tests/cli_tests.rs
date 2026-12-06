@@ -68,6 +68,7 @@ fn test_cli_parse_error() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Parse error"));
+    assert_eq!(stderr.matches("Parse error:").count(), 1, "{stderr}");
 }
 
 #[test]

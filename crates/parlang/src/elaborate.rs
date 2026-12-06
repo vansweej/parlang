@@ -3,8 +3,8 @@
 //!
 //! `check_elaborated` runs Core Lint on the result.
 //!
-//! Unsupported constructs, including every `match` until slice 7e, return
-//! `ElabError::Unsupported` and never panic.
+//! Unsupported constructs return `ElabError::Unsupported` and never panic.
+//! `match` is compiled by the `match_compile` submodule.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

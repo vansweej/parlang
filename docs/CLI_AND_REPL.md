@@ -163,8 +163,9 @@ main ones are:
 | `Error: ...` | surface runtime error |
 | `trace error:` / `kernel-check error:` | the `trace` and `kernel-check` subcommands |
 
-The CLI adds its own prefix to the parser's message, so syntax errors
-currently begin `Parse error: Parse error: `. Trailing junk gives
+The parser adds the `Parse error: ` prefix once and the CLI prints the
+message unchanged; for a syntax error, combine's own message then begins
+`Parse error at <position>`. Trailing junk gives
 `Parse error: Unexpected input after expression: ...`. Importing a missing
 `nope.par` gives a message starting `module error: module "nope.par"
 imported by `.
@@ -360,7 +361,7 @@ kernel-check. It accepts a `PATH` argument with `--dump`, `--dump-dot`,
 `--stage` and `--core`, and the subcommand `trace PATH [--fuel] [--raw]`. It
 loads files through `link_file_imports`. Its output matches `parlang` except
 that renamed (linked) names are not demangled. Its own error prefixes are
-`error: cannot read` and `parse error:`; other errors are the shared pipeline
+`error: cannot read`; parse errors keep the parser's `Parse error: ` prefix, and other errors are the shared pipeline
 messages, for example `module error:`, `type error:` and `eval error:`.
 Golden tests are in
 `crates/parlang-driver/tests/golden.rs`.
