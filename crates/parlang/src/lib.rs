@@ -55,9 +55,9 @@ pub use ast::{
 pub use dot::{program_to_dot, typed_program_to_dot};
 pub use elaborate::{check_elaborated, elaborate_program, ElabError, Elaborated};
 pub use eval::{
-    eval, eval_program, eval_program_with_env, extend_env_with_program, extract_bindings,
-    run_on_evaluator_stack, Environment, EvalError, EvaluatorStackError, Value,
-    EVALUATOR_STACK_SIZE,
+    eval, eval_program, eval_program_with_env, eval_program_with_env_and_fuel,
+    eval_program_with_fuel, extend_env_with_program, extract_bindings, run_on_evaluator_stack,
+    Environment, EvalError, EvaluatorStackError, Value, EVALUATOR_STACK_SIZE,
 };
 pub use parser::{parse_expr, parse_program, parse_program_with_fixities};
 pub use typechecker::{

@@ -1,7 +1,6 @@
 /// Evaluator/Interpreter for the `ParLang` language
 /// This module implements the runtime evaluation of `ParLang` expressions
 use crate::ast::{BinOp, Decl, Expr, Literal, Pattern, Program};
-#[cfg(test)]
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -403,6 +402,8 @@ pub enum EvalError {
     PatternMatchNonExhaustive,
     /// Evaluation exceeded the non-tail recursion policy limit.
     RecursionLimit,
+    /// Evaluation exhausted the opt-in step budget (`--fuel`).
+    StepLimit,
     /// A `class`/`instance` declaration reached the evaluator untranslated,
     /// i.e. a program evaluated without type checking and dictionary
     /// insertion. The payload names it, e.g. `class Eq`. Front ends run the
@@ -440,6 +441,7 @@ impl fmt::Display for EvalError {
                 write!(f, "Pattern match is non-exhaustive")
             }
             EvalError::RecursionLimit => write!(f, "recursion limit exceeded"),
+            EvalError::StepLimit => write!(f, "step limit exceeded"),
             EvalError::ClassesNotExecutable(what) => {
                 write!(f, "type classes are not executable yet: {what}")
             }
@@ -497,6 +499,7 @@ fn eval_with_tco(
     let mut current_env = initial_env.clone();
 
     'tco: loop {
+        spend_step()?;
         // Check if the expression is a tail call to the recursive function
         match &current_expr {
             Expr::App(_, _) => {
@@ -1216,6 +1219,7 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
     if depth >= max_depth {
         return Err(EvalError::RecursionLimit);
     }
+    spend_step()?;
     #[cfg(test)]
     {
         MAX_EVAL_DEPTH.with(|max_depth| max_depth.set(max_depth.get().max(depth)));
@@ -1312,6 +1316,77 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
 
         Expr::Constructor(ctor_name, args) => eval_constructor(ctor_name, args, env, depth),
     }
+}
+
+thread_local! {
+    /// Remaining surface evaluation steps on this thread; `None` is unlimited.
+    ///
+    /// A thread-local is sound here: each surface run happens on one
+    /// evaluator thread (`run_on_evaluator_stack` or the REPL worker), the
+    /// `Rc`-based `Environment` never crosses threads, and
+    /// `StepBudgetGuard` restores the previous budget on every exit path.
+    static STEP_BUDGET: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Spends one evaluation step from this thread's budget.
+fn spend_step() -> Result<(), EvalError> {
+    STEP_BUDGET.with(|budget| match budget.get() {
+        None => Ok(()),
+        Some(remaining) => {
+            let left = remaining.checked_sub(1).ok_or(EvalError::StepLimit)?;
+            budget.set(Some(left));
+            Ok(())
+        }
+    })
+}
+
+/// Restores the step budget that was in force before it was installed.
+struct StepBudgetGuard {
+    previous: Option<usize>,
+}
+
+impl Drop for StepBudgetGuard {
+    fn drop(&mut self) {
+        STEP_BUDGET.with(|budget| budget.set(self.previous));
+    }
+}
+
+/// Installs `fuel` as this thread's step budget until the guard drops.
+fn install_step_budget(fuel: Option<usize>) -> StepBudgetGuard {
+    let previous = STEP_BUDGET.with(|budget| budget.replace(fuel));
+    StepBudgetGuard { previous }
+}
+
+/// Like [`eval_program`], but allows at most `fuel` evaluation steps (each
+/// `eval_inner` entry and each tail-call loop iteration) when `fuel` is
+/// `Some`; `None` is unlimited.
+///
+/// # Errors
+///
+/// The errors of [`eval_program`], plus [`EvalError::StepLimit`] when the
+/// budget runs out.
+pub fn eval_program_with_fuel(
+    program: &Program,
+    env: &Environment,
+    fuel: Option<usize>,
+) -> Result<Value, EvalError> {
+    eval_program_with_env_and_fuel(program, env, fuel).map(|(value, _)| value)
+}
+
+/// Like [`eval_program_with_env`], with the step budget of
+/// [`eval_program_with_fuel`].
+///
+/// # Errors
+///
+/// The errors of [`eval_program_with_env`], plus [`EvalError::StepLimit`]
+/// when the budget runs out.
+pub fn eval_program_with_env_and_fuel(
+    program: &Program,
+    env: &Environment,
+    fuel: Option<usize>,
+) -> Result<(Value, Environment), EvalError> {
+    let _guard = install_step_budget(fuel);
+    eval_program_with_env(program, env)
 }
 
 /// Evaluate a top-level program by threading declaration bindings into the environment.
@@ -1484,6 +1559,42 @@ fn eval_binop(op: BinOp, left: Value, right: Value) -> Result<Value, EvalError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parses `src` as a program for the step-limit tests.
+    fn fuel_program(src: &str) -> Program {
+        crate::parser::parse_program(src).expect("step-limit test program parses")
+    }
+
+    #[test]
+    fn step_limit_stops_a_tail_recursive_loop() {
+        let src = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
+        let program = fuel_program(src);
+        let result = eval_program_with_fuel(&program, &Environment::new(), Some(10_000));
+        assert_eq!(result, Err(EvalError::StepLimit));
+    }
+
+    #[test]
+    fn ample_fuel_matches_unlimited_evaluation() {
+        let src = "let sum = rec f -> fun acc -> fun n -> if n == 0 then acc else f (acc + n) (n - 1);\nsum 0 100";
+        let program = fuel_program(src);
+        let unlimited = eval_program(&program, &Environment::new());
+        assert_eq!(unlimited, Ok(Value::Int(5050)));
+        let ample = eval_program_with_fuel(&program, &Environment::new(), Some(1_000_000));
+        assert_eq!(ample, unlimited);
+        let none = eval_program_with_fuel(&program, &Environment::new(), None);
+        assert_eq!(none, unlimited);
+    }
+
+    #[test]
+    fn step_budget_is_restored_after_a_fuelled_run() {
+        let program = fuel_program("1 + 2");
+        let starved = eval_program_with_fuel(&program, &Environment::new(), Some(0));
+        assert_eq!(starved, Err(EvalError::StepLimit));
+        assert_eq!(
+            eval_program(&program, &Environment::new()),
+            Ok(Value::Int(3))
+        );
+    }
 
     #[test]
     fn show_text_primitives_evaluate() {
