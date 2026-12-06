@@ -14,7 +14,19 @@ This document provides guidelines for writing tests in the ParLang project.
 
 ### Test File Structure
 
-Tests are organized in the `tests/` directory:
+Integration tests live in `crates/parlang/tests/` (25 files). Each file is a
+separate crate that links the full parser stack, so prefer extending an
+existing file over adding a new one. The `.par` files there are fixtures.
+The files are: cli_tests, comment_tests, data_keyword_tests,
+editor_grammar_tests, eligibility_tests, error_edge_cases_tests,
+eval_advanced_tests, examples_execution_tests, exhaustiveness_tests,
+exhaustiveness_advanced_tests, exhaustiveness_proof_tests, float_tests,
+generic_types_tests, integration_tests, mandatory_typecheck_guard,
+overflow_tests, parser_advanced_tests, record_tests, sum_type_tests,
+top_level_decl_tests, type_alias_tests, type_annotation_tests,
+type_inference_tests, typechecker_advanced_tests, unit_tests.
+
+A subset of these files, as a tree relative to `crates/parlang/`:
 
 ```
 tests/
@@ -65,9 +77,19 @@ fn test_addition() {
 ```
 
 **Use for:**
-- End-to-end functionality
+- End-to-end functionality (through the real pipeline; see the note below)
 - Feature validation
 - User-facing behavior
+
+Note: `parse_and_eval` parses one expression and evaluates it directly,
+without linking, type checking or dictionary insertion; it suits evaluator
+unit tests only. Whole-program tests should go through the real pipeline,
+like `run_example` in `crates/parlang/tests/examples_execution_tests.rs`
+(`link_imports`, `typecheck_program_typed_with_env`,
+`pipeline::surface_program`, then `eval_program` on
+`run_on_evaluator_stack`). Type-only helpers are `check_program`
+(`typechecker_advanced_tests.rs`) and `check_source`
+(`top_level_decl_tests.rs`). CLI behaviour is tested in `cli_tests.rs`.
 
 ### 2. Unit Tests
 
@@ -266,6 +288,11 @@ fn test_parse_i64_min_literal() {
 
 ## Running Tests
 
+Run each command inside the Nix dev shell (`nix develop . --command <cmd>`);
+run heavy builds through the contained wrapper described in `AGENTS.md`.
+Pass `--workspace` for full runs: `default-members` covers only
+`crates/parlang`.
+
 ### Run All Tests
 
 ```bash
@@ -307,6 +334,9 @@ cargo test -- --test-threads=4
 ```
 
 ## Coverage Goals
+
+Measure coverage with `cargo tarpaulin` through the contained wrapper, adding
+`RUST_MIN_STACK=67108864` to its `env` (see `README.md`, Code Coverage).
 
 ### Minimum Coverage Standards
 
@@ -353,6 +383,9 @@ fn assert_error_contains(result: Result<Value, String>, expected: &str) {
 #[test]
 fn test_unbound_variable() {
     let code = "x";
+    // Unbound names are type errors in every front end ("Unbound variable:
+    // <name>" from the type checker); this evaluator error only appears
+    // when evaluating unchecked expressions.
     assert_error_contains(parse_and_eval(code), "Unbound variable");
 }
 ```
@@ -507,7 +540,10 @@ Tests are run automatically on:
 - Every pull request
 - Before merging to main
 
-Ensure all tests pass before submitting a PR:
+Ensure all tests pass before submitting a PR. Run the checks in this order:
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
+`cargo fmt --check`, then `cargo test --workspace`. The block below lists
+the same checks in an older order:
 
 ```bash
 cargo test --workspace --all-features
