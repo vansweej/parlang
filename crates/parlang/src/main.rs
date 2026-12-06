@@ -409,9 +409,10 @@ fn repl(core: bool) -> bool {
                     }
                 }
                 Err(ReadlineError::Interrupted) => {
-                    // Ctrl+C - reset the multiline input state and start fresh
+                    // Ctrl+C discards the pending lines: the next session
+                    // iteration starts again with an empty input buffer.
                     println!("^C");
-                    break;
+                    continue 'session;
                 }
                 Err(ReadlineError::Eof) => {
                     // Ctrl+D
@@ -427,7 +428,7 @@ fn repl(core: bool) -> bool {
         }
 
         // Input is parsed again by the worker so persistent non-Send evaluator state never
-        // crosses the channel. Ctrl-C only interrupts `readline`, as before.
+        // crosses the channel. Ctrl+C never reaches this point: it discards the input.
         if !lines.is_empty() {
             if input_sender
                 .send(lines.concat().trim().to_string())
