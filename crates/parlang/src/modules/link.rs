@@ -362,7 +362,7 @@ fn module_entities(own: &Interface, program: &Program) -> Entities {
 }
 
 /// The top-level expressions of `program`: `let` values, instance methods and the body.
-fn program_exprs(program: &Program) -> Vec<&Expr> {
+pub(crate) fn program_exprs(program: &Program) -> Vec<&Expr> {
     let mut exprs: Vec<&Expr> = program.body.iter().collect();
     for decl in &program.decls {
         match decl {
@@ -375,7 +375,7 @@ fn program_exprs(program: &Program) -> Vec<&Expr> {
 }
 
 /// The direct subexpressions of `expr`.
-fn subexprs(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn subexprs(expr: &Expr) -> Vec<&Expr> {
     match expr {
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Float(_) | Expr::Var(_) => vec![],
         Expr::BinOp(_, a, b) | Expr::App(a, b) | Expr::Let(_, _, a, b) => vec![&**a, &**b],

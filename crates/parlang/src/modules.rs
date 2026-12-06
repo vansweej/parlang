@@ -34,6 +34,8 @@ pub use graph::{load_graph, LoadedModule, ModuleGraph, MAX_IMPORT_DEPTH, ROOT_KE
 
 pub use link::{link, Linked};
 
+pub(crate) use link::{program_exprs, subexprs};
+
 pub use session::{Pending, Session};
 
 pub use interface::{
