@@ -490,6 +490,7 @@ type       ::= type_app [ "->" type ]
 type_app   ::= ( [ qualifier ] Upper | tyvar ) { field_type }+
              | field_type
 field_type ::= "(" type ")"
+             | "(" ")"
              | [ qualifier ] Upper
              | tyvar
 ```
@@ -502,6 +503,9 @@ field_type ::= "(" type ")"
 - In a constructor definition each field is a `field_type`. An
   applied field type must be put in parentheses:
   `Cons a (List a)`.
+- `()` is the unit type, the type of the value `()`, in annotations
+  and constructor fields. It cannot be an instance head. A data type
+  named `Unit` is an ordinary user type.
 - A type alias right-hand side has the restricted form below. It
   covers `Int`, `Bool`, parenthesised types, arrows and other alias
   names:
