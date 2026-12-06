@@ -1506,6 +1506,13 @@ phase failures can also appear: `dictionary insertion error:`,
 `elaboration error:` and `lint error:`. If a program type checks, these
 indicate an interpreter bug.
 
+Two parse errors protect the interpreter's stack. nesting depth limit of
+1000 exceeded: more than 1000 expression levels open at once, where
+parentheses and keyword expressions (let, if, fun, match, do) count
+together. expression depth limit of 10000 exceeded: an expression tree
+deeper than 10000 levels, such as a string literal of 10000 characters
+or an operator chain of 10000 operands.
+
 ### 11.2 Type errors
 
 The following table lists common type error messages. Placeholders are
