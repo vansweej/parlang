@@ -186,7 +186,7 @@ The printed result of a program must have a Show instance. A program whose
 result is a function fails with a message that starts `no instance for Show`.
 The surface REPL spells the prefix `Type error: `.
 
-`TypeError` has 36 variants. See the
+`TypeError` has 37 variants. See the
 [Type Checker Module](MODULE_TYPECHECKER.md) for the full table, and
 [Exhaustiveness Checking](EXHAUSTIVENESS_CHECKING.md) for match coverage.
 

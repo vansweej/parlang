@@ -30,7 +30,7 @@ Helper modules:
 | `typed_ast.rs` | `TypedExpr`, `TypedDecl`, `TypedProgram`, `typed_program_to_text` |
 | `output.rs` | `prints_natively`: which result types print without `Show` |
 
-`TypeError` (an enum in `typechecker.rs`) has 36 variants. Its `Display`
+`TypeError` (an enum in `typechecker.rs`) has 37 variants. Its `Display`
 implementation in the same file renders the messages users see.
 
 ## Where It Runs
@@ -325,6 +325,7 @@ In file mode and in the Core REPL, messages are prefixed with
 | 34 | `UnresolvedImport` | unresolved import "{p}": imports are linked by the module loader ... |
 | 35 | `NoStringType` | show needs a string type: no data type with one type parameter ... |
 | 36 | `CannotDerive` | cannot derive {class} for {ty}: {reason} |
+| 37 | `UndeclaredTypeVariable` | Undeclared type variable {v} in data declaration {t} |
 
 The checker never constructs `RecursionRequiresAnnotation`; the variant
 exists but is unused. `UnresolvedImport` is an invariant guard: imports are
