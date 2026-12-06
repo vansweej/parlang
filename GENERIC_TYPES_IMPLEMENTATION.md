@@ -1,6 +1,6 @@
 # Generic Types Implementation Summary
 
-> Historical record of the generic types work introduced in commit 8ad6a4c. It describes what that change did; the figures it once quoted have been removed rather than maintained.
+> Historical design document: a record of the generic types work introduced in commit 8ad6a4c. It describes what that change did; the figures it once quoted have been removed rather than maintained.
 
 ## Overview
 Implemented generic types support for the ParLang compiler, enabling type-safe parameterized data structures such as `Option<T>`, `List<T>`, and `Either<A, B>`.
