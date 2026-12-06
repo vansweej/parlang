@@ -58,7 +58,7 @@ program needs.
 | Limit | Surface evaluator | Core machine | trace |
 |-------|-------------------|--------------|-------|
 | Recursion depth | 4000 non-tail frames | none (heap continuation) | none |
-| Step limit | none | none | --fuel, default 10000 |
+| Step limit | none | --fuel N, opt-in, default none | --fuel, default 10000 |
 | Stack | 256 MiB evaluator thread | 256 MiB evaluator thread (REPL: worker), heap frames | 256 MiB evaluator thread |
 | Time | none | none | bounded by fuel |
 | Memory | none | none | none |
@@ -70,10 +70,11 @@ depth zero. The CLI, the REPL worker and parlang-driver run the surface
 evaluator on a dedicated thread with a 256 MiB stack.
 
 The Core machine (the --core flag and the Core REPL) keeps its
-continuation in a heap vector and runs without a step limit, so a
+continuation in a heap vector and by default runs without a step limit, so a
 divergent program loops forever and a deep one grows memory without
-bound. Only the trace subcommand of the CLI and of parlang-driver passes
-fuel to the machine.
+bound. The trace subcommand always passes fuel (default 10000). --core
+file mode and the Core REPL, on both binaries, pass it only when --fuel N
+is given, and then stop with eval error: step limit of N exceeded.
 
 The parser, type checker and elaborator have no nesting-depth limit. The
 CLI and parlang-driver run every pass (parse, type check, elaboration,
@@ -108,7 +109,7 @@ file, so entered input is not persisted to disk.
 - Apply OS memory and time limits, for example a systemd-run user scope
   with MemoryMax, or ulimit together with timeout.
 - Prefer the surface evaluator, which has a depth guard, over --core.
-- Use trace with a small --fuel value when you need a hard step bound.
+- Pass --fuel N (or use trace) when you need a hard step bound.
 - Keep PARLANG_PATH away from directories holding sensitive files.
 - Run from a controlled working directory inside a container or sandbox.
 
@@ -121,7 +122,7 @@ systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 \
 
 ## Known Gaps
 
-- No step or time limit on --core or the Core REPL.
+- No default step limit (--fuel N is opt-in) and no time limit on --core or the Core REPL.
 - No parser or type checker nesting-depth limit.
 - No import sandbox: absolute and .. paths reach any readable file.
 - Integer overflow is reported as a TypeError variant on the surface path.

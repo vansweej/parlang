@@ -95,7 +95,11 @@ Flag rules (checked by clap):
   REPL: `parlang --core` and `parlang --core repl` both start the Core REPL.
   `parlang --core trace f.par` is accepted. `parlang f.par --core --dump` is
   rejected.
-- `trace FILE` takes `--fuel N` (default 10000) and `--raw`.
+- `--fuel N` is opt-in: `--core` file mode and the Core REPL stop with
+  `eval error: step limit of N exceeded` after N machine steps (the REPL
+  gives each top-level value and the body a fresh budget). Without it,
+  evaluation is unlimited. It conflicts with the dump flags.
+- `trace FILE` takes its own `--fuel N` (default 10000) and `--raw`.
 - `kernel-check FILE` requires `--fn NAME`.
 - `-h`/`--help` and `-V`/`--version` (prints the crate version).
 
