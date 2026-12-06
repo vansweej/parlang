@@ -508,6 +508,15 @@ fn test_cli_core_fuel_stops_a_divergent_program() {
 }
 
 #[test]
+fn test_cli_surface_fuel_stops_a_divergent_program() {
+    let source = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
+    let output = run_cli_on_source("surface_fuel", source, &["--fuel", "1000"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("step limit"), "stderr was: {stderr}");
+}
+
+#[test]
 fn test_cli_kernel_check() {
     let test_file = env::temp_dir().join("test_cli_kernel_check.par");
     fs::write(&test_file, "let inc = fun x -> x + 1;\n0").unwrap();

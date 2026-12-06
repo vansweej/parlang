@@ -152,6 +152,7 @@ path.
 | ConstructorArityMismatch | Wrong payload count | No |
 | PatternMatchNonExhaustive | No arm matched | No, coverage is checked |
 | RecursionLimit | Depth guard exceeded | Yes |
+| StepLimit | Opt-in step budget (--fuel) exhausted | Yes, with --fuel |
 | ClassesNotExecutable | Class or instance not erased | No, erasure drops them |
 
 The unreachable variants guard direct library use on unchecked ASTs.
@@ -160,6 +161,10 @@ The unreachable variants guard direct library use on unchecked ASTs.
 
 - Depth guard: eval_inner returns RecursionLimit past DEFAULT_MAX_EVAL_DEPTH
   (4000). Tests can lower it. Tail calls do not add depth.
+- Step budget: eval_program_with_fuel and eval_program_with_env_and_fuel
+  install an opt-in thread-local budget; each eval_inner entry and each
+  eval_with_tco iteration spends one step, and StepLimit is returned when
+  it runs out. Without a budget nothing is counted.
 - Stack: run_on_evaluator_stack runs the evaluator on a worker thread with
   a 256 MiB stack (EVALUATOR_STACK_SIZE). EvaluatorStackError reports a
   spawn failure or a worker panic.

@@ -210,9 +210,10 @@ fn run_cli(cli: &Cli) -> ExitCode {
         }
     };
 
+    let fuel = cli.fuel;
     match parlang::run_on_evaluator_stack(move || {
         let env = parlang::Environment::new();
-        let value = parlang::eval_program(&program, &env)
+        let value = parlang::eval_program_with_fuel(&program, &env, fuel)
             .map_err(|error| format!("eval error: {error}"))?;
         parlang::output::surface_output(&value, &shown)
             .map_err(|error| format!("eval error: {error}"))

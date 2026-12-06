@@ -1568,6 +1568,7 @@ following errors can still occur at run time:
 | Division by zero (Int or Float) | `Division by zero` |
 | Integer overflow | `Type error: Integer overflow in addition` |
 | Evaluator recursion too deep | `recursion limit exceeded` |
+| Opt-in `--fuel N` budget exhausted | `step limit exceeded` |
 
 Subtraction, multiplication and division report
 `Integer overflow in subtraction`, `... in multiplication` and

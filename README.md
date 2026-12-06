@@ -115,7 +115,7 @@ Evaluating on the Core CEK machine (--core).
 | `--dump` | Print a stage of FILE as indented text |
 | `--dump-dot` | Print a stage of FILE as Graphviz DOT |
 | `--stage S` | Stage to dump (default `parsed`): `parsed`, `typed`, `core` or `lint` |
-| `--fuel N` | Stop `--core` evaluation (file or REPL) after N machine steps; unlimited by default |
+| `--fuel N` | Stop evaluation (surface or `--core`, file or REPL) after N steps; unlimited by default |
 | `trace FILE` | Show the Core reduction trace (`--fuel N`, `--raw`) |
 | `kernel-check` | Check one function: `kernel-check FILE --fn NAME` |
 
