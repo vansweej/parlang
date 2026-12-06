@@ -1077,6 +1077,7 @@ fn type_annotation_to_type(
                 "Bool" => Type::Bool,
                 "Char" => Type::Char,
                 "Float" => Type::Float,
+                "()" => Type::Unit,
                 _ => {
                     // User-defined sum type (not a built-in primitive)
                     // Treat as a sum type with no arguments
@@ -1582,7 +1583,8 @@ fn alias_target_annotation(ty: &Type) -> Option<crate::ast::TypeAnnotation> {
             let fields: Option<Vec<Ann>> = args.iter().map(alias_target_annotation).collect();
             Some(Ann::App(name.clone(), fields?))
         }
-        Type::Unit | Type::Var(_) | Type::VarApp(..) | Type::Tuple(_) | Type::Record(_) => None,
+        Type::Unit => Some(Ann::Concrete("()".to_string())),
+        Type::Var(_) | Type::VarApp(..) | Type::Tuple(_) | Type::Record(_) => None,
     }
 }
 
@@ -1743,6 +1745,7 @@ fn resolve_annotation_with_vars(
                 "Bool" => Ok(Type::Bool),
                 "Char" => Ok(Type::Char),
                 "Float" => Ok(Type::Float),
+                "()" => Ok(Type::Unit),
                 // Kinds were checked by `resolve_type_annotation`, so a bare
                 // parameterised data type here is a partial application.
                 _ if env.data_arity(name).is_some() => Ok(Type::SumType(name.clone(), vec![])),
@@ -3191,6 +3194,7 @@ fn check_instance_head(
     use crate::ast::TypeAnnotation as Ann;
     let invalid = || TypeError::InvalidInstanceHead(label.to_string());
     let (name, args): (&String, &[Ann]) = match head {
+        Ann::Concrete(name) if name == "()" => return Err(invalid()),
         Ann::Concrete(name) => (name, &[]),
         Ann::App(name, args) => (name, args.as_slice()),
         Ann::Var(_) | Ann::VarApp(..) | Ann::Fun(..) => return Err(invalid()),

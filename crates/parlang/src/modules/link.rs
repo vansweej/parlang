@@ -40,7 +40,7 @@ impl Ns {
 const BUILTINS: [&[&str]; 4] = [
     &["eq", "compare", "show"],
     &["LT", "EQ", "GT"],
-    &["Int", "Bool", "Char", "Float", "Ordering"],
+    &["Int", "Bool", "Char", "Float", "Ordering", "()"],
     &["Eq", "Ord", "Show"],
 ];
 
