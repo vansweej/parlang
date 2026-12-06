@@ -120,7 +120,7 @@ These documents are not part of the book.
   higher-kinded types and type classes, kept for history; its higher-kinded parts are
   implemented by ADRs 0011 and 0012, and its type class design is superseded by ADRs 0013
   and 0014.
-- [GENERIC_TYPES_IMPLEMENTATION.md](../GENERIC_TYPES_IMPLEMENTATION.md) -- historical
+- [GENERIC_TYPES_IMPLEMENTATION.md](GENERIC_TYPES_IMPLEMENTATION.md) -- historical
   record of the generic types work.
 
 ## The Book
