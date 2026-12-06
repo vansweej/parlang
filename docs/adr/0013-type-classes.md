@@ -8,6 +8,17 @@ Builds on `docs/adr/0012-surface-higher-kinded-types.md` and
 `docs/adr/0010-kernel-eligibility-predicate.md` (the specialised-Core
 contract). Implements slices M2.2a, M2.2b1, M2.2b2a and M2.2b2b-1.
 
+Later changes: `Eq`, `Ord` (superclass `Eq`) and `Show` are now
+built-in classes. Data declarations may say `deriving (Eq, Ord, Show)`,
+and tuples, records and unit get structural instances, so `==` on
+tuples, records, lists and strings now type-checks
+(`docs/adr/0019-built-in-ord-show-and-deriving.md`). The implicit
+prelude defines `Functor`, `Applicative` and `Monad`, and the `load`
+expression was removed, so the remarks below about `load` no
+longer apply
+(`docs/adr/0018-typed-modules-and-prelude.md`). A user class may not
+redeclare `Show` or `show` (`DuplicateClass` / `DuplicateMethod`).
+
 ## Context
 
 ParLang had `==` and `!=` as ad hoc polymorphic operators and no way to
@@ -78,7 +89,8 @@ superseded by this ADR.
 
 ## References
 
-- `docs/MODULE_TYPECHECKER.md` (Type Classes and Methods, Instances)
+- `docs/MODULE_TYPECHECKER.md` (Classes and Instances, Constraints and
+  Dictionaries)
 - `docs/MODULE_ELABORATE.md`
 - `docs/adr/0009-surface-to-core-elaboration.md`
 - `docs/adr/0010-kernel-eligibility-predicate.md`
