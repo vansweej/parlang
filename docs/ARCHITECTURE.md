@@ -1,461 +1,185 @@
 # ParLang Architecture
 
-This document describes the architecture of the ParLang interpreter, a small ML-alike functional language implemented in Rust.
+ParLang is a small ML-like functional language with Hindley-Milner type
+inference, type classes and a module system. This page explains how a source
+file becomes output, and where each stage lives in the code. Language details
+are in the linked guides; this page does not repeat them.
 
-## Table of Contents
+## Crates
 
-1. [Overview](#overview)
-2. [System Architecture](#system-architecture)
-3. [Component Interaction](#component-interaction)
-4. [Data Flow](#data-flow)
-5. [Module Structure](#module-structure)
+| Crate | Role | Entry points |
+|-------|------|--------------|
+| `crates/parlang` | Surface language: parser, modules, type checker, dictionary insertion, elaborator, tree-walking evaluator, CLI and REPL | `parlang` binary (`src/main.rs`), library (`src/lib.rs`), drivers in `src/pipeline.rs` |
+| `crates/parlang-core` | Core IR: terms, types, kinds, Core Lint, CEK machine, kernel-check rules | `lint`, `machine::run`, `eval` (thin wrapper over the machine) |
+| `crates/parlang-driver` | Minimal runner binary over the same pipeline | `parlang-driver <PATH>` |
 
-## Overview
-
-ParLang is a functional programming language interpreter that follows a traditional compiler pipeline architecture:
-
-```
-Source Code → Parser → AST → Evaluator → Result
-```
-
-Since roadmap slice 7 a program can also take a second, explicitly typed
-route through the Core IR:
-
-    parse -> typecheck (typed AST) -> surface evaluator   (default)
-    parse -> typecheck (typed AST) -> elaborate -> Core Lint -> CEK machine
-
-The surface evaluator remains the default. `--core`, `--stage core`,
-`--stage lint` and `trace` select the Core route. A differential oracle
-(`every_example_agrees_on_core`) keeps both routes in agreement on every
-example. See `docs/adr/0009-surface-to-core-elaboration.md` and
-`docs/MODULE_ELABORATE.md`.
-
-The interpreter consists of four main components:
-
-1. **AST Module** (`crates/parlang/src/ast.rs`): Defines the Abstract Syntax Tree structure
-2. **Parser Module** (`crates/parlang/src/parser.rs`): Transforms source code into AST
-3. **Evaluator Module** (`crates/parlang/src/eval.rs`): Interprets and executes AST nodes. Recursive
-   application consumes a curried application spine in source order and rebinding its
-   saturated parameters lets tail calls through `if`, `let`, and `match` execute at
-   constant evaluator depth. A `let` or pattern binding that shadows the recursive name
-   falls back to ordinary evaluation. Infinite tail-recursive loops intentionally do not
-   reach the non-tail recursion-depth guard.
-4. **Main Module** (`crates/parlang/src/main.rs`): Provides CLI interface (REPL and file execution)
-
-## System Architecture
-
-```mermaid
-graph TB
-    subgraph "User Interface Layer"
-        REPL[REPL Mode]
-        FILE[File Execution Mode]
-    end
-    
-    subgraph "Processing Pipeline"
-        PARSER[Parser Module]
-        AST[AST Representation]
-        EVAL[Evaluator Module]
-    end
-    
-    subgraph "Data Structures"
-        ENV[Environment<br/>Variable Bindings]
-        VALUE[Runtime Values<br/>Int, Bool, Closure]
-    end
-    
-    REPL -->|Source Code| PARSER
-    FILE -->|Source Code| PARSER
-    PARSER -->|Expr| AST
-    AST -->|Expr Tree| EVAL
-    ENV -.->|Lookup Variables| EVAL
-    EVAL -->|Value| REPL
-    EVAL -->|Value| FILE
-    EVAL -.->|Update| ENV
-    EVAL -->|Produces| VALUE
-```
-
-### Component Descriptions
-
-#### AST Module
-- **Purpose**: Define the structure of programs in ParLang
-- **Key Types**: `Expr` (expression variants), `BinOp` (binary operators)
-- **Responsibilities**: 
-  - Represent program structure
-  - Provide Display trait for pretty-printing
-  - Support pattern matching for evaluation
-
-#### Parser Module
-- **Purpose**: Transform textual source code into AST
-- **Technology**: Uses the `combine` parser combinator library
-- **Responsibilities**:
-  - Tokenize input
-  - Build AST from tokens
-  - Handle operator precedence
-  - Report syntax errors
-  - Support all language constructs
-
-#### Evaluator Module
-- **Purpose**: Execute AST nodes and produce results
-- **Key Types**: `Value` (runtime values), `Environment` (variable bindings), `EvalError`
-- **Responsibilities**:
-  - Interpret expressions
-  - Manage variable scope
-  - Handle closures
-  - Perform type checking at runtime
-  - Execute binary operations
-  - Load and integrate external library files
-
-#### Typed AST Module
-- **Purpose**: Hold the output of Hindley-Milner inference (`typed_ast.rs`), fully resolved under the final substitution, as input for dumps and the surface-to-Core elaborator
-- **Key Types**: `TypedExpr`, `TypedExprKind`, `TypedMatchArm`, `TypedPattern`, `TypedPatternKind`, `TypedDecl`, `TypedProgram`
-- **Elaboration-facing fields**:
-  - `TypedExprKind::Var(name, args)`: the instantiation type arguments of this occurrence, fully resolved, one per quantified variable of the binding's `TypeScheme`, in `TypeScheme::vars` order; empty for monomorphic bindings (lambda, pattern, `rec`, monomorphic `let`)
-  - `TypedExprKind::Let(name, ann, scheme, value, body)`: the scheme generalized at this `let`; its quantified variables stay `Type::Var` and, for a let whose value captures no monomorphic outer variable, are exactly the free type variables of the resolved value's type (top-level `TypedDecl::Let.scheme` follows the same rule)
-  - `TypedMatchArm.pattern: TypedPattern`: every pattern node carries its resolved type (unit pattern is an empty `Tuple` typed `Unit`); `TypedPattern::to_pattern` erases types
-- **Rendering**: the typed text and DOT dumps ignore `Var` args and `Let` schemes and print patterns via `to_pattern`, so dump output is unchanged
-- **Not typed**: `Load` bodies stay untyped `Expr`
-
-#### Main Module
-- **Purpose**: Provide user interface for the interpreter
-- **Modes**: REPL (interactive), File execution
-- **Responsibilities**:
-  - Parse command-line arguments
-  - Read source files
-  - Drive the parse-eval pipeline
-  - Display results and errors
-
-## Component Interaction
-
-The following sequence diagram shows how components interact when evaluating an expression:
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant Main
-    participant Parser
-    participant AST
-    participant Evaluator
-    participant Environment
-    
-    User->>Main: Enter expression
-    Main->>Parser: parse_program(source)
-    Parser->>AST: Build Program (decls + body)
-    AST-->>Parser: Return Program
-    Parser-->>Main: Return Result<Program>
-    
-    Main->>Environment: Create new env
-    Main->>Evaluator: eval_program(program, env)
-    
-    loop For each node in AST
-        Evaluator->>Environment: Lookup variables
-        Environment-->>Evaluator: Return Value
-        Evaluator->>Evaluator: Process node
-    end
-    
-    Evaluator-->>Main: Return Result<Value>
-    Main->>User: Display result
-```
-
-## Data Flow
-
-### Expression Evaluation Flow
+## The Pipeline
 
 ```mermaid
 flowchart TD
-    START([Start]) --> INPUT[Source Code String]
-    INPUT --> PARSE[Parse into Expr]
-    PARSE --> CHECK_PARSE{Parse<br/>Success?}
-    CHECK_PARSE -->|No| PARSE_ERROR[Return Parse Error]
-    CHECK_PARSE -->|Yes| EVAL_EXPR[Evaluate Expression]
-    
-    EVAL_EXPR --> EXPR_TYPE{Expression<br/>Type?}
-    
-    EXPR_TYPE -->|Int/Bool| RETURN_LITERAL[Return Literal Value]
-    EXPR_TYPE -->|Var| LOOKUP[Lookup in Environment]
-    EXPR_TYPE -->|BinOp| EVAL_BINOP[Evaluate Both Operands]
-    EXPR_TYPE -->|If| EVAL_IF[Evaluate Condition]
-    EXPR_TYPE -->|Let| EVAL_LET[Evaluate Value & Bind]
-    EXPR_TYPE -->|Fun| CREATE_CLOSURE[Create Closure]
-    EXPR_TYPE -->|App| EVAL_APP[Evaluate Function & Arg]
-    EXPR_TYPE -->|Load| LOAD_LIB[Load Library File]
-    
-    LOOKUP --> CHECK_BOUND{Variable<br/>Bound?}
-    CHECK_BOUND -->|Yes| RETURN_VALUE[Return Value]
-    CHECK_BOUND -->|No| UNBOUND_ERROR[Unbound Variable Error]
-    
-    EVAL_BINOP --> APPLY_OP[Apply Operator]
-    APPLY_OP --> CHECK_TYPE{Type<br/>Valid?}
-    CHECK_TYPE -->|Yes| RETURN_VALUE
-    CHECK_TYPE -->|No| TYPE_ERROR[Type Error]
-    
-    EVAL_IF --> CHECK_COND{Condition<br/>Result?}
-    CHECK_COND -->|True| EVAL_THEN[Evaluate Then Branch]
-    CHECK_COND -->|False| EVAL_ELSE[Evaluate Else Branch]
-    EVAL_THEN --> RETURN_VALUE
-    EVAL_ELSE --> RETURN_VALUE
-    
-    EVAL_LET --> UPDATE_ENV[Extend Environment]
-    UPDATE_ENV --> EVAL_BODY[Evaluate Body]
-    EVAL_BODY --> RETURN_VALUE
-    
-    CREATE_CLOSURE --> CAPTURE_ENV[Capture Environment]
-    CAPTURE_ENV --> RETURN_CLOSURE[Return Closure Value]
-    
-    EVAL_APP --> CHECK_FUNC{Is<br/>Function?}
-    CHECK_FUNC -->|Yes| APPLY_FUNC[Apply Function to Argument]
-    CHECK_FUNC -->|No| APP_ERROR[Application Error]
-    APPLY_FUNC --> RETURN_VALUE
-    
-    RETURN_LITERAL --> SUCCESS([Success])
-    RETURN_VALUE --> SUCCESS
-    RETURN_CLOSURE --> SUCCESS
-    PARSE_ERROR --> FAILURE([Failure])
-    UNBOUND_ERROR --> FAILURE
-    TYPE_ERROR --> FAILURE
-    APP_ERROR --> FAILURE
+    Src[source file] --> Parse[parse and fixity]
+    Parse --> Link[link imports and prelude]
+    Link --> Check[HM type check]
+    Check --> Dict[insert dictionaries]
+    Dict --> Erase[erase to untyped program]
+    Erase --> Eval[surface tree-walking eval]
+    Dict --> Elab[elaborate to Core]
+    Elab --> Lint[Core Lint]
+    Lint --> Cek[CEK machine]
+    Eval --> Out[show text output]
+    Cek --> Out
 ```
 
-### Closure Evaluation
+1. Parse: `parser.rs` builds the AST; `fixity.rs` resolves operator chains
+   in a second pass using the declared fixities.
+2. Link: `modules.rs` and `modules/graph.rs` load the import graph,
+   `modules/link.rs` flattens it into one program with the implicit prelude.
+3. Type check: `typechecker.rs` runs Algorithm W, with `derive.rs`,
+   `match_coverage.rs` and `kind_check.rs` as helpers.
+4. Dictionaries: `dictionary.rs` and `dictionary/program.rs`
+   (`insert_dictionaries`) make class evidence explicit.
+5. Surface path: `dictionary/erase.rs` (`erase_program`) gives an untyped
+   program that `eval.rs` (`eval_program`) runs.
+6. Core path: `elaborate.rs` (`elaborate_program`) builds a Core term,
+   Core Lint checks it, and `parlang-core` `machine.rs` runs it.
+7. Output: `output.rs` renders results (`surface_output`, `core_output`).
 
-Closures are a key feature of ParLang. The following diagram shows how closures capture and use their environment:
+## Front End
 
-```mermaid
-sequenceDiagram
-    participant Code as Source Code
-    participant Parser
-    participant Eval as Evaluator
-    participant Env as Environment
-    participant Closure
-    
-    Note over Code: let x = 10 in<br/>(fun y -> x + y) 32
-    
-    Code->>Parser: Parse source
-    Parser-->>Eval: Let(x, 10, App(Fun(y, x+y), 32))
-    
-    Eval->>Env: Bind x = 10
-    Note over Env: {x: 10}
-    
-    Eval->>Eval: Evaluate Fun(y, x+y)
-    Eval->>Closure: Create closure<br/>capturing current env
-    Note over Closure: Closure(y, x+y, {x: 10})
-    
-    Eval->>Eval: Evaluate App(closure, 32)
-    Eval->>Closure: Get param, body, captured env
-    Closure-->>Eval: (y, x+y, {x: 10})
-    
-    Eval->>Env: Extend captured env<br/>with y = 32
-    Note over Env: {x: 10, y: 32}
-    
-    Eval->>Eval: Evaluate x+y in new env
-    Eval->>Env: Lookup x
-    Env-->>Eval: 10
-    Eval->>Env: Lookup y
-    Env-->>Eval: 32
-    
-    Eval->>Eval: Compute 10 + 32
-    Eval-->>Code: Result: 42
-```
+- Parsing uses the `combine` combinator library; see
+  [PARSER_GUIDE](PARSER_GUIDE.md) and [SYNTAX_TREE](SYNTAX_TREE.md).
+- Fixity is two-pass: operators are parsed as flat chains, then
+  `fixity.rs` (`resolve_infix`) applies precedence and associativity,
+  including fixities exported by imported modules.
+- `modules/graph.rs` (`load_graph`) walks imports depth first, loads each
+  file once and rejects import cycles.
+- `modules/source.rs` (`FsSource`) reads files from disk or from the
+  embedded standard library; `PARLANG_PATH` extends the search path.
+- `modules/link.rs` merges all modules into one flat program; a clashing
+  name is renamed to `#module.name`, while root and built-in names keep their
+  plain spelling. `modules/rename.rs` applies the renaming.
+- `modules/interface.rs` computes export interfaces and import scopes;
+  `modules/session.rs` keeps module state across REPL inputs.
+- The prelude is imported implicitly; see [PRELUDE](PRELUDE.md) and
+  [MODULE_MODULES](MODULE_MODULES.md).
 
-## Module Structure
+## Type Checking
 
-### Module Dependency Graph
+- `typechecker.rs` implements Hindley-Milner inference (Algorithm W) with
+  let-generalisation and type classes; see
+  [MODULE_TYPECHECKER](MODULE_TYPECHECKER.md) and [MODULE_TYPES](MODULE_TYPES.md).
+- `derive.rs` validates `deriving` clauses and builds the `Eq`, `Ord` and
+  `Show` instances.
+- `match_coverage.rs` rejects non-exhaustive matches as a type error; see
+  [EXHAUSTIVENESS_CHECKING](EXHAUSTIVENESS_CHECKING.md).
+- `kind_check.rs` infers the kinds of data declarations and checks type
+  annotations.
+- Type checking is mandatory: every mode runs it before evaluation.
 
-```mermaid
-graph LR
-    subgraph "Library (lib.rs)"
-        LIB[lib.rs<br/>Public API]
-        AST[ast.rs<br/>Data Structures]
-        PARSER[parser.rs<br/>Parsing Logic]
-        EVAL[eval.rs<br/>Evaluation Logic]
-    end
-    
-    subgraph "Executable"
-        MAIN[main.rs<br/>CLI Interface]
-    end
-    
-    subgraph "External Dependencies"
-        COMBINE[combine<br/>Parser Combinators]
-    end
-    
-    LIB --> AST
-    LIB --> PARSER
-    LIB --> EVAL
-    
-    PARSER --> AST
-    PARSER --> COMBINE
-    EVAL --> AST
-    
-    MAIN --> LIB
-    
-    style LIB fill:#e1f5ff
-    style AST fill:#ffe1e1
-    style PARSER fill:#e1ffe1
-    style EVAL fill:#ffe1ff
-    style MAIN fill:#ffffcc
-    style COMBINE fill:#f0f0f0
-```
+## Two Evaluators
 
-### Code Organization
+ParLang has two evaluators that must print byte-identical output.
 
-```
-parlang/                          # Cargo workspace root
-├── crates/
-│   ├── parlang/                  # Surface language: parser, typechecker, evaluator, CLI
-│   │   ├── src/
-│   │   │   ├── lib.rs            # Library root, public API exports
-│   │   │   ├── ast.rs            # AST definitions
-│   │   │   ├── parser.rs         # combine-based parser
-│   │   │   ├── types.rs          # Type representations
-│   │   │   ├── typechecker.rs    # Hindley-Milner inference
-│   │   │   ├── typed_ast.rs      # Typed AST produced by inference
-│   │   │   ├── match_coverage.rs # Sound match exhaustiveness checking
-│   │   │   ├── eval.rs           # Tree-walking evaluator
-│   │   │   ├── dot.rs            # AST -> Graphviz DOT
-│   │   │   └── main.rs           # CLI interface
-│   │   ├── examples/             # Example .par programs
-│   │   └── tests/                # Integration tests
-│   ├── parlang-core/             # Core IR and its evaluator
-│   │   └── src/
-│   │       ├── lib.rs            # Crate root
-│   │       ├── base_type.rs      # Core base types
-│   │       ├── term.rs           # Core Term IR
-│   │       ├── builder.rs        # Smart constructors
-│   │       ├── eval.rs           # Core evaluator
-│   │       ├── prelude.rs        # Core prelude environment
-│   │       ├── display.rs        # Text dump
-│   │       ├── dot.rs            # Core -> Graphviz DOT
-│   │       └── error.rs          # Build errors
-│   └── parlang-driver/           # Runner binary
-│       └── src/main.rs
-├── docs/                         # Documentation (this directory)
-└── Cargo.toml                    # Workspace manifest
-```
+- Surface: `eval.rs` is a tree-walking interpreter over the erased, untyped
+  program. See [MODULE_EVAL](MODULE_EVAL.md).
+- Core: `parlang-core` `machine.rs` is an iterative CEK machine over the
+  elaborated, linted Core term. It is the only Core evaluator. See
+  [MODULE_CORE_EVAL](MODULE_CORE_EVAL.md) and
+  [CORE_OPERATIONAL_SEMANTICS](CORE_OPERATIONAL_SEMANTICS.md).
 
-## Key Design Decisions
+Both paths start from the same dictionary-inserted program. On the Core path,
+`elaborate/dictionary.rs` turns each class into a `$Dict_C` data type and
+each instance into a type abstraction or `letrec`, and
+`elaborate/match_compile.rs` compiles matches Maranget style. The
+`$show_*` text primitives in `show_text.rs` are shared by both evaluators,
+so the evaluators print values the same way.
 
-### 1. Immutable Environment
+## Drivers
 
-The `Environment` uses an immutable extend pattern. When a new variable is bound, a new environment is created with the binding, leaving the original unchanged. This supports:
-- Proper lexical scoping
-- Closure capture semantics
-- Safe concurrent evaluation (future extension)
+| Mode | Pipeline functions |
+|------|--------------------|
+| Run a file | `link_file_imports`, `prepare_surface`, `eval_program` on the evaluator stack, `surface_output` |
+| Run a file with `--core` | `link_file_imports`, `run_core` |
+| `--dump --stage typed` | `typecheck_program_typed`, then `typed_program_to_text` or `typed_program_to_dot` |
+| `--dump --stage core` | `dump_core` |
+| `--dump --stage lint` | `dump_lint` |
+| `--dump` or `--dump-dot`, stage `parsed` | AST text or `program_to_dot` |
+| `trace` | `trace_core` |
+| `kernel-check` | `kernel_check` |
+| Surface REPL | `typecheck_program_output_with_env`, `surface_program`, `eval_program_with_env`, `surface_output` |
+| Core REPL | `CoreSession::run_input` |
 
-### 2. Closure Representation
+The shared drivers live in `crates/parlang/src/pipeline.rs`. The
+`parlang-driver` binary takes a path, `--dump`/`--dump-dot` with `--stage`,
+`--core`, and a `trace` subcommand (`--fuel`, default 10000, and `--raw`). It
+dispatches like file mode in `main.rs`, but has no REPL and no kernel-check,
+and it does not demangle linked names. See [CLI_AND_REPL](CLI_AND_REPL.md).
 
-Closures capture the entire environment at creation time:
-```rust
-Value::Closure(String, Expr, Environment)
-```
-This ensures that:
-- Functions can access variables from their definition scope
-- Currying works correctly
-- Partial application maintains proper semantics
+## Source Map
 
-### 3. Parser Combinator Approach
+| File | Role |
+|------|------|
+| `ast.rs` | Surface expression AST |
+| `parser.rs` | `combine` parser, `parse_program` |
+| `fixity.rs` | Operator fixities and infix resolution |
+| `modules.rs`, `modules/` | Import graph, linking, renaming, interfaces, sources, REPL session |
+| `types.rs` | Types, schemes, type variables |
+| `typechecker.rs` | Algorithm W inference |
+| `derive.rs` | Deriving clauses |
+| `match_coverage.rs` | Match exhaustiveness |
+| `kind_check.rs` | Kind checking |
+| `typed_ast.rs` | Typed AST and its text dump |
+| `dictionary.rs`, `dictionary/` | Dictionary insertion, evidence, built-in Show, structural Eq/Ord, erasure |
+| `elaborate.rs`, `elaborate/` | Typed program to Core, class dictionaries, match compilation |
+| `eval.rs` | Surface tree-walking evaluator |
+| `output.rs` | Result rendering for both evaluators |
+| `pipeline.rs` | Shared stage drivers |
+| `dot.rs` | AST to Graphviz DOT |
+| `main.rs` | CLI and REPL |
 
-Using the `combine` library allows:
-- Composable parser building blocks
-- Clear separation of parsing concerns
-- Easy extension with new language features
-- Good error messages
+| parlang-core module | Role |
+|---------------------|------|
+| `base_type.rs`, `kind.rs`, `ty.rs`, `term.rs` | Core types, kinds and terms |
+| `builder.rs` | Term construction helpers |
+| `lint.rs` | Core Lint type checker |
+| `machine.rs`, `eval.rs` | CEK machine and its thin wrapper |
+| `readback.rs`, `value_display.rs` | Turning machine values back into terms and text |
+| `show_text.rs` | Shared show-text primitives |
+| `eligibility.rs` | Kernel-check rules R1 to R5 |
+| `display.rs`, `dot.rs` | Pretty printing and DOT output |
+| `error.rs` | Core error types |
+| `prelude.rs` | Tiny seed environment used by tests |
 
-### 4. Direct AST Interpretation
+## Design Decisions
 
-ParLang uses direct AST interpretation (tree-walking) rather than compilation to bytecode:
-- **Advantages**: Simple implementation, easy debugging, good for learning
-- **Trade-offs**: Slower than bytecode interpretation, suitable for small programs
+- The CEK machine is the only Core evaluator: [ADR 0008](adr/0008-core-cek-machine.md).
+- Typed programs are elaborated to Core and linted: [ADR 0009](adr/0009-surface-to-core-elaboration.md).
+- Type classes are checked by the type checker: [ADR 0013](adr/0013-type-classes.md).
+- Classes are compiled by dictionary passing: [ADR 0014](adr/0014-dictionary-passing.md).
+- Modules are typed and the prelude is implicit: [ADR 0018](adr/0018-typed-modules-and-prelude.md).
+- Ord and Show are built in, with deriving: [ADR 0019](adr/0019-built-in-ord-show-and-deriving.md).
 
-## Performance Characteristics
+## Limits
 
-### Time Complexity
+- The surface evaluator stops non-tail recursion at depth 4000 with
+  `RecursionLimit`; tail calls loop in `eval_with_tco`.
+- The surface evaluator runs on a 256 MiB stack thread
+  (`run_on_evaluator_stack`); the CEK machine is iterative and runs on the
+  calling thread.
+- `trace` is bounded by fuel; arithmetic on user values is checked.
+- See [ERROR_HANDLING](ERROR_HANDLING.md).
 
-| Operation | Complexity | Notes |
-|-----------|-----------|-------|
-| Parsing | O(n) | Linear in source code length |
-| Variable Lookup | O(d) | Linear in environment depth |
-| Function Application | O(1) | Constant time for closure creation |
-| Binary Operation | O(1) | Constant time for primitives |
+## Testing
 
-### Space Complexity
+- Unit tests sit in each source file under `#[cfg(test)] mod tests`.
+- Integration tests are in `crates/parlang/tests/*.rs`; each file is a
+  separate crate.
+- `examples_execution_tests` runs every example program.
+- See [TEST_GUIDELINES](TEST_GUIDELINES.md).
 
-| Structure | Space Usage | Notes |
-|-----------|-------------|-------|
-| AST | O(n) | Proportional to program size |
-| Environment | O(v) | One entry per variable in scope |
-| Closure | O(b) | Copies the current frame's own bindings; ancestor frames shared via Rc |
-| Call Stack | O(d) | Proportional to call depth |
+## See Also
 
-## Extension Points
-
-The architecture supports several potential extensions:
-
-1. **Type System**: Add static type checking before evaluation
-2. **Optimization**: Add AST optimization passes before evaluation
-3. **More Data Types**: Lists, records, variants
-4. **Pattern Matching**: Enhanced `match` expressions
-5. **~~Module System~~**: **✓ Implemented** - Load expression for importing libraries
-6. **Standard Library**: **✓ Implemented** - Example libraries in `examples/` directory
-7. **Garbage Collection**: Explicit memory management (currently uses Rust's ownership)
-
-### Load Expression Implementation
-
-The load expression feature provides a simple module system:
-
-**Key Components:**
-- **AST Extension**: `Load(String, Box<Expr>)` variant in `Expr` enum
-- **Parser Support**: Parses `load "filepath" in expression` syntax
-- **Evaluator Logic**: 
-  1. Read and parse library file
-  2. Extract bindings from nested `let` expressions
-  3. Merge library bindings with current environment
-  4. Evaluate body in extended environment
-
-**Design Properties:**
-- **Referential Transparency**: Same file always produces same bindings
-- **Pure Functional**: No side effects, file I/O happens during evaluation
-- **Composable**: Libraries can load other libraries
-- **Environment Extension**: Library bindings extend (not replace) current scope
-
-**Example:**
-```parlang
-load "stdlib.par" in double 21  # => 42
-```
-
-**Library File Structure:**
-```parlang
-let func1 = fun x -> ...
-in let func2 = fun y -> ...
-in 0
-```
-
-## Testing Strategy
-
-The project uses a multi-layered testing approach:
-
-```mermaid
-graph TB
-    subgraph "Test Layers"
-        UNIT[Unit Tests<br/>In Each Module]
-        INTEGRATION[Integration Tests<br/>tests/integration_tests.rs]
-        EXAMPLES[Example Programs<br/>examples/*.par]
-    end
-    
-    UNIT -->|Test Individual Functions| AST_M[AST Module]
-    UNIT -->|Test Individual Functions| PARSER_M[Parser Module]
-    UNIT -->|Test Individual Functions| EVAL_M[Eval Module]
-    
-    INTEGRATION -->|Test Full Pipeline| PIPELINE[Parser + Evaluator]
-    
-    EXAMPLES -->|Manual Testing| CLI[CLI Interface]
-    
-    style UNIT fill:#e1f5ff
-    style INTEGRATION fill:#e1ffe1
-    style EXAMPLES fill:#ffe1e1
-```
-
-- **Unit Tests**: Test individual functions and types
-- **Integration Tests**: Test the complete parse-eval pipeline
-- **Example Programs**: Manual verification of real-world usage
-
-## Conclusion
-
-ParLang's architecture follows a clean, modular design that separates concerns effectively. The use of Rust's type system and the parser combinator pattern results in a safe, maintainable interpreter that is easy to understand and extend.
+- [LANGUAGE_SPEC](LANGUAGE_SPEC.md), [API_REFERENCE](API_REFERENCE.md),
+  [MODULE_ELABORATE](MODULE_ELABORATE.md), [MODULE_CORE_LINT](MODULE_CORE_LINT.md),
+  [KERNEL_ELIGIBILITY](KERNEL_ELIGIBILITY.md), [MODULE_DOT](MODULE_DOT.md)
+- Architecture decision records: [adr/](adr/)
