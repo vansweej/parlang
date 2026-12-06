@@ -60,9 +60,11 @@ cargo run -- crates/parlang/examples/simple.par --dump-dot > ast.dot  # dump AST
 cargo run -- crates/parlang/examples/simple.par --dump --stage typed  # dump typed AST as indented text
 cargo run -- crates/parlang/examples/simple.par --dump --stage core   # dump elaborated Core term (no lint)
 cargo run -- crates/parlang/examples/simple.par --dump --stage lint   # Core lint: prints `lint ok: <type>`
-cargo run -- crates/parlang/examples/simple.par --core                # evaluate on Core (temporary renderer)
+cargo run -- crates/parlang/examples/simple.par --core                # evaluate on Core (prints the show text)
 cargo run -- trace crates/parlang/examples/simple.par --fuel 10000    # Core reduction trace (--raw for all steps)
-cargo run                                       # HM type checking runs automatically
+cargo run -- --core                             # Core REPL
+cargo run -- repl                               # surface REPL (explicit subcommand)
+cargo run -- kernel-check crates/parlang/examples/factorial.par --fn factorial  # kernel eligibility check (rejects: R3)
 ```
 
 Type checking is **mandatory**: Hindley-Milner inference runs before evaluation
@@ -73,7 +75,7 @@ integration tests.
 
 | File | Role |
 |------|------|
-| `ast.rs` | Expression AST (`Expr`, `BinOp`) |
+| `ast.rs` | Surface AST: expressions (`Expr`, `BinOp`), `Program`, `Decl`, `ImportDecl`, export items and `StringNames` |
 | `parser.rs` | `combine`-based parser; entrypoints `parse_expr()` / `parse_program()` |
 | `fixity.rs` | Operator fixities, infix-chain resolution (`resolve_infix`) and the parse-time fixity state (`with_parse_state`, `tolerate`) |
 | `types.rs` | Type representations (`Type`, `TypeScheme`, `TypeVar`) |
@@ -84,12 +86,20 @@ integration tests.
 | `elaborate.rs` | Typed AST to Core IR elaborator (`elaborate_program`, `check_elaborated`); see `docs/MODULE_ELABORATE.md` |
 | `modules.rs`, `modules/` | Module system: import graph loading (`load_graph`; search path = importer's directory, `PARLANG_PATH`, embedded std), module interfaces, import scopes and export lists |
 | `eval.rs` | Tree-walking interpreter; `eval()`, `Value`, `Environment` |
+| `pipeline.rs` | Shared surface/Core drivers: `prepare_surface`, `run_core`, `CoreSession`, `dump_core`, `dump_lint`, `trace_core`, `kernel_check`, `link_file_imports` |
+| `output.rs` | Renders program output as show text on both evaluators |
+| `kind_check.rs` | Surface kind checking for data declarations and type annotations |
+| `dictionary.rs`, `dictionary/` | Type-class dictionary insertion and erasure (`program`, `insert`, `evidence`, `show` for built-in Show, `structural` for tuple/record Eq/Ord, `erase`) |
+| `elaborate/` | Elaborator helpers: `dictionary.rs` (classes to Core data), `match_compile.rs` (match compilation) |
 | `dot.rs` | AST → Graphviz DOT |
 | `main.rs` | `clap` CLI + `rustyline` REPL |
 
-`crates/parlang-core/src/` holds the Core IR (`base_type.rs`, `term.rs`,
-`builder.rs`, `eval.rs`, `prelude.rs`, `display.rs`, `dot.rs`, `error.rs`, and
-`lib.rs`); `crates/parlang-driver/src/` contains the runner binary.
+`crates/parlang-core/src/` holds the Core IR: `base_type.rs`, `kind.rs`,
+`ty.rs`, `term.rs`, `builder.rs`, `prelude.rs`, `error.rs`, `lib.rs`;
+`machine.rs` (the CEK machine, the only Core evaluator) with `eval.rs`,
+`readback.rs` and `value_display.rs`; `lint.rs` (Core Lint); `eligibility.rs`
+(kernel-check); `show_text.rs` (`$show_*` text primitives); `display.rs` and
+`dot.rs`. `crates/parlang-driver/src/` contains the runner binary.
 
 ## Testing conventions
 
