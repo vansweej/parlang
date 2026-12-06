@@ -13,6 +13,7 @@ use std::iter::Peekable;
 use std::vec::IntoIter;
 
 use crate::ast::{BinOp, Expr};
+use crate::depth::MAX_PARSE_NESTING;
 
 /// Associativity of an infix operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +133,59 @@ pub fn current_fixities() -> FixityTable {
     STATE.with(|state| state.borrow().table.clone())
 }
 
+/// Open one expression level.
+///
+/// Returns `false` without opening when [`MAX_PARSE_NESTING`] levels are
+/// already open, or once any entry was refused, and records the refusal so
+/// that backtracking cannot hide it.
+pub(crate) fn enter_nesting() -> bool {
+    STATE.with(|state| {
+        let mut current = state.borrow_mut();
+        if current.flags.too_deep {
+            return false;
+        }
+        if current.depth >= MAX_PARSE_NESTING {
+            current.flags.too_deep = true;
+            return false;
+        }
+        current.depth = current.depth.saturating_add(1);
+        true
+    })
+}
+
+/// Close a level opened by [`enter_nesting`].
+pub(crate) fn leave_nesting() {
+    STATE.with(|state| {
+        let mut current = state.borrow_mut();
+        current.depth = current.depth.saturating_sub(1);
+    });
+}
+
+/// Whether the current parse refused an entry at [`MAX_PARSE_NESTING`].
+pub(crate) fn nesting_exceeded() -> bool {
+    STATE.with(|state| state.borrow().flags.too_deep)
+}
+
+/// Record that the parser refused an infix chain as too long.
+pub(crate) fn record_depth_exceeded() {
+    STATE.with(|state| state.borrow_mut().flags.too_long = true);
+}
+
+/// Whether the current parse refused an infix chain as too long.
+pub(crate) fn depth_exceeded() -> bool {
+    STATE.with(|state| state.borrow().flags.too_long)
+}
+
+/// Sticky flags recording refusals during the current parse.
+#[derive(Debug, Default)]
+struct DepthFlags {
+    /// Set once an entry was refused at [`MAX_PARSE_NESTING`]; never
+    /// cleared while this state is installed.
+    too_deep: bool,
+    /// Set once the parser met an infix chain too long to resolve.
+    too_long: bool,
+}
+
 /// Parser state that infix resolution reads on the current thread.
 #[derive(Debug, Default)]
 struct ParseState {
@@ -141,6 +195,10 @@ struct ParseState {
     lenient: bool,
     /// Set when [`tolerate`] swallowed an error in lenient mode.
     suppressed: bool,
+    /// Expression levels currently open.
+    depth: usize,
+    /// Sticky refusal flags.
+    flags: DepthFlags,
 }
 
 thread_local! {
@@ -171,6 +229,8 @@ pub fn with_parse_state<R>(table: FixityTable, lenient: bool, f: impl FnOnce() -
         table,
         lenient,
         suppressed: false,
+        depth: 0,
+        flags: DepthFlags::default(),
     };
     let previous = STATE.with(|state| state.replace(installed));
     let guard = StateGuard { previous };

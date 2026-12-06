@@ -640,7 +640,7 @@ mod tests {
     #[test]
     fn input_completeness_check_handles_deep_input() {
         let table = parlang::fixity::FixityTable::default();
-        let deep = format!("{}1{}", "(1 + ".repeat(2000), ")".repeat(2000));
+        let deep = format!("{}1{}", "(1 + ".repeat(999), ")".repeat(999));
         assert!(super::input_is_complete(&deep, &table));
         assert!(!super::input_is_complete("let x =", &table));
     }

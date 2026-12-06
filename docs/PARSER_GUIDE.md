@@ -238,6 +238,17 @@ prefix is added once, by the parser; combine's own message then begins
 `Parse error at <position>`. The CLI, the REPL and `parlang-driver` print
 the message unchanged.
 
+Two depth limits protect the stack (constants in depth.rs). The parser
+wraps primary in a counter that keeps at most MAX_PARSE_NESTING (1000)
+expression levels open, with parentheses and keyword expressions (let,
+if, fun, match, do) counted together. Past it, the parse fails with
+Parse error: nesting depth limit of 1000 exceeded; a sticky flag in the
+parse state makes the error survive combine backtracking. After a
+successful parse, check_program_depth rejects trees deeper than
+MAX_AST_DEPTH (10000) with Parse error: expression depth limit of 10000
+exceeded, and operator chains of 10000 or more operands get the same
+error before fixity resolution.
+
 ## Implementation Notes
 
 - `attempt()` is used in many places, mostly in

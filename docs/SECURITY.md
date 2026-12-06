@@ -100,6 +100,18 @@ the REPL runs its line-completeness parse there too. Tests run 2000
 nested additions through both binaries; deeper input can still exhaust
 the stack, so treat larger depths as a risk rather than a measured bound.
 
+The parser keeps at most 1000 expression levels open at once.
+Parentheses and keyword expressions (let, if, fun, match, do) count
+together, so more than 999 nested parentheses, or more than about 1000
+nested let ... in or curried fun levels, fail with Parse error: nesting
+depth limit of 1000 exceeded. After parsing, every expression tree may
+be at most 10000 levels deep, measured without recursion. Deeper trees,
+which flat syntax such as long string literals, operator chains and
+applications can build, fail with Parse error: expression depth limit of
+10000 exceeded, and operator chains of 10000 or more operands are
+rejected the same way. Nesting inside patterns, type annotations and
+block comments is not counted.
+
 ## Arithmetic
 
 Integer arithmetic on the surface evaluator is checked. Overflow is
