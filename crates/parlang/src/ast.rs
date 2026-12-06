@@ -627,6 +627,24 @@ fn fmt_record(f: &mut fmt::Formatter, fields: &[(String, Expr)]) -> fmt::Result 
     write!(f, "}}")
 }
 
+/// Write one constructor argument preceded by a space. A constructor applied
+/// to arguments and a negative number literal are parenthesised so the output
+/// re-parses as a single argument; every other expression is atomic or prints
+/// its own delimiters.
+fn fmt_constructor_arg(f: &mut fmt::Formatter, arg: &Expr) -> fmt::Result {
+    let needs_parens = match arg {
+        Expr::Constructor(_, args) => !args.is_empty(),
+        Expr::Int(n) => *n < 0,
+        Expr::Float(x) => x.is_sign_negative(),
+        _ => false,
+    };
+    if needs_parens {
+        write!(f, " ({arg})")
+    } else {
+        write!(f, " {arg}")
+    }
+}
+
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -689,7 +707,7 @@ impl fmt::Display for Expr {
             Expr::Constructor(name, args) => {
                 write!(f, "{name}")?;
                 for arg in args {
-                    write!(f, " {arg}")?;
+                    fmt_constructor_arg(f, arg)?;
                 }
                 Ok(())
             }
@@ -1131,6 +1149,33 @@ mod tests {
         let op = BinOp::Add;
         let cloned = op;
         assert_eq!(op, cloned);
+    }
+
+    #[test]
+    fn test_display_constructor_parenthesises_compound_args() {
+        let some = |arg: Expr| Expr::Constructor("Some".to_string(), vec![arg]);
+        assert_eq!(some(some(Expr::Int(1))).to_string(), "Some (Some 1)");
+        assert_eq!(some(Expr::Int(-1)).to_string(), "Some (-1)");
+        assert_eq!(some(Expr::Float(-2.5)).to_string(), "Some (-2.5)");
+        let none = Expr::Constructor("None".to_string(), vec![]);
+        assert_eq!(some(none).to_string(), "Some None");
+        assert_eq!(some(Expr::Var("x".to_string())).to_string(), "Some x");
+    }
+
+    #[test]
+    fn test_display_constructor_round_trips_through_the_parser() {
+        let sources = [
+            "Some (Some 1)",
+            "Cons 'a' (Cons 'b' Nil)",
+            "Pair (Some 1) (Some (Some 2))",
+        ];
+        for source in sources {
+            let parsed = crate::parser::parse_expr(source).expect("constructor source parses");
+            assert_eq!(parsed.to_string(), source);
+            let reparsed =
+                crate::parser::parse_expr(&parsed.to_string()).expect("display output parses");
+            assert_eq!(reparsed, parsed);
+        }
     }
 
     // Test Display implementation for Expr
