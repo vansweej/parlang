@@ -233,9 +233,10 @@ flowchart TD
 Parse errors are plain `String` values. There is no dedicated `ParseError`
 type. An error from combine's `easy_parse` is formatted as
 `Parse error: <err>`. Input left over after an expression produces
-`Unexpected input after expression: ...`. The CLI and the REPL add their
-own `Parse error:` prefix, so users currently see the prefix twice for
-syntax errors.
+`Parse error: Unexpected input after expression: ...`. The `Parse error: `
+prefix is added once, by the parser; combine's own message then begins
+`Parse error at <position>`. The CLI, the REPL and `parlang-driver` print
+the message unchanged.
 
 ## Implementation Notes
 

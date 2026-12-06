@@ -1,4 +1,4 @@
-//! `parlang-core` — the `ParLang` compiler core (Arc B IR + Arc C VM).
+//! `parlang-core` — the `ParLang` compiler core: the Core IR and its CEK machine.
 //!
 //! Defines the small-Core [`Term`] IR (Arc B): an explicitly typed,
 //! System-F-style calculus with type abstraction and application
@@ -13,8 +13,8 @@
 //! ADR 0002's `Cons`/`Nil` encoding (see `docs/adr/0004-core-char-and-strings.md`).
 //! The evaluation model is
 //! specified in `docs/CORE_OPERATIONAL_SEMANTICS.md` and
-//! `docs/adr/0001-arc-c-eval-model.md`. No other workspace crate depends on
-//! this crate yet; the surface-to-Core elaborator lands in roadmap slice 7.
+//! `docs/adr/0001-arc-c-eval-model.md`. The `parlang` crate's elaborator
+//! (`crates/parlang/src/elaborate.rs`) translates surface programs into this IR.
 
 pub mod base_type;
 pub mod kind;

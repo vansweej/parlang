@@ -62,8 +62,8 @@ Other modes use their own spellings:
 - `trace` and `kernel-check`: the file-mode prefixes for reading,
   parsing, modules, types and dictionaries, the lowercase Core prefixes,
   and their own `trace error: ` or `kernel-check error: `.
-- `parlang-driver`: `error: cannot read`, `parse error: ` (which doubles
-  the parser's own `Parse error: `) and `eval error: `; other stage
+- `parlang-driver`: `error: cannot read`, the parser's own `Parse error: `
+  and `eval error: `; other stage
   messages keep their usual lowercase prefixes.
 
 With no file argument, `parlang` starts the REPL instead.
@@ -80,12 +80,14 @@ spelling. `parlang-driver` does not demangle them.
 
 ## Parse Errors
 
-Parse errors are plain strings. A syntax error prints the prefix twice,
-because the CLI adds `Parse error: ` to a parser message that already starts
-with it. This doubled prefix is a known quirk:
+Parse errors are plain strings. The `Parse error: ` prefix is added once,
+by the parser; the CLI, the REPL and `parlang-driver` print the message
+unchanged. For a syntax error, combine's own message then begins
+`Parse error at <position>`:
 
 ```text
-Parse error: Parse error: ...
+Parse error: Parse error at <position>
+...
 ```
 
 Trailing input after a complete program is reported like this:

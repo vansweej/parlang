@@ -18,7 +18,7 @@
 /// # Expression Types
 ///
 /// The language supports:
-/// - Literals: `Lit(Literal)`
+/// - Literals: `Int(i64)`, `Bool(bool)`, `Char(char)`, `Float(f64)`
 /// - Variables: `Var(String)`
 /// - Functions: `Fun(param, body)`
 /// - Applications: `App(func, arg)`
@@ -31,9 +31,9 @@
 /// - Tuples: `Tuple(elements)`
 /// - Tuple projection: `TupleProj(tuple, index)`
 /// - Records: `Record(fields)`
-/// - Record access: `RecordAccess(record, field)`
+/// - Field access: `FieldAccess(record, field)`
 /// - Type aliases: `TypeAlias(name, type_expr, body)`
-/// - Sum types: `SumType(name, params, constructors, body)`
+/// - Data types: `TypeDef { name, type_params, constructors, body }`
 /// - Constructors: `Constructor(name, args)`
 ///
 /// # Pattern Matching
