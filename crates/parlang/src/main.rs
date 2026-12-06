@@ -112,10 +112,9 @@ impl ReplState {
         };
         let response = ReplResponse {
             type_line: response.type_line.map(|line| next.demangle(&line)),
-            outcome: response
-                .outcome
-                .map(|text| next.demangle(&text))
-                .map_err(|text| next.demangle(&text)),
+            // The value text is printed as computed: derived `Show` already
+            // prints source names, and a string result may spell a mangled name.
+            outcome: response.outcome.map_err(|text| next.demangle(&text)),
         };
         if response.outcome.is_ok() {
             self.session = next;
@@ -214,32 +213,38 @@ enum Commands {
 
 /// Kernel-check function `name` in `file`, returning the verdict or the error text.
 fn run_kernel_check(file: &str, name: &str) -> Result<String, String> {
-    with_file_program(file, |program| {
+    with_file_program(file, true, |program| {
         parlang::pipeline::kernel_check(program, name)
     })
 }
 
 /// Trace `file` on the Core machine, returning the trace text or the error line.
 fn run_trace(file: &str, fuel: usize, raw: bool) -> Result<String, String> {
-    with_file_program(file, |program| {
+    with_file_program(file, true, |program| {
         parlang::pipeline::trace_core(program, fuel, raw)
     })
 }
 
 /// Read `file`, link it with its imports and the implicit prelude (a program
 /// that uses nothing from either comes out exactly as parsed) and run
-/// `action` on the program. Renamed names in the text
-/// `action` returns (output and errors alike) are demangled.
+/// `action` on the program. Renamed names in error text are always
+/// demangled; the text `action` returns is demangled only when
+/// `demangle_output` is set (dumps, traces and kernel-check verdicts), never
+/// for a program's result value, which may spell such a name in a string.
 fn with_file_program(
     file: &str,
+    demangle_output: bool,
     action: impl FnOnce(&Program) -> Result<String, String>,
 ) -> Result<String, String> {
     let contents =
         fs::read_to_string(file).map_err(|e| format!("Failed to read file '{file}': {e}"))?;
     if let Some(linked) = parlang::pipeline::link_file_imports(Path::new(file), &contents)? {
-        action(&linked.program)
-            .map(|text| linked.demangle(&text))
-            .map_err(|text| linked.demangle(&text))
+        let output = action(&linked.program).map_err(|text| linked.demangle(&text))?;
+        if demangle_output {
+            Ok(linked.demangle(&output))
+        } else {
+            Ok(output)
+        }
     } else {
         let program = parse_program(&contents)?;
         action(&program)
@@ -259,7 +264,10 @@ fn wants_repl(cli: &Cli) -> bool {
 /// Run file mode for `filename`: dump, Core evaluation, or type check plus
 /// surface evaluation, returning the exact stdout text or the stderr line.
 fn run_file(cli: &Cli, filename: &str) -> Result<String, String> {
-    with_file_program(filename, |program| run_program(cli, program))
+    let demangle_output = cli.dump || cli.dump_dot;
+    with_file_program(filename, demangle_output, |program| {
+        run_program(cli, program)
+    })
 }
 
 /// File mode on a parsed (and linked) `program`.
@@ -721,6 +729,26 @@ mod tests {
             "{err}"
         );
         assert!(!err.contains('#'), "{err}");
+    }
+
+    #[test]
+    fn result_values_are_not_demangled() {
+        let lib = "let f = fun x -> x + 1;";
+        let main = "import \"lib.par\";\nlet f = fun x -> x;\n\"#lib.f\"";
+        let files = [("lib.par", lib), ("main.par", main)];
+        let expected = Ok("\"#lib.f\"\n".to_string());
+        assert_eq!(run_modules("verbatim_value", &files, &["MAIN"]), expected);
+        let core = run_modules("verbatim_value_core", &files, &["MAIN", "--core"]);
+        assert_eq!(core, expected);
+    }
+
+    #[test]
+    fn repl_values_of_prelude_constructors_show_source_names() {
+        for mut state in [ReplState::new(), ReplState::new_core()] {
+            let out = state.eval_input("Some 1").outcome;
+            assert!(matches!(&out, Ok(text) if !text.contains('#')), "{out:?}");
+            assert_eq!(out, Ok("Some 1".to_string()));
+        }
     }
 
     #[test]

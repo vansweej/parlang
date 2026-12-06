@@ -61,37 +61,32 @@ enum Stage {
     Lint,
 }
 
-/// Dump `program` at the chosen `stage`, as DOT when `dot` is set.
+/// Dump the loaded program at the chosen `stage`, as DOT when `dot` is set.
 ///
 /// Runs `typecheck_program_typed` for the `typed` stage; a type error prints
-/// `type error: <e>` to stderr and returns a failing `ExitCode`.
-fn run_dump(program: &parlang::Program, stage: Stage, dot: bool) -> ExitCode {
-    match stage {
-        Stage::Parsed => {
-            if dot {
-                println!("{}", parlang::program_to_dot(program));
-            } else {
-                println!("{program}");
-            }
-            ExitCode::SUCCESS
-        }
-        Stage::Typed => match parlang::typecheck_program_typed(program) {
-            Ok(typed) => {
+/// `type error: <e>` to stderr and returns a failing `ExitCode`. Renamed
+/// names in the dump and in errors are demangled.
+fn run_dump(loaded: &Loaded, stage: Stage, dot: bool) -> ExitCode {
+    let program = loaded.program();
+    let outcome = match stage {
+        Stage::Parsed => Ok(if dot {
+            format!("{}\n", parlang::program_to_dot(program))
+        } else {
+            format!("{program}\n")
+        }),
+        Stage::Typed => parlang::typecheck_program_typed(program)
+            .map_err(|e| format!("type error: {e}"))
+            .map(|typed| {
                 if dot {
-                    println!("{}", parlang::typed_program_to_dot(&typed));
+                    format!("{}\n", parlang::typed_program_to_dot(&typed))
                 } else {
-                    print!("{}", parlang::typed_program_to_text(&typed));
+                    parlang::typed_program_to_text(&typed)
                 }
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("type error: {e}");
-                ExitCode::FAILURE
-            }
-        },
-        Stage::Core => print_outcome(parlang::pipeline::dump_core(program, dot)),
-        Stage::Lint => print_outcome(parlang::pipeline::dump_lint(program, dot)),
-    }
+            }),
+        Stage::Core => parlang::pipeline::dump_core(program, dot),
+        Stage::Lint => parlang::pipeline::dump_lint(program, dot),
+    };
+    print_outcome(loaded.demangle_outcome(outcome))
 }
 
 /// Print a pipeline `outcome`: `Ok` text to stdout, `Err` message to stderr with a failing code.
@@ -108,26 +103,59 @@ fn print_outcome(outcome: Result<String, String>) -> ExitCode {
     }
 }
 
+/// A loaded program: parsed as is, or linked with its imports.
+enum Loaded {
+    /// A file without imports, exactly as parsed.
+    Plain(parlang::Program),
+    /// A file linked with its imports and the implicit prelude.
+    Linked(parlang::modules::Linked),
+}
+
+impl Loaded {
+    /// The program to run.
+    fn program(&self) -> &parlang::Program {
+        match self {
+            Self::Plain(program) => program,
+            Self::Linked(linked) => &linked.program,
+        }
+    }
+
+    /// `text` with renamed names shown in their source spelling.
+    fn demangle(&self, text: &str) -> String {
+        match self {
+            Self::Plain(_) => text.to_string(),
+            Self::Linked(linked) => linked.demangle(text),
+        }
+    }
+
+    /// `outcome` with both its text and its error demangled, for dumps and
+    /// traces (never for a program's result value).
+    fn demangle_outcome(&self, outcome: Result<String, String>) -> Result<String, String> {
+        outcome
+            .map(|text| self.demangle(&text))
+            .map_err(|text| self.demangle(&text))
+    }
+}
+
 /// Read and parse the `.par` file at `path`, linking its imports (a file
 /// without imports parses exactly as before), returning the user-facing
 /// error on failure.
-fn load_program(path: &std::path::Path) -> Result<parlang::Program, String> {
+fn load_program(path: &std::path::Path) -> Result<Loaded, String> {
     let source = fs::read_to_string(path)
         .map_err(|err| format!("error: cannot read {}: {err}", path.display()))?;
     if let Some(linked) = parlang::pipeline::link_file_imports(path, &source)? {
-        return Ok(linked.program);
+        return Ok(Loaded::Linked(linked));
     }
-    parlang::parse_program(&source)
+    parlang::parse_program(&source).map(Loaded::Plain)
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
     if let Some(Commands::Trace { path, fuel, raw }) = &cli.command {
-        return print_outcome(
-            load_program(path)
-                .and_then(|program| parlang::pipeline::trace_core(&program, *fuel, *raw)),
-        );
+        return print_outcome(load_program(path).and_then(|loaded| {
+            loaded.demangle_outcome(parlang::pipeline::trace_core(loaded.program(), *fuel, *raw))
+        }));
     }
 
     // Defensive: clap's `required = true` on `path` (negated only by a subcommand)
@@ -137,8 +165,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let program = match load_program(path) {
-        Ok(program) => program,
+    let loaded = match load_program(path) {
+        Ok(loaded) => loaded,
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::FAILURE;
@@ -147,17 +175,19 @@ fn main() -> ExitCode {
 
     if cli.dump || cli.dump_dot {
         let stage = cli.stage.unwrap_or(Stage::Parsed);
-        return run_dump(&program, stage, cli.dump_dot);
+        return run_dump(&loaded, stage, cli.dump_dot);
     }
 
     if cli.core {
-        return print_outcome(parlang::pipeline::run_core(&program));
+        // The result value is printed as computed; only errors are demangled.
+        let outcome = parlang::pipeline::run_core(loaded.program());
+        return print_outcome(outcome.map_err(|message| loaded.demangle(&message)));
     }
 
-    let (program, shown) = match parlang::pipeline::prepare_surface(&program) {
+    let (program, shown) = match parlang::pipeline::prepare_surface(loaded.program()) {
         Ok(prepared) => prepared,
         Err(message) => {
-            eprintln!("{message}");
+            eprintln!("{}", loaded.demangle(&message));
             return ExitCode::FAILURE;
         }
     };
@@ -174,7 +204,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Err(error)) => {
-            eprintln!("{error}");
+            eprintln!("{}", loaded.demangle(&error));
             ExitCode::FAILURE
         }
         Err(error) => {

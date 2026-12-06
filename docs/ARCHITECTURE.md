@@ -112,8 +112,8 @@ so the evaluators print values the same way.
 The shared drivers live in `crates/parlang/src/pipeline.rs`. The
 `parlang-driver` binary takes a path, `--dump`/`--dump-dot` with `--stage`,
 `--core`, and a `trace` subcommand (`--fuel`, default 10000, and `--raw`). It
-dispatches like file mode in `main.rs`, but has no REPL and no kernel-check,
-and it does not demangle linked names. See [CLI_AND_REPL](CLI_AND_REPL.md).
+dispatches like file mode in `main.rs`, but has no REPL and no kernel-check.
+See [CLI_AND_REPL](CLI_AND_REPL.md).
 
 ## Source Map
 
