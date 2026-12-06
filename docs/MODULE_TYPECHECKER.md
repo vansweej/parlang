@@ -304,7 +304,7 @@ In file mode and in the Core REPL, messages are prefixed with
 | 13 | `TupleExpected` | Expected tuple type, got {got} |
 | 14 | `UnknownConstructor` | Unknown constructor: {n} |
 | 15 | `TypeConstructorArityMismatch` | Type constructor '{n}' expects {e} type arguments, ... |
-| 16 | `TypeAliasInDataPayload` | Type alias in data payload is not supported yet: {n} |
+| 16 | `TypeAliasInDataPayload` | Type alias cannot be applied in a data payload: {n} |
 | 17 | `KindMismatch` | Kind mismatch for {ty}: expected kind {e}, found {f} |
 | 18 | `NonExhaustiveMatch` | Non-exhaustive match: missing {a, b} |
 | 19 | `NoInstance` | no instance for {c} |
