@@ -160,7 +160,8 @@ pub struct Linked {
 
 impl Linked {
     /// `text` with every renamed name `#<module>.<name>` shown as
-    /// `<module>.<name>`, for messages and output meant for people. Longer
+    /// `<module>.<name>`, for messages, dumps and traces meant for people
+    /// (not for program result values, which may spell such a name). Longer
     /// names are replaced first, so `#lib.Tree` never loses its tail to
     /// `#lib.T`.
     pub fn demangle(&self, text: &str) -> String {
