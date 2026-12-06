@@ -37,7 +37,7 @@ pub mod error;
 pub use error::{BuildError, BuildResult};
 
 pub mod eval;
-pub use eval::{eval, Environment, EvalError, EvalResult, Value};
+pub use eval::{eval, eval_with_fuel, Environment, EvalError, EvalResult, Value};
 pub mod machine;
 pub mod readback;
 pub mod value_display;
