@@ -393,6 +393,37 @@ fn trace_raw_arithmetic() {
 }
 
 #[test]
+fn deeply_nested_input_runs_on_the_evaluator_stack() {
+    let source = format!("{}1{}", "(1 + ".repeat(2000), ")".repeat(2000));
+    for (tag, args) in [("deep_surface", &[][..]), ("deep_core", &["--core"][..])] {
+        let output = run_driver_on_source(tag, &source, args);
+        assert!(
+            output.status.success(),
+            "{tag}: stderr was: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("stdout is valid utf-8");
+        assert_eq!(stdout.trim(), "2001", "{tag}");
+    }
+}
+
+/// Writes `source` to a pid-unique temp file tagged `tag`, runs the driver
+/// with `args` followed by that path, then removes the file.
+fn run_driver_on_source(tag: &str, source: &str, args: &[&str]) -> std::process::Output {
+    let name = format!("parlang_driver_{}_{tag}.par", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, source).expect("write temp program");
+    let output = Command::cargo_bin("parlang-driver")
+        .expect("driver binary should be built")
+        .args(args)
+        .arg(&path)
+        .output()
+        .expect("driver should run");
+    let _ = std::fs::remove_file(&path);
+    output
+}
+
+#[test]
 fn trace_step_limit() {
     let output = run_driver(&["trace", "--fuel", "1"], "arithmetic.par");
     assert!(!output.status.success());

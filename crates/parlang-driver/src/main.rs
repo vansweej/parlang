@@ -151,7 +151,21 @@ fn load_program(path: &std::path::Path) -> Result<Loaded, String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Every front-end pass recurses on the input's nesting depth, so the
+    // whole run gets the evaluator stack instead of the 8 MiB main thread.
+    match parlang::run_on_evaluator_stack(move || run_cli(&cli)) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
+/// Runs the driver for the parsed `cli`: trace, load, dump, Core or surface
+/// evaluation. Called on the evaluator stack by `main`; prints its own output
+/// and returns the process exit code.
+fn run_cli(cli: &Cli) -> ExitCode {
     if let Some(Commands::Trace { path, fuel, raw }) = &cli.command {
         return print_outcome(load_program(path).and_then(|loaded| {
             loaded.demangle_outcome(parlang::pipeline::trace_core(loaded.program(), *fuel, *raw))
