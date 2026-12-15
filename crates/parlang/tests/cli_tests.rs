@@ -74,11 +74,24 @@ fn calibration_nesting_at_the_parser_limit_runs() {
 
 #[test]
 fn calibration_long_string_literal_runs() {
-    let source = format!("\"{}\"", "a".repeat(3_000));
+    // Bound, not printed: showing a long String is quadratic (see SECURITY.md).
+    let source = format!("let s = \"{}\" in 1", "a".repeat(3_000));
     for args in [&[][..], &["--core"][..]] {
         let output = run_cli_on_source("calib-string", &source, args);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{args:?}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+    }
+}
+
+#[test]
+fn string_literal_past_the_eval_depth_limit_runs() {
+    let source = format!("let s = \"{}\" in 1", "a".repeat(5_000));
+    for args in [&[][..], &["--core"][..]] {
+        let output = run_cli_on_source("long-string", &source, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
     }
 }
 

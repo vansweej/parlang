@@ -1077,15 +1077,47 @@ fn eval_show_prim(
 
 /// Evaluate a sum-type constructor application (extracted from `eval` to
 /// keep its line count down).
+///
+/// A right-nested spine such as the `Cons` chain of a string literal is
+/// walked iteratively: each node is checked, its leading arguments are
+/// evaluated one level deeper, its last argument is the next node at the
+/// same depth, and the values are assembled bottom-up. Every nested node
+/// still spends one step and is checked like the outermost one.
 fn eval_constructor(
     ctor_name: &str,
     args: &[Expr],
     env: &Environment,
     depth: usize,
 ) -> Result<Value, EvalError> {
-    if let Some(value) = eval_show_prim(ctor_name, args, env, depth)? {
-        return Ok(value);
-    }
+    let mut spine: Vec<(&str, Vec<Value>)> = Vec::new();
+    let mut name = ctor_name;
+    let mut node_args = args;
+    let innermost = loop {
+        if let Some(value) = eval_show_prim(name, node_args, env, depth)? {
+            break value;
+        }
+        check_constructor(name, node_args.len(), env)?;
+        let Some((Expr::Constructor(next_name, next_args), leading)) = node_args.split_last()
+        else {
+            break Value::Variant(name.to_string(), eval_ctor_args(node_args, env, depth)?);
+        };
+        spine.push((name, eval_ctor_args(leading, env, depth)?));
+        spend_step()?;
+        name = next_name.as_str();
+        node_args = next_args.as_slice();
+    };
+    Ok(spine
+        .into_iter()
+        .rev()
+        .fold(innermost, |tail, (outer, mut values)| {
+            values.push(tail);
+            Value::Variant(outer.to_string(), values)
+        }))
+}
+
+/// Look up the constructor `ctor_name`, then the built-in `Ordering`
+/// constructors, and check that it is applied to `given` arguments.
+fn check_constructor(ctor_name: &str, given: usize, env: &Environment) -> Result<(), EvalError> {
     // Look up constructor info, then the built-in `Ordering` constructors
     let ctor_info = env
         .lookup_constructor(ctor_name)
@@ -1094,21 +1126,22 @@ fn eval_constructor(
         .ok_or_else(|| EvalError::UnknownConstructor(ctor_name.to_string()))?;
 
     // Check arity
-    if args.len() != ctor_info.arity {
+    if given != ctor_info.arity {
         return Err(EvalError::ConstructorArityMismatch(
             ctor_name.to_string(),
             ctor_info.arity,
-            args.len(),
+            given,
         ));
     }
 
-    // Evaluate all arguments
-    let mut values = Vec::new();
-    for arg in args {
-        values.push(eval_inner(arg, env, depth + 1)?);
-    }
+    Ok(())
+}
 
-    Ok(Value::Variant(ctor_name.to_string(), values))
+/// Evaluate constructor arguments left to right, one level deeper.
+fn eval_ctor_args(args: &[Expr], env: &Environment, depth: usize) -> Result<Vec<Value>, EvalError> {
+    args.iter()
+        .map(|arg| eval_inner(arg, env, depth + 1))
+        .collect()
 }
 
 /// Evaluate `rec name -> body`, producing a recursive closure (extracted
@@ -1563,6 +1596,32 @@ mod tests {
     /// Parses `src` as a program for the step-limit tests.
     fn fuel_program(src: &str) -> Program {
         crate::parser::parse_program(src).expect("step-limit test program parses")
+    }
+
+    #[test]
+    fn long_string_literal_evaluates_past_the_depth_limit() {
+        let src = format!(
+            "data List a = Nil | Cons a (List a);\n\"{}\"",
+            "x".repeat(5_000)
+        );
+        let counted = run_on_evaluator_stack(move || {
+            let program = fuel_program(&src);
+            let mut node =
+                eval_program(&program, &Environment::new()).map_err(|error| error.to_string())?;
+            let mut length = 0_usize;
+            while let Value::Variant(name, mut fields) = node {
+                if name != "Cons" {
+                    break;
+                }
+                node = fields
+                    .pop()
+                    .ok_or_else(|| "Cons without a tail".to_string())?;
+                length += 1;
+            }
+            Ok::<usize, String>(length)
+        })
+        .expect("the evaluator worker runs");
+        assert_eq!(counted, Ok(5_000));
     }
 
     #[test]

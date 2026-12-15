@@ -160,7 +160,10 @@ The unreachable variants guard direct library use on unchecked ASTs.
 ## Limits
 
 - Depth guard: eval_inner returns RecursionLimit past DEFAULT_MAX_EVAL_DEPTH
-  (4000). Tests can lower it. Tail calls do not add depth.
+  (4000). Tests can lower it. Tail calls do not add depth, and neither
+  does the last argument of a constructor: eval_constructor walks a
+  right-nested constructor spine (such as the Cons chain of a string
+  literal) iteratively and builds the values bottom-up.
 - Step budget: eval_program_with_fuel and eval_program_with_env_and_fuel
   install an opt-in thread-local budget; each eval_inner entry and each
   eval_with_tco iteration spends one step, and StepLimit is returned when
