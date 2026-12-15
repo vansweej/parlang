@@ -5,8 +5,8 @@
 //! Every `Show` dictionary record holds `show` and then the hidden field
 //! `$showList : List a -> String` (the Haskell `showList` trick), which no
 //! program can name. The built-in dictionaries are typed `let`s built here
-//! from the reserved text primitives `$show_len`, `$show_at`,
-//! `$show_str_len` and `$show_str_at`, so both evaluators run the same
+//! from the reserved primitives `$show_len` and `$show_at` (base values)
+//! and `$show_string` (whole strings), so both evaluators run the same
 //! code: erasure binds them like user instance dictionaries, and Core
 //! elaboration registers `$Dict_Show` from the synthetic `Show` class
 //! declaration placed before them. The `Char` instance renders a list as a
@@ -478,26 +478,19 @@ impl Strings {
     }
 
     /// The `$showList` of the built-in `Char` instance: the string literal
-    /// form, a double quote, then each char escaped by `$show_str_len` and
-    /// `$show_str_at`, then a closing double quote.
+    /// form `fun $xs -> $show_string "\"" $xs`. The native primitive quotes
+    /// and escapes the whole string in one linear step and builds its result
+    /// with the constructor names of the one-char string `"\""`.
     fn string_list(&self) -> TypedExpr {
         let string_ty = self.string();
-        let walker_ty = fun_ty(string_ty.clone(), string_ty.clone());
-        let rest = app(var("$walk", walker_ty), var("$cs", string_ty.clone()));
-        let escaped = self.text_loop(
-            "$show_str_len",
-            "$show_str_at",
-            &var("$c", Type::Char),
-            rest,
+        let shown = node(
+            TypedExprKind::Constructor(
+                parlang_core::show_text::SHOW_STRING.to_string(),
+                vec![self.text("\""), var("$xs", string_ty.clone())],
+            ),
+            string_ty.clone(),
         );
-        let arms = vec![
-            self.nil_arm(Type::Char, self.text("\"")),
-            self.cons_arm(Type::Char, "$c", "$cs", escaped),
-        ];
-        let walker_body = match_on(var("$ys", string_ty.clone()), arms, string_ty.clone());
-        let walker = rec("$walk", fun("$ys", string_ty.clone(), walker_body));
-        let quoted = self.cons(char_lit('"'), app(walker, var("$xs", string_ty.clone())));
-        fun("$xs", string_ty, quoted)
+        fun("$xs", string_ty, shown)
     }
 
     /// The `let` of the built-in `Show` dictionary `name`: a record of
