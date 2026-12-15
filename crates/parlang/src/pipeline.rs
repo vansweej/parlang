@@ -792,6 +792,30 @@ mod tests {
     }
 
     #[test]
+    fn strings_show_natively_on_both_evaluators() {
+        use crate::typed_ast::{TypedExpr, TypedExprKind};
+        use crate::types::Type as SurfaceType;
+        assert_eq!(
+            string_result(&translated_show("let s : List Char = \"\";\nshow s")),
+            "\"\""
+        );
+        let chars = ['a', '"', '\\', '\n', '\t', '\r', '\'']
+            .into_iter()
+            .map(|c| TypedExpr {
+                kind: TypedExprKind::Char(c),
+                ty: SurfaceType::Char,
+            })
+            .collect();
+        let escaped = with_show_list(
+            translated_show("show 'x'"),
+            "$dict_Show_Char",
+            &SurfaceType::Char,
+            chars,
+        );
+        assert_eq!(string_result(&escaped), "\"a\\\"\\\\\\n\\t\\r'\"");
+    }
+
+    #[test]
     fn tuples_and_records_show_on_both_evaluators() {
         let cases = [
             ("show (1, true)", "(1, true)"),

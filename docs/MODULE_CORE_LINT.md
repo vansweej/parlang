@@ -8,7 +8,8 @@ no unification**: every `Term` node either carries enough type annotation to
 synthesize its type directly (`Lam`, `LetRec`, `Con`'s explicit type
 arguments), or its type is wholly determined by the synthesized types of its
 children (`App`, `Let`, `If`/arithmetic/`eq` primitives, the show
-primitives `$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`,
+primitives `$show_len`, `$show_at`, `$show_str_len`, `$show_str_at` and
+`$show_string`,
 `TyLam`/`TyApp`, `Case`). This is possible only because slice 6 made Core
 explicitly typed
 (ADR 0007); Lint would otherwise have to re-derive the information inference
@@ -95,9 +96,10 @@ default case.
   (`NotAForall` otherwise); `ty` must be well-formed; the result is
   `body.subst(a, ty)` (capture-avoiding substitution, ADR 0005's named-binder
   `subst`, not a De Bruijn shift).
-- **Primitives via `Con`** (the 11 reserved names in `RESERVED_PRIMS` in
+- **Primitives via `Con`** (the 12 reserved names in `RESERVED_PRIMS` in
   `crates/parlang-core/src/lint.rs`: `if`, `+`, `-`, `*`, `/`, `<`, `eq`,
-  `$show_len`, `$show_at`, `$show_str_len`, `$show_str_at`; `synth_con`
+  `$show_len`, `$show_at`, `$show_str_len`, `$show_str_at`,
+  `$show_string`; `synth_con`
   sends them to `synth_prim`, and a non-reserved `Con` name goes through
   the data-constructor rule instead). A wrong argument count is
   `PrimArgCount` (`primitive {prim}: expected {n} arguments, found {m}`):
@@ -118,6 +120,9 @@ default case.
     `$show_at v i` is `Char`, where `v` is `Int`, `Float` or `Char` and `i`
     is `Int`. `$show_str_len c` is `Int` and `$show_str_at c i` is `Char`,
     where `c` is `Char` and `i` is `Int`.
+  - `$show_string q xs` (checked by `synth_show_string`): exactly 2 args;
+    `q` must have a `List Char` shape (a type applied to `Char`) and `xs`
+    the same type, which is the result type; otherwise `PrimArgMismatch`.
 - **Data `Con(name, ty_args, args)`** (non-reserved `name`): `name` must be a
   registered constructor (`UnknownConstructor` otherwise), owned by a
   registered data type (`UnknownType` otherwise); `ty_args` must match the

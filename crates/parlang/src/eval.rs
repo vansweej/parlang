@@ -1026,7 +1026,8 @@ fn builtin_constructor(name: &str) -> Option<ConstructorInfo> {
 /// produce them). `$show_len v` and `$show_at v i` give the length and
 /// `i`-th char of the `show` text of an `Int`, `Float` or `Char`;
 /// `$show_str_len c` and `$show_str_at c i` cover `c` escaped inside a
-/// shown string. Mirrors the Core machine. Returns `Ok(None)` for any other
+/// shown string; `$show_string q xs` shows a whole string (see
+/// `eval_show_string`). Mirrors the Core machine. Returns `Ok(None)` for any other
 /// constructor name.
 fn eval_show_prim(
     name: &str,
@@ -1034,6 +1035,9 @@ fn eval_show_prim(
     env: &Environment,
     depth: usize,
 ) -> Result<Option<Value>, EvalError> {
+    if name == parlang_core::show_text::SHOW_STRING {
+        return eval_show_string(args, env, depth).map(Some);
+    }
     let Some((indexed, in_string)) = parlang_core::show_text::prim_shape(name) else {
         return Ok(None);
     };
@@ -1073,6 +1077,68 @@ fn eval_show_prim(
     parlang_core::show_text::text_at(&text, index)
         .map(|c| Some(Value::Char(c)))
         .ok_or_else(|| EvalError::IndexOutOfBounds(format!("{name} index {index}")))
+}
+
+/// The native string `show` primitive `$show_string q xs` (LB-6): evaluates
+/// both arguments, walks the `List Char` `xs` in a loop and returns its
+/// quoted, escaped `show` text (`parlang_core::show_text::string_text`) as a
+/// list built with the constructor names of the one-char string `q`, so
+/// showing a string is linear. Mirrors `apply_show_string` on the Core machine.
+fn eval_show_string(args: &[Expr], env: &Environment, depth: usize) -> Result<Value, EvalError> {
+    let name = parlang_core::show_text::SHOW_STRING;
+    let [quote_arg, list_arg] = args else {
+        return Err(EvalError::ConstructorArityMismatch(
+            name.to_string(),
+            2,
+            args.len(),
+        ));
+    };
+    let quote = eval_inner(quote_arg, env, depth + 1)?;
+    let (cons_name, nil_name) = show_string_names(&quote)
+        .ok_or_else(|| EvalError::TypeError(format!("{name} expects a one-char string")))?;
+    let list = eval_inner(list_arg, env, depth + 1)?;
+    let chars = show_string_chars(&list)
+        .ok_or_else(|| EvalError::TypeError(format!("{name} expects a List Char")))?;
+    let text = parlang_core::show_text::string_text(&chars);
+    Ok(text.chars().rev().fold(
+        Value::Variant(nil_name.to_string(), Vec::new()),
+        |tail, c| Value::Variant(cons_name.to_string(), vec![Value::Char(c), tail]),
+    ))
+}
+
+/// The cons and nil constructor names of the one-char string `quote`
+/// (`Cons c Nil` under any names); `None` for any other shape.
+fn show_string_names(quote: &Value) -> Option<(&str, &str)> {
+    let Value::Variant(cons_name, fields) = quote else {
+        return None;
+    };
+    match fields.as_slice() {
+        [Value::Char(_), Value::Variant(nil_name, rest)] if rest.is_empty() => {
+            Some((cons_name.as_str(), nil_name.as_str()))
+        }
+        _ => None,
+    }
+}
+
+/// The chars of the `List Char` `list`, walked in a loop: a node with fields
+/// `[Char c, tail]` continues and a node with no fields ends the walk; `None`
+/// for any other shape.
+fn show_string_chars(list: &Value) -> Option<Vec<char>> {
+    let mut chars = Vec::new();
+    let mut node = list;
+    loop {
+        let Value::Variant(_, fields) = node else {
+            return None;
+        };
+        match fields.as_slice() {
+            [] => return Some(chars),
+            [Value::Char(c), tail] => {
+                chars.push(*c);
+                node = tail;
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// Evaluate a sum-type constructor application (extracted from `eval` to
@@ -1689,6 +1755,36 @@ mod tests {
         ));
         // `$` is an operator character: source text cannot name these primitives.
         assert!(crate::parser::parse_expr("$show_len 1").is_err());
+    }
+
+    #[test]
+    fn show_string_primitive_evaluates() {
+        let chars = |text: &str| {
+            text.chars().rev().fold(
+                Value::Variant("#prelude.Nil".to_string(), Vec::new()),
+                |tail, c| Value::Variant("#prelude.Cons".to_string(), vec![Value::Char(c), tail]),
+            )
+        };
+        let env = Environment::new()
+            .extend("q".to_string(), chars("\""))
+            .extend("xs".to_string(), chars("hi\"\\\n"))
+            .extend("none".to_string(), chars(""))
+            .extend("n".to_string(), Value::Int(1));
+        let show = |names: &[&str]| {
+            let args = names
+                .iter()
+                .map(|name| Expr::Var((*name).to_string()))
+                .collect();
+            eval(&Expr::Constructor("$show_string".to_string(), args), &env)
+        };
+        assert_eq!(show(&["q", "xs"]), Ok(chars("\"hi\\\"\\\\\\n\"")));
+        assert_eq!(show(&["q", "none"]), Ok(chars("\"\"")));
+        assert!(matches!(show(&["q", "n"]), Err(EvalError::TypeError(_))));
+        assert!(matches!(show(&["n", "xs"]), Err(EvalError::TypeError(_))));
+        assert!(matches!(
+            show(&["q"]),
+            Err(EvalError::ConstructorArityMismatch(..))
+        ));
     }
 
     #[test]

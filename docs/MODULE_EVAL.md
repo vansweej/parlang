@@ -128,9 +128,13 @@ operand combination that reaches eval_binop is a TypeError.
 
 ## Show Primitives and Output
 
-The primitives $show_len, $show_at, $show_str_len and $show_str_at are
-handled by eval_show_prim. eval_constructor checks for them first. They
-use parlang_core::show_text, so the text matches the Core machine.
+The primitives $show_len, $show_at, $show_str_len, $show_str_at and
+$show_string are handled by eval_show_prim. eval_constructor checks for
+them first. They use parlang_core::show_text, so the text matches the
+Core machine. $show_string q xs (eval_show_string) shows a whole string:
+it walks the List Char xs in a loop and builds the quoted, escaped text
+with the constructor names of the one-char string q, so String show is
+linear.
 
 Printing is done by output.rs. surface_output prints the result.
 prints_natively decides whether a value is printed directly or decoded

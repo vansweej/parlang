@@ -747,6 +747,7 @@ pub(crate) const RESERVED_PRIMS: &[&str] = &[
     "$show_at",
     "$show_str_len",
     "$show_str_at",
+    "$show_string",
 ];
 
 fn synth_con(
@@ -796,6 +797,7 @@ fn synth_prim(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, Lint
         "+" | "-" | "*" | "/" => synth_arith(env, name, args),
         "<" => synth_lt(env, name, args),
         "$show_len" | "$show_at" | "$show_str_len" | "$show_str_at" => synth_show(env, name, args),
+        "$show_string" => synth_show_string(env, name, args),
         "eq" => {
             if args.len() != 2 {
                 return Err(LintError::PrimArgCount {
@@ -871,6 +873,41 @@ fn synth_show(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, Lint
         });
     }
     Ok(Type::Base(BaseType::Char))
+}
+
+/// Types the native string `show` primitive `$show_string q xs` (LB-6):
+/// `q` must have a `List Char` shape (a type applied to `Char`), and `xs`
+/// must have the same type, which is also the result type.
+fn synth_show_string(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, LintError> {
+    use crate::base_type::BaseType;
+    let [quote, list] = args else {
+        return Err(LintError::PrimArgCount {
+            prim: name.to_string(),
+            expected: 2,
+            found: args.len(),
+        });
+    };
+    let quote_ty = synth(env, quote)?;
+    let char_list = matches!(&quote_ty, Type::App(_, arg) if **arg == Type::Base(BaseType::Char));
+    if !char_list {
+        return Err(LintError::PrimArgMismatch {
+            prim: name.to_string(),
+            expected: Type::App(
+                Box::new(Type::Con("List".to_string())),
+                Box::new(Type::Base(BaseType::Char)),
+            ),
+            found: quote_ty,
+        });
+    }
+    let list_ty = synth(env, list)?;
+    if !list_ty.alpha_eq(&quote_ty) {
+        return Err(LintError::PrimArgMismatch {
+            prim: name.to_string(),
+            expected: quote_ty,
+            found: list_ty,
+        });
+    }
+    Ok(quote_ty)
 }
 
 /// Types `+`, `-`, `*`, `/`: both operands `Int` or both `Float`; the result
@@ -1403,6 +1440,27 @@ mod tests {
         let bad_str = lint(&con("$show_str_len", vec![int(1)])?, &env);
         assert!(matches!(bad_str, Err(LintError::PrimArgMismatch { .. })));
         let bad_count = lint(&con("$show_at", vec![int(1)])?, &env);
+        assert!(matches!(bad_count, Err(LintError::PrimArgCount { .. })));
+        Ok(())
+    }
+
+    #[test]
+    fn show_string_primitive_lints() -> Result<(), Box<dyn std::error::Error>> {
+        let env = list_env();
+        let char_ty = Type::Base(BaseType::Char);
+        let string_ty = Type::App(
+            Box::new(Type::Con("List".to_string())),
+            Box::new(char_ty.clone()),
+        );
+        let nil = con_at("Nil", vec![char_ty.clone()], vec![])?;
+        let quote = con_at("Cons", vec![char_ty], vec![char_('"'), nil.clone()])?;
+        let shown = lint(&con("$show_string", vec![quote.clone(), nil])?, &env)?;
+        assert_eq!(shown, string_ty);
+        let bad_list = lint(&con("$show_string", vec![quote.clone(), int(1)])?, &env);
+        assert!(matches!(bad_list, Err(LintError::PrimArgMismatch { .. })));
+        let bad_quote = lint(&con("$show_string", vec![int(1), quote.clone()])?, &env);
+        assert!(matches!(bad_quote, Err(LintError::PrimArgMismatch { .. })));
+        let bad_count = lint(&con("$show_string", vec![quote])?, &env);
         assert!(matches!(bad_count, Err(LintError::PrimArgCount { .. })));
         Ok(())
     }
