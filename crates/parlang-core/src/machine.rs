@@ -348,7 +348,7 @@ impl Machine {
         match name.as_str() {
             "if" => self.eval_if(args),
             "+" | "-" | "*" | "/" | "<" | "eq" | "$show_len" | "$show_at" | "$show_str_len"
-            | "$show_str_at" => self.eval_prim(name, args),
+            | "$show_str_at" | "$show_string" => self.eval_prim(name, args),
             _ => Ok(self.eval_constructor(name, args)),
         }
     }
@@ -651,6 +651,7 @@ fn apply_prim(op: &str, values: &[Value]) -> Result<Value, EvalError> {
         "<" => apply_cmp(values),
         "eq" => apply_eq(values),
         "$show_len" | "$show_at" | "$show_str_len" | "$show_str_at" => apply_show(op, values),
+        "$show_string" => apply_show_string(values),
         _ => Err(EvalError::TypeMismatch {
             expected: "primitive".to_string(),
             found: op.to_string(),
@@ -827,6 +828,67 @@ fn apply_show(op: &str, values: &[Value]) -> Result<Value, EvalError> {
     }
 }
 
+/// The native string `show` primitive `$show_string q xs` (LB-6): walks the
+/// `List Char` `xs` in a loop and returns its quoted, escaped `show` text
+/// (`crate::show_text::string_text`) as a list built with the constructor
+/// names of the one-char string `q`, in a single delta step.
+fn apply_show_string(values: &[Value]) -> Result<Value, EvalError> {
+    let [quote, list] = values else {
+        return Err(arity_error(2, values.len()));
+    };
+    let (cons_name, nil_name) =
+        show_string_names(quote).ok_or_else(|| EvalError::TypeMismatch {
+            expected: "one-char string".to_string(),
+            found: value_kind(quote).to_string(),
+        })?;
+    let chars = show_string_chars(list).ok_or_else(|| EvalError::TypeMismatch {
+        expected: "char list".to_string(),
+        found: value_kind(list).to_string(),
+    })?;
+    let text = crate::show_text::string_text(&chars);
+    Ok(text
+        .chars()
+        .rev()
+        .fold(Value::Con(nil_name.to_string(), Vec::new()), |tail, c| {
+            Value::Con(cons_name.to_string(), vec![Value::Char(c), tail])
+        }))
+}
+
+/// The cons and nil constructor names of the one-char string `quote`
+/// (`Cons c Nil` under any names); `None` for any other shape.
+fn show_string_names(quote: &Value) -> Option<(&str, &str)> {
+    let Value::Con(cons_name, fields) = quote else {
+        return None;
+    };
+    match fields.as_slice() {
+        [Value::Char(_), Value::Con(nil_name, rest)] if rest.is_empty() => {
+            Some((cons_name.as_str(), nil_name.as_str()))
+        }
+        _ => None,
+    }
+}
+
+/// The chars of the `List Char` `list`, walked in a loop: a node with fields
+/// `[Char c, tail]` continues and a node with no fields ends the walk; `None`
+/// for any other shape.
+fn show_string_chars(list: &Value) -> Option<Vec<char>> {
+    let mut chars = Vec::new();
+    let mut node = list;
+    loop {
+        let Value::Con(_, fields) = node else {
+            return None;
+        };
+        match fields.as_slice() {
+            [] => return Some(chars),
+            [Value::Char(c), tail] => {
+                chars.push(*c);
+                node = tail;
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn value_kind(value: &Value) -> &'static str {
     match value {
         Value::Int(_) => "int",
@@ -987,6 +1049,41 @@ mod tests {
         assert!(run_prim("$show_at", vec![int(7), int(1)]).is_err());
         assert!(run_prim("$show_len", vec![int(7), int(1)]).is_err());
         assert!(run_prim("$show_str_len", vec![int(7)]).is_err());
+    }
+
+    #[test]
+    fn show_string_primitive_evaluates() -> Result<(), crate::error::BuildError> {
+        use crate::builder::char_;
+        let list = |text: &str| -> Result<Term, crate::error::BuildError> {
+            let mut term = con("#prelude.Nil", vec![])?;
+            for c in text.chars().rev() {
+                term = con("#prelude.Cons", vec![char_(c), term])?;
+            }
+            Ok(term)
+        };
+        let value = |text: &str| {
+            text.chars().rev().fold(
+                Value::Con("#prelude.Nil".to_string(), Vec::new()),
+                |tail, c| Value::Con("#prelude.Cons".to_string(), vec![Value::Char(c), tail]),
+            )
+        };
+        assert_eq!(prim_arity("$show_string"), 2);
+        assert_eq!(
+            run_prim("$show_string", vec![list("\"")?, list("hi\"")?]),
+            Ok(value("\"hi\\\"\""))
+        );
+        assert_eq!(
+            run_prim("$show_string", vec![list("\"")?, list("")?]),
+            Ok(value("\"\""))
+        );
+        assert_eq!(
+            run_prim("$show_string", vec![list("\"")?, list("a\\\n\t")?]),
+            Ok(value("\"a\\\\\\n\\t\""))
+        );
+        assert!(run_prim("$show_string", vec![list("\"")?, int(1)]).is_err());
+        assert!(run_prim("$show_string", vec![int(1), list("a")?]).is_err());
+        assert!(run_prim("$show_string", vec![list("\"")?]).is_err());
+        Ok(())
     }
 
     #[test]

@@ -443,7 +443,9 @@ impl Elab {
         args: &[TypedExpr],
     ) -> Result<Term, ElabError> {
         // The built-in `Show` text primitives take no type arguments.
-        if parlang_core::show_text::prim_shape(name).is_some() {
+        if parlang_core::show_text::prim_shape(name).is_some()
+            || name == parlang_core::show_text::SHOW_STRING
+        {
             let mut values = Vec::with_capacity(args.len());
             for arg in args {
                 values.push(self.elab_expr(arg)?);
@@ -1114,6 +1116,30 @@ mod tests {
         let value =
             parlang_core::eval(&term, &parlang_core::Environment::new()).expect("evaluates");
         assert_eq!(value, parlang_core::Value::Int(2));
+    }
+
+    /// The native string `show` primitive elaborates untyped with both
+    /// arguments, like the text primitives.
+    #[test]
+    fn show_string_primitive_elaborates_untyped() {
+        let mut elab = Elab::default();
+        let char_arg = |c| TypedExpr {
+            kind: K::Char(c),
+            ty: Type::Char,
+        };
+        let prim = TypedExpr {
+            kind: K::Constructor(
+                parlang_core::show_text::SHOW_STRING.to_string(),
+                vec![char_arg('"'), char_arg('a')],
+            ),
+            ty: Type::Char,
+        };
+        let term = elab.elab_expr(&prim).expect("elaborates");
+        assert!(matches!(
+            term,
+            Term::Con(name, ty_args, args)
+                if name == "$show_string" && ty_args.is_empty() && args.len() == 2
+        ));
     }
 
     /// A binding with an `Eq` constraint needs dictionary passing, so

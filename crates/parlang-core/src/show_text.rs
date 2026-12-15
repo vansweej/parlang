@@ -3,6 +3,8 @@
 //! Both evaluators expose these through the base-typed reserved primitives
 //! `$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`; generated
 //! code builds the `List Char` result from a length and per-index chars.
+//! The string primitive `$show_string` ([`SHOW_STRING`]) instead returns the
+//! whole quoted text of a `List Char` at once (see [`string_text`]).
 
 /// The shape of a built-in `Show` text primitive: `Some((indexed, in_string))`
 /// for `$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`, where
@@ -18,6 +20,24 @@ pub fn prim_shape(name: &str) -> Option<(bool, bool)> {
         "$show_str_at" => Some((true, true)),
         _ => None,
     }
+}
+
+/// The reserved name of the native string `show` primitive
+/// `$show_string q xs`: `q` is the one-char string `"\""` whose constructor
+/// names the result reuses, and `xs` is the `List Char` to show. It is not a
+/// text primitive, so [`prim_shape`] returns `None` for it.
+pub const SHOW_STRING: &str = "$show_string";
+
+/// The `show` text of a string given as its chars: a double quote, each char
+/// escaped by [`string_char_text`], then a closing double quote.
+#[must_use]
+pub fn string_text(chars: &[char]) -> String {
+    let mut out = String::from("\"");
+    for c in chars {
+        out.push_str(&string_char_text(*c));
+    }
+    out.push('"');
+    out
 }
 
 /// The `show` text of an `Int`, e.g. `-5`.
@@ -108,6 +128,18 @@ mod tests {
         assert_eq!(string_char_text('"'), "\\\"");
         assert_eq!(string_char_text('\''), "'");
         assert_eq!(string_char_text('x'), "x");
+    }
+
+    #[test]
+    fn string_texts() {
+        assert_eq!(SHOW_STRING, "$show_string");
+        assert_eq!(prim_shape(SHOW_STRING), None);
+        assert_eq!(string_text(&[]), "\"\"");
+        assert_eq!(string_text(&['h', 'i', '"']), "\"hi\\\"\"");
+        assert_eq!(
+            string_text(&['\\', '\n', '\t', '\r', '\'']),
+            "\"\\\\\\n\\t\\r'\""
+        );
     }
 
     #[test]
