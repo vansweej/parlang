@@ -165,11 +165,6 @@ systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 \
 - Integer overflow is reported as a TypeError variant on the surface
   path.
 - No fuzz targets or benchmarks exist.
-- Printing a String result (or calling show on a long String) is
-  quadratic in time and memory on both evaluators: show for strings is a
-  generated recursive walk that copies the rest of the list at every
-  level. A few thousand characters can need gigabytes of memory, most on
-  the surface evaluator. A native show primitive for strings is planned.
 - --fuel counts different units on the two evaluators (tree-walking
   steps on the surface evaluator, CEK machine steps on --core), so a
   fuel value does not transfer exactly between them.

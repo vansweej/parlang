@@ -83,6 +83,10 @@ wrote `Eq` instances by hand.
     `pure 1` result is ambiguous.
   - Instances are checked in source order.
 
+Later changes: LB-6 (2026-12) added the hidden primitive `$show_string`.
+The `Char` instance's `$showList` now calls it, so showing a `String` is
+linear on both evaluators instead of a generated recursive walk.
+
 ## References
 
 - `crates/parlang/src/typechecker.rs`

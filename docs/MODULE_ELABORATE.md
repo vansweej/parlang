@@ -224,7 +224,8 @@ Class programs are elaborated after dictionary insertion
 - Base-type `Show` code (`crates/parlang/src/dictionary/show.rs`) builds
   its text with reserved primitives. `$show_len` and `$show_at` read the
   text of an `Int`, `Float` or `Char`. `$show_str_len` and `$show_str_at`
-  read characters inside strings. These primitives elaborate as Core
+  read characters inside strings. `$show_string` shows a whole string
+  (the `Char` instance's `$showList`). These primitives elaborate as Core
   `Con` nodes with no type arguments.
 - Derived instances (`deriving`) reach the elaborator as ordinary instance
   declarations: the type checker builds them with `derive.rs` while it

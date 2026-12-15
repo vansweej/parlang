@@ -154,7 +154,8 @@ The CEK machine steps through them with an `Erase` transition (trace label
 ### Reserved primitives and show primitives
 
 The reserved primitives are `if`, `+`, `-`, `*`, `/`, `<`, `eq`,
-`$show_len`, `$show_at`, `$show_str_len`, and `$show_str_at`. Each
+`$show_len`, `$show_at`, `$show_str_len`, `$show_str_at`, and
+`$show_string`. Each
 primitive is a `Con` node with a reserved name, must be fully applied, and
 takes no type arguments. `if` has arity 3, `$show_len` and `$show_str_len`
 have arity 1, and all others have arity 2.
@@ -174,6 +175,10 @@ primitive value:
   text of `Char` `c` as it appears inside a shown string. That text escapes
   double quote, backslash, newline, tab, and carriage return, but leaves a
   single quote raw.
+- `$show_string q xs => s`: `q` is the one-character string `"\""` and
+  `xs : List Char`. `s` is the shown string of `xs`: a double quote, each
+  character escaped as for `$show_str_len`, then a double quote. It is
+  built with the constructor names of `q` and takes one step.
 
 An index that is negative or out of range fails with `TypeMismatch`,
 displayed as `type mismatch: expected index below N, found I`. A length

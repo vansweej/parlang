@@ -47,7 +47,8 @@ reference and [MODULE_MODULES.md](MODULE_MODULES.md) for how linking works.
 
 Strings are `List Char`, using the `List` type from the surface prelude
 (ADR 0004). Show text for base values is built with the reserved primitives
-`$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`; see
+`$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`, and a whole
+string is shown by `$show_string`; see
 [MODULE_CORE_EVAL.md](MODULE_CORE_EVAL.md).
 
 ## Lint

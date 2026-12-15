@@ -129,7 +129,7 @@ ill-typed terms.
 ### Show primitives
 
 The machine also dispatches the reserved names `$show_len`, `$show_at`,
-`$show_str_len` and `$show_str_at` (`eval_con` and `prim_arity` in
+`$show_str_len`, `$show_str_at` and `$show_string` (`eval_con` and `prim_arity` in
 machine.rs). `$show_len` and `$show_str_len` take one argument and the
 other primitives two (`if` is dispatched separately and takes three).
 `apply_show` computes them with crates/parlang-core/src/show_text.rs:
@@ -141,6 +141,10 @@ other primitives two (`if` is dispatched separately and takes three).
   such as `'a'`, with escapes.
 - `$show_str_len c` and `$show_str_at c i` do the same for the text of
   a `Char` inside a shown string.
+- `$show_string q xs` (`apply_show_string`) shows a whole string in one
+  delta step: it walks the `List Char` `xs` in a loop and returns the
+  quoted text, each char escaped as above, as a list built with the
+  constructor names of the one-char string `q`.
 - Errors: a bad subject or argument shape gives `TypeMismatch`. A
   negative or out-of-range index gives `TypeMismatch`, displayed as
   `type mismatch: expected index below N, found I`. A length overflow
