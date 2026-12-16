@@ -627,6 +627,40 @@ fn fmt_record(f: &mut fmt::Formatter, fields: &[(String, Expr)]) -> fmt::Result 
     write!(f, "}}")
 }
 
+/// Write one constructor-pattern argument preceded by a space. A
+/// `Pattern::Constructor` with arguments, a `Pattern::Record` and a negative
+/// integer literal are parenthesised so the output re-parses as a single
+/// `pattern_atom`; every other pattern is atomic or prints its own delimiters.
+fn fmt_pattern_arg(f: &mut fmt::Formatter, arg: &Pattern) -> fmt::Result {
+    let needs_parens = match arg {
+        Pattern::Constructor(_, args) => !args.is_empty(),
+        Pattern::Record(_) => true,
+        Pattern::Literal(Literal::Int(n)) => *n < 0,
+        _ => false,
+    };
+    if needs_parens {
+        write!(f, " ({arg})")
+    } else {
+        write!(f, " {arg}")
+    }
+}
+
+/// Write the base of a `TupleProj` or `FieldAccess`. A constructor applied to
+/// arguments and a numeric literal are parenthesised so the trailing `.index`
+/// or `.field` binds to the whole base when re-parsed by `proj_expr`.
+fn fmt_projection_base(f: &mut fmt::Formatter, base: &Expr) -> fmt::Result {
+    let needs_parens = match base {
+        Expr::Constructor(_, args) => !args.is_empty(),
+        Expr::Int(_) | Expr::Float(_) => true,
+        _ => false,
+    };
+    if needs_parens {
+        write!(f, "({base})")
+    } else {
+        write!(f, "{base}")
+    }
+}
+
 /// Write one constructor argument preceded by a space. A constructor applied
 /// to arguments and a negative number literal are parenthesised so the output
 /// re-parses as a single argument; every other expression is atomic or prints
@@ -690,13 +724,17 @@ impl fmt::Display for Expr {
                 }
                 write!(f, ")")
             }
-            Expr::TupleProj(tuple, index) => write!(f, "{tuple}.{index}"),
+            Expr::TupleProj(tuple, index) => {
+                fmt_projection_base(f, tuple)?;
+                write!(f, ".{index}")
+            }
             Expr::TypeAlias(name, ty_expr, body) => {
                 write!(f, "(type {name} = {ty_expr} in {body})")
             }
             Expr::Record(fields) => fmt_record(f, fields),
             Expr::FieldAccess(record, field) => {
-                write!(f, "{record}.{field}")
+                fmt_projection_base(f, record)?;
+                write!(f, ".{field}")
             }
             Expr::TypeDef {
                 name,
@@ -885,7 +923,7 @@ impl fmt::Display for Pattern {
             Pattern::Constructor(name, patterns) => {
                 write!(f, "{name}")?;
                 for pattern in patterns {
-                    write!(f, " {pattern}")?;
+                    fmt_pattern_arg(f, pattern)?;
                 }
                 Ok(())
             }
@@ -1160,6 +1198,70 @@ mod tests {
         let none = Expr::Constructor("None".to_string(), vec![]);
         assert_eq!(some(none).to_string(), "Some None");
         assert_eq!(some(Expr::Var("x".to_string())).to_string(), "Some x");
+    }
+
+    #[test]
+    fn test_display_pattern_parenthesises_compound_args() {
+        let ctor = |name: &str, args: Vec<Pattern>| Pattern::Constructor(name.to_string(), args);
+        let var = |name: &str| Pattern::Var(name.to_string());
+        let nested = ctor(
+            "Cons",
+            vec![var("x"), ctor("Cons", vec![var("y"), ctor("Nil", vec![])])],
+        );
+        assert_eq!(nested.to_string(), "Cons x (Cons y Nil)");
+        let negative = ctor("Some", vec![Pattern::Literal(Literal::Int(-1))]);
+        assert_eq!(negative.to_string(), "Some (-1)");
+        let record = ctor(
+            "Some",
+            vec![Pattern::Record(vec![("x".to_string(), var("a"))])],
+        );
+        assert_eq!(record.to_string(), "Some ({x: a})");
+        let nullary = ctor("Cons", vec![var("x"), ctor("Nil", vec![])]);
+        assert_eq!(nullary.to_string(), "Cons x Nil");
+        let tuple = ctor("Some", vec![Pattern::Tuple(vec![var("a"), var("b")])]);
+        assert_eq!(tuple.to_string(), "Some (a, b)");
+    }
+
+    #[test]
+    fn test_display_pattern_round_trips_through_the_parser() {
+        let sources = [
+            "match v with | Cons x (Cons y Nil) -> 0",
+            "match v with | Cons (-1) xs -> 0",
+            "match v with | Cons -1 xs -> 0",
+            "match v with | Some ({x: a}) -> 0",
+            "match v with | Pair (Some a) (Some (Some b)) -> 0",
+        ];
+        for source in sources {
+            let parsed = crate::parser::parse_expr(source).expect("pattern source parses");
+            let reparsed =
+                crate::parser::parse_expr(&parsed.to_string()).expect("display output parses");
+            assert_eq!(reparsed, parsed);
+        }
+    }
+
+    #[test]
+    fn test_display_projection_parenthesises_compound_base() {
+        let some_r = Expr::Constructor("Some".to_string(), vec![Expr::Var("r".to_string())]);
+        let access = Expr::FieldAccess(Box::new(some_r.clone()), "name".to_string());
+        assert_eq!(access.to_string(), "(Some r).name");
+        let proj = Expr::TupleProj(Box::new(some_r), 0);
+        assert_eq!(proj.to_string(), "(Some r).0");
+        let literal = Expr::TupleProj(Box::new(Expr::Int(1)), 0);
+        assert_eq!(literal.to_string(), "(1).0");
+        let plain = Expr::FieldAccess(Box::new(Expr::Var("r".to_string())), "name".to_string());
+        assert_eq!(plain.to_string(), "r.name");
+    }
+
+    #[test]
+    fn test_display_projection_round_trips_through_the_parser() {
+        let sources = ["(Some r).name", "(Some r).0", "(f x).0", "r.name"];
+        for source in sources {
+            let parsed = crate::parser::parse_expr(source).expect("projection source parses");
+            assert_eq!(parsed.to_string(), source);
+            let reparsed =
+                crate::parser::parse_expr(&parsed.to_string()).expect("display output parses");
+            assert_eq!(reparsed, parsed);
+        }
     }
 
     #[test]
