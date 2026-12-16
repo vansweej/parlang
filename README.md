@@ -270,6 +270,8 @@ Every program and both REPLs implicitly import the embedded `prelude.par`
 operators `>>=`, `<$>` and `<*>`, and helpers such as `append`, `foldr`,
 `foldl`, `length`, `reverse`, `filter`, `head`, `tail` and `fromOption`.
 An explicit `import "prelude.par" hiding (...)` replaces the implicit import.
+The embedded standard library also holds `map.par`, a balanced finite map
+that programs import explicitly (see [docs/MAP_LIBRARY.md](docs/MAP_LIBRARY.md)).
 There is no `Either` type. See [docs/PRELUDE.md](docs/PRELUDE.md).
 
 ### Type Classes
@@ -420,6 +422,7 @@ with `parlang <file>` once the binary is installed.
 | `mvp.par` | A tree sort of a string's characters |
 | `stdlib/map.par` | A map library module |
 | `stdlib/treemap.par` | A tree-based map library module |
+| `use_map.par` | Importing the embedded std `map.par` balanced map |
 
 Outputs pinned by the example tests for some examples:
 
@@ -433,6 +436,7 @@ Outputs pinned by the example tests for some examples:
 | `ord.par` | `11197` |
 | `mvp.par` | `"aglnpr"` |
 | `records.par` | `{dist: 7, first: 4, label: "ada", packed: 43, size: 39}` |
+| `use_map.par` | `90948` |
 
 The test `every_example_typechecks_and_runs` in
 `crates/parlang/tests/examples_execution_tests.rs` type checks and runs every

@@ -31,8 +31,8 @@ Imports are resolved at load time, before any evaluation, in this order:
    current working directory);
 2. each entry of the PARLANG_PATH environment variable, split with the
    platform path separator; empty entries are skipped;
-3. the embedded standard library, which holds only prelude.par under
-   keys prefixed with std:.
+3. the embedded standard library, which holds prelude.par and map.par
+   under keys prefixed with std:.
 
 A disk candidate is the search directory joined with the import path. The
 loader does not restrict that path: an absolute import path replaces the

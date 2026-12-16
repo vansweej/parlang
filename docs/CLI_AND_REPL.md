@@ -379,7 +379,7 @@ order:
 2. each `PARLANG_PATH` entry (split with `std::env::split_paths`, so
    entries are separated by `:` on Linux; empty entries are skipped);
 3. the embedded std library (keys `std:<path>`; the prelude is
-   `std:prelude.par`).
+   `std:prelude.par` and the finite map is `std:map.par`).
 
 Every non-std module gets the implicit prelude. File mode keeps only the
 prelude declarations that the program uses. An import cycle is an error.

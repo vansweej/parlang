@@ -333,6 +333,53 @@ fn monad_from_scratch_example_runs_on_core() {
 }
 
 #[test]
+fn executes_use_map_example() {
+    assert_eq!(
+        run_example("examples/use_map.par"),
+        Ok("Int(90948)".to_string())
+    );
+}
+
+#[test]
+fn use_map_example_runs_on_core() {
+    assert_eq!(
+        example_core_output("examples/use_map.par"),
+        Ok("90948\n".to_string())
+    );
+}
+
+/// A larger std `map.par` check: 1000 ascending inserts, then deleting every
+/// even key, with tail-recursive loops. Its value is the sum of the odd keys.
+const STD_MAP_STRESS: &str = r#"import qualified "map.par" as Map;
+let build = rec go -> fun i -> fun n -> fun m -> if i > n then m else go (i + 1) n (Map.insert i (i * 10) m);
+let dropEvens = rec go -> fun i -> fun n -> fun m -> if i > n then m else go (i + 2) n (Map.delete i m);
+let full = build 1 1000 Map.empty;
+let odds = dropEvens 2 1000 full;
+let sumKeys = Map.foldrWithKey (fun k -> fun v -> fun acc -> k + acc) 0 odds;
+if Map.valid full then (if Map.valid odds then (if Map.size full == 1000 then (if Map.size odds == 500 then sumKeys else 0 - 4) else 0 - 3) else 0 - 2) else 0 - 1
+"#;
+
+#[test]
+fn std_map_stays_valid_after_many_inserts_and_deletes() {
+    let surface = run_on_evaluator_stack(|| -> Result<String, String> {
+        let program = parse_program(STD_MAP_STRESS)?;
+        let runnable = runnable_program(&program)?;
+        eval_program(&runnable, &Environment::new())
+            .map(|value| format!("{value:?}"))
+            .map_err(|error| error.to_string())
+    })
+    .map_err(|error| error.to_string());
+    assert_eq!(surface, Ok(Ok("Int(250000)".to_string())));
+
+    let core = run_on_evaluator_stack(|| -> Result<String, String> {
+        let program = parse_program(STD_MAP_STRESS)?;
+        parlang::pipeline::run_core(&program)
+    })
+    .map_err(|error| error.to_string());
+    assert_eq!(core, Ok(Ok("250000\n".to_string())));
+}
+
+#[test]
 fn executes_ord_example() {
     assert_eq!(
         run_example("examples/ord.par"),

@@ -1,0 +1,152 @@
+module (Map, empty, singleton, insert, insertWith, lookup, findWithDefault, member, delete, size, null, toList, fromList, keys, elems, foldrWithKey, mapValues, filter, union, valid);
+
+import "prelude.par" (List(..), Option(..));
+
+-- Finite maps from ordered keys (Ord k) to values: a weight-balanced
+-- binary search tree (Adams; the Data.Map scheme, delta 3, ratio 2).
+-- Import it qualified: import qualified "map.par" as Map;
+-- Map k v is abstract: Tip and Bin are not exported.
+
+-- Bin size key value left right; the size is cached.
+data Map k v = Tip | Bin Int k v (Map k v) (Map k v);
+
+-- size : Map k v -> Int (O(1), the cached size)
+let size = fun m -> (match m with | Tip -> 0 | Bin s k v l r -> s);
+
+-- null : Map k v -> Bool
+let null = fun m -> (match m with | Tip -> true | Bin s k v l r -> false);
+
+-- empty : Map k v
+let empty = Tip;
+
+-- singleton : k -> v -> Map k v
+let singleton = fun k -> fun v -> Bin 1 k v Tip Tip;
+
+-- bin: a node whose size is computed from its subtrees
+let bin = fun k -> fun v -> fun l -> fun r -> Bin (size l + size r + 1) k v l r;
+
+-- rotateL: single or double left rotation of a right-heavy node
+let rotateL = fun k -> fun v -> fun l -> fun r -> (match r with
+  | Tip -> bin k v l r
+  | Bin rs rk rv rl rr -> if size rl < 2 * size rr then bin rk rv (bin k v l rl) rr else (match rl with
+      | Tip -> bin rk rv (bin k v l rl) rr
+      | Bin ls lk lv ll lr -> bin lk lv (bin k v l ll) (bin rk rv lr rr)));
+
+-- rotateR: single or double right rotation of a left-heavy node
+let rotateR = fun k -> fun v -> fun l -> fun r -> (match l with
+  | Tip -> bin k v l r
+  | Bin ls lk lv ll lr -> if size lr < 2 * size ll then bin lk lv ll (bin k v lr r) else (match lr with
+      | Tip -> bin lk lv ll (bin k v lr r)
+      | Bin ms mk mv ml mr -> bin mk mv (bin lk lv ll ml) (bin k v mr r)));
+
+-- balance: rebuild a node after one insertion or deletion below it
+let balance = fun k -> fun v -> fun l -> fun r ->
+  if size l + size r < 2 then bin k v l r
+  else if size r > 3 * size l then rotateL k v l r
+  else if size l > 3 * size r then rotateR k v l r
+  else bin k v l r;
+
+-- insertWith : (v -> v -> v) -> k -> v -> Map k v -> Map k v
+-- an existing value old for the key becomes f new old
+let insertWith = rec ins -> fun f -> fun k -> fun v -> fun m -> (match m with
+  | Tip -> singleton k v
+  | Bin s mk mv l r -> (match compare k mk with
+      | LT -> balance mk mv (ins f k v l) r
+      | GT -> balance mk mv l (ins f k v r)
+      | EQ -> Bin s k (f v mv) l r));
+
+-- insert : k -> v -> Map k v -> Map k v (replaces an existing value)
+let insert = fun k -> fun v -> fun m -> insertWith (fun x -> fun y -> x) k v m;
+
+-- lookup : k -> Map k v -> Option v
+let lookup = rec look -> fun k -> fun m -> (match m with
+  | Tip -> None
+  | Bin s mk mv l r -> (match compare k mk with
+      | LT -> look k l
+      | GT -> look k r
+      | EQ -> Some mv));
+
+-- member : k -> Map k v -> Bool
+let member = fun k -> fun m -> (match lookup k m with | None -> false | Some v -> true);
+
+-- findWithDefault : v -> k -> Map k v -> v (the default comes first)
+let findWithDefault = fun d -> fun k -> fun m -> (match lookup k m with | None -> d | Some v -> v);
+
+-- deleteFindMin: the smallest entry of a node and the node without it
+let deleteFindMin = rec dfm -> fun k -> fun v -> fun l -> fun r -> (match l with
+  | Tip -> (k, v, r)
+  | Bin ls lk lv ll lr -> (match dfm lk lv ll lr with
+      | (mk, mv, rest) -> (mk, mv, balance k v rest r)));
+
+-- deleteFindMax: the largest entry of a node and the node without it
+let deleteFindMax = rec dfx -> fun k -> fun v -> fun l -> fun r -> (match r with
+  | Tip -> (k, v, l)
+  | Bin rs rk rv rl rr -> (match dfx rk rv rl rr with
+      | (mk, mv, rest) -> (mk, mv, balance k v l rest)));
+
+-- glue: join two balanced trees whose keys are all ordered left < right
+let glue = fun l -> fun r -> (match l with
+  | Tip -> r
+  | Bin ls lk lv ll lr -> (match r with
+      | Tip -> l
+      | Bin rs rk rv rl rr -> if ls > rs then (match deleteFindMax lk lv ll lr with
+          | (mk, mv, rest) -> balance mk mv rest r) else (match deleteFindMin rk rv rl rr with
+          | (mk, mv, rest) -> balance mk mv l rest)));
+
+-- delete : k -> Map k v -> Map k v
+let delete = rec del -> fun k -> fun m -> (match m with
+  | Tip -> Tip
+  | Bin s mk mv l r -> (match compare k mk with
+      | LT -> balance mk mv (del k l) r
+      | GT -> balance mk mv l (del k r)
+      | EQ -> glue l r));
+
+-- foldrWithKey : (k -> v -> b -> b) -> b -> Map k v -> b (ascending keys)
+let foldrWithKey = rec go -> fun f -> fun z -> fun m -> (match m with
+  | Tip -> z
+  | Bin s k v l r -> go f (f k v (go f z r)) l);
+
+-- toList : Map k v -> List (k, v) (ascending keys)
+let toList = fun m -> foldrWithKey (fun k -> fun v -> fun acc -> Cons (k, v) acc) Nil m;
+
+-- keys : Map k v -> List k (ascending)
+let keys = fun m -> foldrWithKey (fun k -> fun v -> fun acc -> Cons k acc) Nil m;
+
+-- elems : Map k v -> List v (in key order)
+let elems = fun m -> foldrWithKey (fun k -> fun v -> fun acc -> Cons v acc) Nil m;
+
+-- insertAll: tail-recursive left fold of insert over a list of pairs
+let insertAll = rec go -> fun acc -> fun ys -> (match ys with
+  | Nil -> acc
+  | Cons (k, v) rest -> go (insert k v acc) rest);
+
+-- fromList : List (k, v) -> Map k v (a later duplicate key wins)
+let fromList = fun xs -> insertAll Tip xs;
+
+-- mapValues : (v -> w) -> Map k v -> Map k w (keeps the shape)
+let mapValues = rec go -> fun f -> fun m -> (match m with
+  | Tip -> Tip
+  | Bin s k v l r -> Bin s k (f v) (go f l) (go f r));
+
+-- filter : (k -> v -> Bool) -> Map k v -> Map k v
+let filter = fun p -> fun m -> foldrWithKey (fun k -> fun v -> fun acc -> if p k v then insert k v acc else acc) Tip m;
+
+-- union : Map k v -> Map k v -> Map k v (left-biased: left values win)
+let union = fun l -> fun r -> foldrWithKey (fun k -> fun v -> fun acc -> insertWith (fun x -> fun y -> y) k v acc) l r;
+
+-- aboveLo / belowHi: optional strict key bounds for valid
+let aboveLo = fun lo -> fun k -> (match lo with | None -> true | Some b -> b < k);
+let belowHi = fun hi -> fun k -> (match hi with | None -> true | Some b -> k < b);
+
+-- validOrder: every key lies strictly inside its bounds
+let validOrder = rec ok -> fun lo -> fun hi -> fun m -> (match m with
+  | Tip -> true
+  | Bin s k v l r -> if aboveLo lo k then (if belowHi hi k then (if ok lo (Some k) l then ok (Some k) hi r else false) else false) else false);
+
+-- validShape: cached sizes are right and every node is balanced
+let validShape = rec ok -> fun m -> (match m with
+  | Tip -> true
+  | Bin s k v l r -> if s == size l + size r + 1 then (if size l + size r < 2 then (if ok l then ok r else false) else (if size l > 3 * size r then false else (if size r > 3 * size l then false else (if ok l then ok r else false)))) else false);
+
+-- valid : Map k v -> Bool (the tree invariants; for tests)
+let valid = fun m -> if validOrder None None m then validShape m else false;
