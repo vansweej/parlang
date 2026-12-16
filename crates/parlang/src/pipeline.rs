@@ -471,6 +471,92 @@ mod tests {
         crate::parse_program(src).expect("parses")
     }
 
+    /// Times the front-end passes on a program matching a string literal of
+    /// `len` characters, linked with the prelude from `dir`. Returns seconds
+    /// for `[parse_link, typecheck, dictionaries, elaborate, lint]`. Runs on
+    /// the evaluator stack, which also drops every tree; never evaluates or
+    /// prints the literal.
+    fn time_long_literal_passes(dir: std::path::PathBuf, len: usize) -> [f64; 5] {
+        crate::eval::run_on_evaluator_stack(move || {
+            let text = format!(
+                "match \"{}\" with | Cons _ _ -> 1 | Nil -> 0",
+                "a".repeat(len)
+            );
+            let clock = std::time::Instant::now();
+            let linked = link_imports(&dir, None, &text)
+                .expect("links")
+                .expect("links with the prelude");
+            let parse_link = clock.elapsed().as_secs_f64();
+            let clock = std::time::Instant::now();
+            let mut env = TypeEnv::new();
+            let typed =
+                typecheck_program_typed_with_env(&linked.program, &mut env).expect("typechecks");
+            let typecheck = clock.elapsed().as_secs_f64();
+            let clock = std::time::Instant::now();
+            let translated = insert_dictionaries(&typed, &env).expect("inserts dictionaries");
+            let dictionaries = clock.elapsed().as_secs_f64();
+            let clock = std::time::Instant::now();
+            let elab = elaborate_program(&translated).expect("elaborates");
+            let elaborate = clock.elapsed().as_secs_f64();
+            let clock = std::time::Instant::now();
+            check_elaborated(&elab).expect("lints");
+            let lint = clock.elapsed().as_secs_f64();
+            [parse_link, typecheck, dictionaries, elaborate, lint]
+        })
+        .expect("runs on the evaluator stack")
+    }
+
+    /// Prints per-pass timings and the doubling ratio `t(N)/t(N/2)` for
+    /// string literals of growing length. Run with `--ignored --nocapture`.
+    #[test]
+    fn long_string_literal_typechecks_and_lints() {
+        let name = format!("parlang-pipeline-{}-long-literal", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).expect("creates the test dir");
+        let worker_dir = dir.clone();
+        let ok = crate::eval::run_on_evaluator_stack(move || {
+            let text = format!(
+                "match \"{}\" with | Cons _ _ -> 1 | Nil -> 0",
+                "a".repeat(2000)
+            );
+            let linked = link_imports(&worker_dir, None, &text)
+                .expect("links")
+                .expect("links with the prelude");
+            elaborate_and_lint(&linked.program).is_ok()
+        })
+        .expect("runs on the evaluator stack");
+        assert!(ok);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    #[ignore = "timing harness; run manually with --ignored --nocapture"]
+    fn bench_long_string_literal_front_end_passes() {
+        let name = format!("parlang-pipeline-{}-bench", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).expect("creates the bench dir");
+        let names = [
+            "parse_link",
+            "typecheck",
+            "dictionaries",
+            "elaborate",
+            "lint",
+        ];
+        let mut previous: Option<[f64; 5]> = None;
+        for len in [500_usize, 1000, 2000, 4000] {
+            let times = time_long_literal_passes(dir.clone(), len);
+            for (index, pass) in names.iter().enumerate() {
+                let ratio = previous.map_or(0.0, |earlier| times[index] / earlier[index]);
+                println!(
+                    "N={len:>5} {pass:<13} {:>10.4}s ratio {ratio:>6.2}",
+                    times[index]
+                );
+            }
+            previous = Some(times);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn link_file_imports_links_a_file_and_its_imports() {
         let name = format!("parlang-pipeline-{}-imports", std::process::id());
