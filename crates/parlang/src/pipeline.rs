@@ -1449,6 +1449,34 @@ mod tests {
         assert!(!err.ends_with('\n'), "{err}");
     }
 
+    /// The verdict of a `kernel_check` outcome: whether it is eligible, and
+    /// the rule ids (`R1` to `R5`) its report names, in report order.
+    fn kernel_verdict(outcome: &Result<String, String>) -> (bool, Vec<String>) {
+        let text = match outcome {
+            Ok(report) | Err(report) => report,
+        };
+        let rules = text
+            .lines()
+            .filter_map(|line| line.trim_start().split(' ').next())
+            .filter(|word| word.len() == 2 && word.starts_with('R'))
+            .map(str::to_string)
+            .collect();
+        (outcome.is_ok(), rules)
+    }
+
+    #[test]
+    fn kernel_check_treats_composition_like_its_desugaring() {
+        let base = "let inc = fun x -> x + 1;\nlet dbl = fun x -> x * 2;\n";
+        let sugared = format!("{base}let h = inc . dbl;\n0");
+        let by_hand = format!("{base}let h = (fun f -> fun g -> fun x -> f (g x)) inc dbl;\n0");
+        let sugar_verdict = kernel_verdict(&kernel_check(&prog(&sugared), "h"));
+        let hand_verdict = kernel_verdict(&kernel_check(&prog(&by_hand), "h"));
+        let predicted = (false, vec!["R2".to_string(); 3]);
+        assert_eq!(sugar_verdict, predicted);
+        assert_eq!(hand_verdict, predicted);
+        assert_eq!(sugar_verdict, hand_verdict);
+    }
+
     #[test]
     fn kernel_check_unknown_function() {
         assert_eq!(
