@@ -1,0 +1,317 @@
+//! Contained value-sharing measurement harness.
+//!
+//! This integration-test crate installs a counting `#[global_allocator]`, so it
+//! lives in its own file: the allocator must neither affect nor be polluted by
+//! any other test crate. Front-end work (linking, type checking, elaboration)
+//! runs before `reset_peak`, so a `Measurement` covers evaluation only. A hard
+//! cap (`CAP_BYTES`) makes allocation fail, aborting the process, as a safety
+//! net in addition to the systemd `MemoryMax`.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use parlang::pipeline::{core_of_program, link_file_imports, prepare_surface};
+use parlang::{eval_program_with_fuel, run_on_evaluator_stack, Environment};
+
+/// Live-byte ceiling above which every allocation fails (3 GiB).
+const CAP_BYTES: usize = 3 << 30;
+
+/// Input sizes of each measured series.
+const SIZES: [usize; 4] = [100, 200, 400, 800];
+
+/// User-defined non-tail `mymap`; the prelude `map` is a `Functor` method.
+const MAP_DECL: &str = "let mymap = rec m -> fun f -> fun xs -> (match xs with | Nil -> Nil | Cons h t -> Cons (f h) (m f t));";
+
+/// Two-parameter non-tail recursion returning the list length plus `k`.
+const GO_DECL: &str =
+    "let go = rec g -> fun k -> fun xs -> (match xs with | Nil -> k | Cons h t -> 1 + g k t);";
+
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static FILE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Serialises measurements so concurrent tests never share the counters.
+static MEASURE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Counting wrapper around `System` that tracks live and peak bytes.
+struct CountingAllocator;
+
+/// Reserves `size` live bytes; returns the new live total, or `None` (with
+/// the reservation undone) when it would exceed `CAP_BYTES`.
+fn reserve(size: usize) -> Option<usize> {
+    let now = CURRENT
+        .fetch_add(size, Ordering::Relaxed)
+        .saturating_add(size);
+    if now > CAP_BYTES {
+        CURRENT.fetch_sub(size, Ordering::Relaxed);
+        return None;
+    }
+    Some(now)
+}
+
+/// Records a successful allocation that brought the live total to `now`.
+fn record(now: usize) {
+    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    PEAK.fetch_max(now, Ordering::Relaxed);
+}
+
+// SAFETY: every call forwards to `System` with the caller's layout unchanged;
+// the counters are atomics and never influence the returned pointers.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let Some(now) = reserve(layout.size()) else {
+            return std::ptr::null_mut();
+        };
+        let ptr = System.alloc(layout);
+        if ptr.is_null() {
+            CURRENT.fetch_sub(layout.size(), Ordering::Relaxed);
+        } else {
+            record(now);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout);
+        CURRENT.fetch_sub(layout.size(), Ordering::Relaxed);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let old_size = layout.size();
+        if new_size <= old_size {
+            let moved = System.realloc(ptr, layout, new_size);
+            if !moved.is_null() {
+                CURRENT.fetch_sub(old_size - new_size, Ordering::Relaxed);
+                ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+            }
+            return moved;
+        }
+        let growth = new_size - old_size;
+        let Some(now) = reserve(growth) else {
+            return std::ptr::null_mut();
+        };
+        let moved = System.realloc(ptr, layout, new_size);
+        if moved.is_null() {
+            CURRENT.fetch_sub(growth, Ordering::Relaxed);
+        } else {
+            record(now);
+        }
+        moved
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator;
+
+/// Allocation figures since the last `reset_peak`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Usage {
+    peak_bytes: usize,
+    allocations: usize,
+}
+
+/// Baseline live bytes recorded by `reset_peak`.
+static BASELINE: AtomicUsize = AtomicUsize::new(0);
+
+/// Starts a measurement window at the current live byte count.
+fn reset_peak() {
+    let live = CURRENT.load(Ordering::Relaxed);
+    BASELINE.store(live, Ordering::Relaxed);
+    PEAK.store(live, Ordering::Relaxed);
+    ALLOCATIONS.store(0, Ordering::Relaxed);
+}
+
+/// Peak bytes above the window baseline and allocations in the window.
+fn snapshot() -> Usage {
+    let peak = PEAK.load(Ordering::Relaxed);
+    Usage {
+        peak_bytes: peak.saturating_sub(BASELINE.load(Ordering::Relaxed)),
+        allocations: ALLOCATIONS.load(Ordering::Relaxed),
+    }
+}
+
+/// Which evaluator runs the workload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Evaluator {
+    Surface,
+    Core,
+}
+
+/// A list-processing program over a string of `n` characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Workload {
+    /// Prelude `length s`.
+    PreludeLength,
+    /// User `mymap` with the identity, then `length`.
+    MapThenLength,
+    /// Two-parameter non-tail recursion `go 0 s`.
+    TwoParamRecursion,
+}
+
+impl Workload {
+    /// The program source for an input string of `n` `a` characters; its
+    /// result is the `Int` `n`.
+    fn source(self, n: usize) -> String {
+        let text = "a".repeat(n);
+        match self {
+            Workload::PreludeLength => format!("length \"{text}\""),
+            Workload::MapThenLength => {
+                format!("{MAP_DECL}\nlength (mymap (fun c -> c) \"{text}\")")
+            }
+            Workload::TwoParamRecursion => format!("{GO_DECL}\ngo 0 \"{text}\""),
+        }
+    }
+}
+
+/// One evaluation measurement; `result_text` is the rendered `Int` result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Measurement {
+    peak_eval_bytes: usize,
+    allocations: usize,
+    result_text: String,
+}
+
+/// A fresh temporary `.par` path unique to this process and call.
+fn temp_source_path() -> PathBuf {
+    let serial = FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = format!("parlang-value-sharing-{}-{serial}.par", std::process::id());
+    std::env::temp_dir().join(name)
+}
+
+/// Measures `workload` at size `n` on `evaluator`, serialised by
+/// `MEASURE_LOCK`. Linking, the front end, evaluation and every drop run on
+/// the 256 MiB evaluator stack, because they recurse once per character of
+/// the desugared string literal; only the `Send` result crosses back.
+fn measure(evaluator: Evaluator, workload: Workload, n: usize) -> Result<Measurement, String> {
+    let _lock = MEASURE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    run_on_evaluator_stack(move || measure_on_current_thread(evaluator, workload, n))
+        .map_err(|e| format!("evaluator stack: {e}"))?
+}
+
+/// Links `workload` at size `n` with the implicit prelude (file mode), runs
+/// the front end, then measures only the evaluation on the evaluator stack.
+/// The result is reduced to its `Int` text; the list is never printed.
+fn measure_on_current_thread(
+    evaluator: Evaluator,
+    workload: Workload,
+    n: usize,
+) -> Result<Measurement, String> {
+    let source = workload.source(n);
+    let path = temp_source_path();
+    std::fs::write(&path, &source).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let linked = link_file_imports(&path, &source);
+    let _ = std::fs::remove_file(&path);
+    let program = linked?
+        .ok_or_else(|| "workload does not parse".to_string())?
+        .program;
+    let outcome = match evaluator {
+        Evaluator::Surface => {
+            let (runnable, _shown) = prepare_surface(&program)?;
+            run_on_evaluator_stack(move || {
+                reset_peak();
+                let result = eval_program_with_fuel(&runnable, &Environment::new(), None);
+                let usage = snapshot();
+                match result {
+                    Ok(parlang::Value::Int(value)) => Ok((usage, value.to_string())),
+                    Ok(_) => Err("surface result is not an Int".to_string()),
+                    Err(e) => Err(format!("surface eval error: {e}")),
+                }
+            })
+        }
+        Evaluator::Core => {
+            let term = core_of_program(&program)?.term;
+            run_on_evaluator_stack(move || {
+                reset_peak();
+                let result = parlang_core::eval(&term, &parlang_core::Environment::new());
+                let usage = snapshot();
+                match result {
+                    Ok(parlang_core::Value::Int(value)) => Ok((usage, value.to_string())),
+                    Ok(_) => Err("core result is not an Int".to_string()),
+                    Err(e) => Err(format!("core eval error: {e}")),
+                }
+            })
+        }
+    };
+    let (usage, result_text) = outcome.map_err(|e| format!("evaluator stack: {e}"))??;
+    Ok(Measurement {
+        peak_eval_bytes: usage.peak_bytes,
+        allocations: usage.allocations,
+        result_text,
+    })
+}
+
+/// `current / previous` in hundredths, or `None` when `previous` is zero.
+fn growth_ratio_percent(previous: usize, current: usize) -> Option<usize> {
+    current.checked_mul(100)?.checked_div(previous)
+}
+
+/// `growth_ratio_percent` rendered as `x.yy`.
+fn ratio_text(previous: usize, current: usize) -> String {
+    match growth_ratio_percent(previous, current) {
+        Some(percent) => format!("{}.{:02}", percent / 100, percent % 100),
+        None => "n/a".to_string(),
+    }
+}
+
+#[test]
+#[ignore = "measurement report: run with --ignored --nocapture --test-threads=1 inside the memory-contained wrapper"]
+fn value_sharing_report() {
+    let mut out = std::io::stdout();
+    let mut failures: Vec<String> = Vec::new();
+    for evaluator in [Evaluator::Surface, Evaluator::Core] {
+        for workload in [
+            Workload::PreludeLength,
+            Workload::MapThenLength,
+            Workload::TwoParamRecursion,
+        ] {
+            let mut previous: Option<usize> = None;
+            for n in SIZES {
+                if previous.is_some_and(|peak| peak > CAP_BYTES / 5) {
+                    println!("{evaluator:?} {workload:?} n={n}: skipped: projected over cap");
+                    let _ = out.flush();
+                    continue;
+                }
+                let row = match measure(evaluator, workload, n) {
+                    Ok(row) => row,
+                    Err(e) => {
+                        let line = format!("{evaluator:?} {workload:?} n={n}: error: {e}");
+                        println!("{line}");
+                        let _ = out.flush();
+                        failures.push(line);
+                        break;
+                    }
+                };
+                if row.result_text != n.to_string() {
+                    let line = format!(
+                        "{evaluator:?} {workload:?} n={n}: MISMATCH expected {n} got {}",
+                        row.result_text
+                    );
+                    println!("{line}");
+                    let _ = out.flush();
+                    failures.push(line);
+                    break;
+                }
+                let ratio = previous.map_or_else(
+                    || "-".to_string(),
+                    |prev| ratio_text(prev, row.peak_eval_bytes),
+                );
+                println!(
+                    "{evaluator:?} {workload:?} n={n}: peak_bytes={} allocs={} ratio={ratio}",
+                    row.peak_eval_bytes, row.allocations
+                );
+                let _ = out.flush();
+                previous = Some(row.peak_eval_bytes);
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "value-sharing report had {} failing rows:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
