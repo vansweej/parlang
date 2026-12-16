@@ -92,6 +92,4 @@ first level-one heading of the file becomes the chapter title.
 
 ## Follow-ups
 
-`docs/EXAMPLES.md` joins the book once a test checks its snippets, and
-`docs/ARCHITECTURE.md` and `docs/MODULE_EVAL.md` once they are brought up to
-date.
+`docs/ARCHITECTURE.md` joins the book once it is brought up to date.

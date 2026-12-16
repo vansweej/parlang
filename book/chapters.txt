@@ -28,6 +28,7 @@ doc|docs/KERNEL_ELIGIBILITY.md
 md|book/front/reduction-walkthrough.md
 part|Environment and tooling|book/front/part-tooling.md
 doc|docs/CLI_AND_REPL.md
+doc|docs/EXAMPLES.md
 doc|docs/EDITOR_SUPPORT.md
 md|book/front/nix-flake.md
 part|Standard library|book/front/part-stdlib.md
@@ -38,6 +39,7 @@ doc|docs/SYNTAX_TREE.md
 doc|docs/PARSER_GUIDE.md
 doc|docs/MODULE_TYPES.md
 doc|docs/MODULE_TYPECHECKER.md
+doc|docs/MODULE_EVAL.md
 doc|docs/MODULE_DOT.md
 doc|docs/MODULE_MODULES.md
 appendix
