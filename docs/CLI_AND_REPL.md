@@ -299,7 +299,7 @@ evaluation-stage prefixes are lowercase:
 
 ```
 > let x = 1 / 0;
-eval error: integer division by zero
+eval error: division by zero
 > x
 type error: Unbound variable: x
 > data Color = Red | Green;

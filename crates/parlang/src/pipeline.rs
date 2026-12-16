@@ -1259,7 +1259,7 @@ mod tests {
         let failed = session.run_input(&prog("let x = 1 / 0;"));
         assert_eq!(
             failed.err().as_deref(),
-            Some("eval error: integer division by zero")
+            Some("eval error: division by zero")
         );
     }
 

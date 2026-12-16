@@ -219,7 +219,7 @@ cannot start or panics, the message is `failed to spawn evaluator worker: ...`
 or `evaluator worker panicked`.
 
 With `--core`, the Core evaluator reports `eval error: ` followed by
-`integer division by zero` or `integer arithmetic overflow`; it runs
+`division by zero` or `integer arithmetic overflow`; it runs
 without a step limit unless `--fuel N` is given, and then reports
 `eval error: step limit of N exceeded` when the budget runs out.
 `trace` reports `trace error: step limit of N exceeded` when it runs out
@@ -242,7 +242,7 @@ evaluation succeeds. A failed definition therefore leaves no trace:
 
 ```text
 > let x = 1 / 0;
-eval error: integer division by zero
+eval error: division by zero
 > x
 type error: Unbound variable: x
 ```

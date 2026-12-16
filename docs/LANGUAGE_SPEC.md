@@ -1596,7 +1596,7 @@ Subtraction, multiplication and division report
 `... in division`. In file mode the line reads
 `Error: Type error: Integer overflow in addition`; with `--core` the
 messages come from the Core machine, for example
-`eval error: integer division by zero`. Some other evaluation errors also exist, such as an
+`eval error: division by zero`. Some other evaluation errors also exist, such as an
 unbound variable, a missing field, an unknown constructor or a failed
 pattern match. These can only occur if an internal invariant is
 violated, because the type checker rules them out (see §4 and §7).
