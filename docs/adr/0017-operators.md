@@ -24,9 +24,29 @@ fixities, and the do-notation ADR deferred a `>>=` alias for `bind`.
   `!#$%&*+/<=>?@\^|~:` plus `-`. A `-` joins an operator only when
   it is not followed by a digit or another `-`, so `x <-1` and
   `a ==-1` keep their meaning and `--` always starts a comment. `.`
-  is excluded (projection). Reserved spellings are `=`, `->`, `<-`,
+  is not an operator character (projection). Reserved spellings are `=`, `->`, `<-`,
   `=>`, `|`, `:`, `\`, `@`, `~` and every spelling that starts
   with `:` (kept for constructor operators).
+- Composition: a `.` immediately followed by whitespace is the
+  composition operator, and nothing else is. `f . g` and `f. g` compose;
+  `r.x`, `f.g`, `f .g` and `M .f` are field accesses, `M.f` is a
+  qualified name, `x.0` is a tuple projection and `1.5` is a float.
+  Whitespace before the dot does not matter. A comment directly after
+  the dot (`f .-- c`) is a syntax error; `f . -- c` composes. `f . g`
+  lowers to `App(App(C, f), g)` where `C` is the closed combinator
+  `fun $compose_f -> fun $compose_g -> fun $compose_x -> $compose_f ($compose_g $compose_x)`,
+  so the typechecker and both evaluators need no changes and a
+  `let`-bound composition is generalised like any other `let`. Its fixity
+  is fixed at `infixr 9` and cannot be redeclared; mixing it with an
+  undeclared (`infixl 9`) user operator, as in `f . g <+> h`, is a
+  fixity-conflict parse error and needs parentheses (tested by
+  `composition_conflicts_with_same_precedence_user_operators`). The
+  sections are `(. g)` and `(f . )`, where the space before `)` is
+  required; `(f.)` and `(.)` are syntax errors. Composition is surface
+  syntax only: the Core term syntax has no `.` operator.
+- Synthetic names start with `$` and cannot be written in source:
+  `$lhs` and `$rhs` (eta-expanded built-ins), `$sec` (sections) and
+  `$compose_f`, `$compose_g`, `$compose_x` (composition).
 - Built-in operators `+ - * / == != < <= > >=` are reserved: they keep
   `Expr::BinOp` nodes and fixed fixities (`*` and `/` infixl 7, `+`
   and `-` infixl 6, comparisons infix 4). They cannot be rebound or
@@ -89,7 +109,7 @@ fixities, and the do-notation ADR deferred a `>>=` alias for `bind`.
 - `x-1` without spaces is still the application of `x` to `-1`.
 - The editor grammars highlight any operator-character run and backtick
   identifiers as operators.
-- Deferred: composition with `.`, constructor operators starting with
+- Deferred: `(.)` as an operator value, constructor operators starting with
   `:`, local fixity declarations, exporting fixities from loaded files,
   negation sections.
 

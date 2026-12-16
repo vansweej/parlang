@@ -709,6 +709,19 @@ usable both infix (`a op b`) and as a value (`(op)`). Its precedence is
 A later binding of the same name shadows the earlier one for the
 declarations and body that follow it.
 
+Function composition is written `f . g` and means `fun x -> f (g x)`. A
+`.` is the composition operator only when whitespace comes immediately
+after it, and in no other case: `f . g` and `f. g` compose, while `f.g`,
+`f .g` and `r.x` are field accesses, `M.f` is a qualified name and `1.5`
+is a float. Composition is `infixr 9`, so `f . g . h` is `f . (g . h)`
+and `a + f . g` is `a + (f . g)`; this fixity cannot be redeclared, and
+mixing `.` with an undeclared user operator such as `<+>` without
+parentheses is a parse error. A `let`-bound composition is polymorphic
+like any other `let`. The sections are `(. g)` and `(f . )`; the space
+before `)` is required, and `(f.)` and `(.)` are syntax errors.
+Composition exists only in the surface language, not in the Core term
+syntax.
+
 ### 5.2 Algebraic data types
 
 ```
