@@ -237,18 +237,25 @@ fn run_kernel_check(file: &str, name: &str) -> Result<String, String> {
 }
 
 /// Trace `file` on the Core machine, returning the trace text or the error line.
+/// The step listing and errors are demangled; the `result:` line is printed
+/// verbatim, because a result value may spell a renamed name in a string.
 fn run_trace(file: &str, fuel: usize, raw: bool) -> Result<String, String> {
-    with_file_program(file, true, |program| {
-        parlang::pipeline::trace_core(program, fuel, raw)
-    })
+    let mut result_line = String::new();
+    let steps = with_file_program(file, true, |program| {
+        let (steps, result) = parlang::pipeline::trace_core_parts(program, fuel, raw)?;
+        result_line = result;
+        Ok(steps)
+    })?;
+    Ok(steps + &result_line)
 }
 
 /// Read `file`, link it with its imports and the implicit prelude (a program
 /// that uses nothing from either comes out exactly as parsed) and run
 /// `action` on the program. Renamed names in error text are always
 /// demangled; the text `action` returns is demangled only when
-/// `demangle_output` is set (dumps, traces and kernel-check verdicts), never
-/// for a program's result value, which may spell such a name in a string.
+/// `demangle_output` is set (dumps, trace step listings and kernel-check
+/// verdicts), never for a program's result value or a trace's `result:` line,
+/// which may spell such a name in a string.
 fn with_file_program(
     file: &str,
     demangle_output: bool,
@@ -829,6 +836,15 @@ mod tests {
         assert_eq!(run_modules("verbatim_value", &files, &["MAIN"]), expected);
         let core = run_modules("verbatim_value_core", &files, &["MAIN", "--core"]);
         assert_eq!(core, expected);
+    }
+
+    #[test]
+    fn trace_result_line_is_not_demangled() {
+        let lib = "let f = fun x -> x + 1;";
+        let main = "import \"lib.par\";\nlet f = fun x -> x;\n\"#lib.f\"";
+        let files = [("lib.par", lib), ("main.par", main)];
+        let out = run_modules("verbatim_trace", &files, &["trace", "MAIN"]).expect("trace runs");
+        assert_eq!(out.lines().last(), Some("result: \"#lib.f\""), "{out}");
     }
 
     #[test]
