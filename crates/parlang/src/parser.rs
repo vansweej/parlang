@@ -1477,16 +1477,16 @@ parser! {
                     (
                         identifier().skip(spaces()),
                         token(':').skip(spaces()),
-                        pattern().skip(spaces())
+                        nested(pattern()).skip(spaces())
                     ).map(|(name, _, pat)| (name, pat)),
                     token(',').skip(spaces())
                 )
             ).map(Pattern::Record)),
-            // Tuple pattern: (p1, p2, ...)
+            // Tuple pattern: (p1, p2, ...), one nesting level
             attempt(between(
                 token('(').skip(spaces()),
                 token(')'),
-                (
+                nested((
                     optional(pattern().skip(spaces())),
                     many(token(',').skip(spaces()).with(pattern().skip(spaces()))),
                 )
@@ -1506,7 +1506,7 @@ parser! {
                                 Pattern::Tuple(patterns)
                             }
                         }
-                    }),
+                    })),
             )),
             // Wildcard pattern: _
             attempt(token('_').skip(combine::not_followed_by(alpha_num().or(token('_')))).map(|_| Pattern::Wildcard)),
@@ -1599,11 +1599,11 @@ parser! {
                         Pattern::Literal(Literal::Int(value))
                     })
             }),
-            // Parenthesized pattern or tuple pattern
+            // Parenthesized pattern or tuple pattern (one nesting level)
             attempt(between(
                 token('(').skip(spaces()),
                 token(')'),
-                (
+                nested((
                     optional(pattern().skip(spaces())),
                     many(token(',').skip(spaces()).with(pattern().skip(spaces()))),
                 )
@@ -1622,7 +1622,7 @@ parser! {
                                 }
                             }
                         }
-                    }),
+                    })),
             )),
             // Nested constructor pattern (without arguments for simplicity in atoms)
             attempt(
@@ -2315,6 +2315,41 @@ mod tests {
             parse_on_big_stack(nested_comments(1_000_000)),
             Err(nesting_error())
         );
+    }
+
+    /// A parenthesised, a nested `Some`, a tuple and a record pattern, each
+    /// nested `n` levels deep, inside a one-arm `match`.
+    fn deep_pattern_matches(n: usize) -> [String; 4] {
+        [
+            format!("{}x{}", "(".repeat(n), ")".repeat(n)),
+            format!("{}x{}", "Some (".repeat(n), ")".repeat(n)),
+            format!("{}x{}", "(".repeat(n), ", y)".repeat(n)),
+            format!("{}x{}", "{ a: ".repeat(n), " }".repeat(n)),
+        ]
+        .map(|pattern| format!("match 0 with | {pattern} -> 0"))
+    }
+
+    #[test]
+    fn deep_patterns_under_the_limit_parse() {
+        // 900 pattern levels plus the enclosing `match` level stay under 1000.
+        for input in deep_pattern_matches(900) {
+            let result = parse_on_big_stack(input);
+            assert!(result.is_ok(), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn deep_patterns_past_the_limit_are_a_parse_error() {
+        for input in deep_pattern_matches(crate::depth::MAX_PARSE_NESTING + 1) {
+            assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+        }
+    }
+
+    #[test]
+    fn huge_pattern_nesting_is_a_parse_error_not_an_abort() {
+        for input in deep_pattern_matches(1_000_000) {
+            assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+        }
     }
 
     #[test]
