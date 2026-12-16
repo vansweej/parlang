@@ -72,11 +72,11 @@ parser! {
     {
         (
             string("{-"),
-            combine::skip_many(choice((
+            nested(combine::skip_many(choice((
                 attempt(block_comment()),
                 combine::parser::combinator::not_followed_by(string("-}"))
                     .with(combine::any().map(|_| ())),
-            ))),
+            )))),
             string("-}"),
         )
             .map(|_| ())
@@ -1757,16 +1757,20 @@ parser! {
     }
 }
 
-/// Open one expression level around `inner`.
+/// Open one nesting level around `inner`.
 ///
-/// When [`crate::depth::MAX_PARSE_NESTING`] levels are already open this
+/// Expressions, patterns, type expressions and block comments all open
+/// their levels through this combinator, so they share one budget. Wrap
+/// only parsers that run after the construct's opening token was consumed:
+/// a refusal is sticky even when `inner` would not have matched. When
+/// [`crate::depth::MAX_PARSE_NESTING`] levels are already open this
 /// fails without parsing; the refusal stays recorded in the parse state,
 /// and the public entry points report it whatever the combinator result.
-fn nested<Input, P>(mut inner: P) -> impl Parser<Input, Output = Expr>
+fn nested<Input, P>(mut inner: P) -> impl Parser<Input, Output = P::Output>
 where
     Input: Stream<Token = char>,
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
-    P: Parser<Input, Output = Expr>,
+    P: Parser<Input>,
 {
     parser(move |input: &mut Input| {
         if !enter_nesting() {
@@ -2284,6 +2288,31 @@ mod tests {
     fn huge_nesting_is_a_parse_error_not_an_abort() {
         assert_eq!(
             parse_on_big_stack(nested_parens(1_000_000)),
+            Err(nesting_error())
+        );
+    }
+
+    /// `n` nested block comments in front of `1`; each comment opens one level.
+    fn nested_comments(n: usize) -> String {
+        format!("{}{} 1", "{-".repeat(n), "-}".repeat(n))
+    }
+
+    #[test]
+    fn nested_block_comments_under_the_limit_parse() {
+        // 900 comment levels and no enclosing expression level stay under 1000.
+        assert_eq!(parse_on_big_stack(nested_comments(900)), Ok(Expr::Int(1)));
+    }
+
+    #[test]
+    fn nested_block_comments_past_the_limit_are_a_parse_error() {
+        let input = nested_comments(crate::depth::MAX_PARSE_NESTING + 1);
+        assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+    }
+
+    #[test]
+    fn huge_block_comment_nesting_is_a_parse_error_not_an_abort() {
+        assert_eq!(
+            parse_on_big_stack(nested_comments(1_000_000)),
             Err(nesting_error())
         );
     }
