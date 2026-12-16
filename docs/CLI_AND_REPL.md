@@ -118,7 +118,7 @@ parlang crates/parlang/examples/simple.par --core  # same, on Core
 `pipeline::link_file_imports`, which links the file's imports and the
 implicit prelude. If linking returns nothing (the lenient outline parse finds no imports
 and the program does not parse), it falls back to `parse_program` to report the parse error.
-Internal names are demangled in errors, dumps, traces and kernel-check verdicts, but not in a program's result value.
+Internal names are demangled in errors, dumps, trace step listings and kernel-check verdicts, but not in a program's result value or a trace's `result:` line.
 
 `run_program` then picks a path:
 
@@ -344,8 +344,10 @@ parlang trace f.par --fuel 500   # step limit (default 10000)
 
 `pipeline::trace_core` prints numbered reductions as `<i>: <term>` (a single
 entry may span several lines). With `--raw` it prints every machine step as
-`<i>: [<kind>] <state>`. The last line is `result: <output>`, which comes
-from a separate run without tracing. For `1 + 2`:
+`<i>: [<kind>] <state>`. The last line is `result: <output>`. A result that
+prints natively is read from the traced run's final value; any other result
+comes from a separate run without tracing. The `result:` line is never
+demangled. For `1 + 2`:
 
 ```
 0: +(1, 2)

@@ -649,6 +649,29 @@ impl Elab {
             }
         }
 
+        // After dictionary insertion only `Int`, `Char` and `Float` operands
+        // keep a primitive ordering operator; anything else must have become
+        // `compare` on an `Ord` dictionary, so reject it here.
+        let ordering = match op {
+            BinOp::Lt => Some("<"),
+            BinOp::Gt => Some(">"),
+            BinOp::Le => Some("<="),
+            BinOp::Ge => Some(">="),
+            _ => None,
+        };
+        if let Some(sym) = ordering {
+            let lhs_core = self.conv_type(&lhs.ty)?;
+            if !matches!(
+                lhs_core,
+                CoreType::Base(BaseType::Int | BaseType::Char | BaseType::Float)
+            ) {
+                return Err(unsupported(
+                    sym,
+                    &format!("ordering on non-base type {}", lhs.ty),
+                ));
+            }
+        }
+
         let l2 = self.elab_expr(lhs)?;
         let r2 = self.elab_expr(rhs)?;
 
@@ -964,6 +987,28 @@ mod tests {
     #[test]
     fn float_less_equal_rewrites() {
         assert_eq!(run_src("1.5 <= 2.5"), parlang_core::Value::Bool(true));
+    }
+
+    /// Ordering on a tuple without dictionary insertion is `Unsupported`
+    /// instead of being lowered to the primitive `<`.
+    #[test]
+    fn ordering_on_non_base_type_is_unsupported() {
+        for src in [
+            "(1, 2) < (3, 4)",
+            "(1, 2) > (3, 4)",
+            "(1, 2) <= (3, 4)",
+            "(1, 2) >= (3, 4)",
+        ] {
+            let result = elab_src(src);
+            assert!(
+                matches!(
+                    &result,
+                    Err(ElabError::Unsupported { reason, .. })
+                        if reason.contains("ordering on non-base type")
+                ),
+                "{src}"
+            );
+        }
     }
 
     /// `if 1 < 2 then 10 else 20` evaluates to `10`.

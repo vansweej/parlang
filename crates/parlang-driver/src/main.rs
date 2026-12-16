@@ -131,8 +131,8 @@ impl Loaded {
         }
     }
 
-    /// `outcome` with both its text and its error demangled, for dumps and
-    /// traces (never for a program's result value).
+    /// `outcome` with both its text and its error demangled, for dumps (never
+    /// for a program's result value, nor a trace's `result:` line).
     fn demangle_outcome(&self, outcome: Result<String, String>) -> Result<String, String> {
         outcome
             .map(|text| self.demangle(&text))
@@ -171,7 +171,9 @@ fn main() -> ExitCode {
 fn run_cli(cli: &Cli) -> ExitCode {
     if let Some(Commands::Trace { path, fuel, raw }) = &cli.command {
         return print_outcome(load_program(path).and_then(|loaded| {
-            loaded.demangle_outcome(parlang::pipeline::trace_core(loaded.program(), *fuel, *raw))
+            parlang::pipeline::trace_core_parts(loaded.program(), *fuel, *raw)
+                .map(|(steps, result)| loaded.demangle(&steps) + &result)
+                .map_err(|text| loaded.demangle(&text))
         }));
     }
 

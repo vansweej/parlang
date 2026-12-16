@@ -505,3 +505,18 @@ fn result_values_are_printed_verbatim() {
         assert_eq!(stdout.trim(), "\"#lib.f\"", "unexpected output for {tag}");
     }
 }
+
+#[test]
+fn trace_result_line_is_printed_verbatim() {
+    let lib = "let f = fun x -> x + 1;";
+    let main = "import \"lib.par\";\nlet f = fun x -> x;\n\"#lib.f\"";
+    let files = [("lib.par", lib), ("main.par", main)];
+    let output = run_temp_modules("verbatim_trace", &files, &["trace"]);
+    assert!(output.status.success(), "driver trace failed");
+    let stdout = String::from_utf8(output.stdout).expect("stdout is valid utf-8");
+    assert_eq!(
+        stdout.lines().last(),
+        Some("result: \"#lib.f\""),
+        "{stdout}"
+    );
+}
