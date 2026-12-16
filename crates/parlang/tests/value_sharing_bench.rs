@@ -315,6 +315,33 @@ fn core_allocations_linear_without_literal() -> Result<(), String> {
     Ok(())
 }
 
+/// The Core allocation count of the string-literal workloads grows
+/// linearly: doubling `n` from 200 to 400 must less than triple it. The
+/// machine moves constructor, primitive and `if` argument terms into its
+/// frames; cloning them made the count quadratic (about 360 hundredths
+/// here). Locking and the evaluator stack are handled inside `measure`.
+#[test]
+fn core_allocation_count_is_linear() -> Result<(), String> {
+    for workload in [
+        Workload::PreludeLength,
+        Workload::MapThenLength,
+        Workload::TwoParamRecursion,
+    ] {
+        let small = measure(Evaluator::Core, workload, 200)?;
+        let large = measure(Evaluator::Core, workload, 400)?;
+        assert_eq!(small.result_text, "200");
+        assert_eq!(large.result_text, "400");
+        let ratio = growth_ratio_percent(small.allocations, large.allocations);
+        assert!(
+            matches!(ratio, Some(percent) if percent < 300),
+            "Core {workload:?}: allocations {} -> {} (ratio {ratio:?} hundredths)",
+            small.allocations,
+            large.allocations
+        );
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "measurement report: run with --ignored --nocapture --test-threads=1 inside the memory-contained wrapper"]
 fn value_sharing_report() {
