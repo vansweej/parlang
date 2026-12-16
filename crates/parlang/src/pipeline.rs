@@ -334,6 +334,23 @@ pub fn dump_lint(program: &Program, dot: bool) -> Result<String, String> {
 /// elaborate into Core, fails Core Lint, or if tracing/evaluation fails
 /// (including exhausting `fuel`).
 pub fn trace_core(program: &Program, fuel: usize, raw: bool) -> Result<String, String> {
+    let (steps, result) = trace_core_parts(program, fuel, raw)?;
+    Ok(steps + &result)
+}
+
+/// Like [`trace_core`], but returns the numbered listing and the final
+/// `result: <text>` line (with its trailing newline) separately, so a caller
+/// can demangle renamed names in the listing while printing the result value
+/// verbatim.
+///
+/// # Errors
+///
+/// The errors of [`trace_core`].
+pub fn trace_core_parts(
+    program: &Program,
+    fuel: usize,
+    raw: bool,
+) -> Result<(String, String), String> {
     let elab = core_of_program(program)?;
     let steps = trace(&elab.term, &Environment::new(), Some(fuel)).map_err(|e| match e {
         EvalError::StepLimit => format!("trace error: step limit of {fuel} exceeded"),
@@ -352,17 +369,27 @@ pub fn trace_core(program: &Program, fuel: usize, raw: bool) -> Result<String, S
     }
 
     // The final `Halt` entry must hold `Return(value)`. The result line is the
-    // program output, computed untraced (TM-8d), so `show` reductions neither
-    // appear in the listing nor spend `fuel`.
+    // program output (TM-8d); `show` reductions neither appear in the listing
+    // nor spend `fuel`. A natively printed result is read off that value.
     let halted = steps.last().map(|step| &step.state.control);
-    let Some(parlang_core::machine::Control::Return(_)) = halted else {
+    let Some(parlang_core::machine::Control::Return(value)) = halted else {
         return Err("trace error: trace did not halt with a value".to_string());
     };
-    let output = run_core(program)?;
-    let shown = output.trim_end_matches('\n');
-    let _ = writeln!(out, "result: {shown}");
+    let (_, _, shown) = typecheck_output(program)?;
+    let text = if crate::output::prints_natively(&shown) {
+        crate::output::core_output(value, &shown)?
+    } else {
+        // A non-native result prints its `show` string, which the traced term
+        // (elaborated without the `show` wrapper) does not compute, so it runs
+        // once more, untraced and unbounded. It terminates for the built-in
+        // and derived `show` (the traced run already reached a value within
+        // `fuel`); a divergent user `Show` instance would hang here exactly
+        // as before.
+        run_core(program)?.trim_end_matches('\n').to_string()
+    };
+    let result = format!("result: {text}\n");
 
-    Ok(out)
+    Ok((out, result))
 }
 
 /// Elaborates and lints `program`, then checks whether the top-level function
@@ -1356,6 +1383,21 @@ mod tests {
             trace_core(&prog("1 + 2 * 3"), 1, false),
             Err("trace error: step limit of 1 exceeded".to_string())
         );
+    }
+
+    /// `trace_core_parts` returns the `trace_core` text split into the
+    /// listing and the `result:` line, for native and non-native results.
+    #[test]
+    fn trace_core_parts_split_the_trace_text() {
+        for raw in [false, true] {
+            let (steps, result) = trace_core_parts(&prog("1 + 2"), 10_000, raw).expect("trace ok");
+            assert_eq!(result, "result: 3\n");
+            let joined = trace_core(&prog("1 + 2"), 10_000, raw);
+            assert_eq!(joined, Ok(format!("{steps}{result}")));
+        }
+        let src = format!("{STRING_LIST}\"ab\"");
+        let (_, shown) = trace_core_parts(&prog(&src), 10_000, false).expect("trace ok");
+        assert_eq!(shown, "result: \"ab\"\n");
     }
 
     #[test]
