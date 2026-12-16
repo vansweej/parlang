@@ -43,7 +43,8 @@ This maps to the Rust `Value` enum:
   holds the parameter, the body and the captured environment.
 - `RecClosure(Box<RecClosureData>)`: a distinct variant from `Closure`
   whose boxed struct also carries the recursive binding's name.
-- `Con(name, Vec<Value>)`
+- `Con(name, Rc<[Value]>)`: fields are reference-counted, so copying a
+  value into an environment is O(1).
 
 ## Environments
 

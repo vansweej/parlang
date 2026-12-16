@@ -24,7 +24,7 @@ constructor values:
   struct `RecClosureData` also records the name the closure was bound
   under in its originating `LetRec`. The machine re-inserts that name at
   every application, so recursion can go to any depth (see "Recursion").
-- `Con(name, Vec<Value>)` — a constructor application value.
+- `Con(name, Rc<[Value]>)` — a constructor application value; fields are shared, so clones are O(1). Build with `Value::con`.
 
 ### `Environment`
 
