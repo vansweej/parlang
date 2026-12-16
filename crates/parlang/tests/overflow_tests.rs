@@ -323,6 +323,26 @@ fn test_parse_i64_min_via_expression() {
     assert_eq!(result, Ok(Value::Int(-9_223_372_036_854_775_808)));
 }
 
+/// Builds a long runtime list tail-recursively and counts it.
+const LONG_LIST_SRC: &str = "data List a = Nil | Cons a (List a);\nlet build = rec b -> fun acc -> fun k -> if k == 0 then acc else b (Cons 1 acc) (k - 1);\nlet len = rec l -> fun acc -> fun xs -> (match xs with | Nil -> acc | Cons _ t -> l (acc + 1) t);\nlet xs = build Nil 300000;\nlen 0 xs";
+
+#[test]
+fn long_runtime_list_is_counted_and_dropped_on_both_evaluators() {
+    let outputs = run_on_evaluator_stack(|| {
+        let program = parlang::parse_program(LONG_LIST_SRC)?;
+        let (runnable, shown) = parlang::pipeline::prepare_surface(&program)?;
+        let value = parlang::eval::eval_program(&runnable, &Environment::new())
+            .map_err(|error| error.to_string())?;
+        let surface = parlang::output::surface_output(&value, &shown)?;
+        let core = parlang::pipeline::run_core(&program)?;
+        Ok::<(String, String), String>((surface, core))
+    })
+    .expect("the evaluator worker runs");
+    let (surface, core) = outputs.expect("both evaluators run the long list");
+    assert_eq!(surface.trim_end(), "300000");
+    assert_eq!(core.trim_end(), "300000");
+}
+
 // ============================================================================
 // TUPLE PROJECTION OVERFLOW TESTS
 // ============================================================================
