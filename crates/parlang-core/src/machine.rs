@@ -248,7 +248,7 @@ impl Machine {
             Term::App(function, argument) => Ok(self.eval_app(*function, *argument)),
             Term::Let(name, value, body) => Ok(self.eval_let(name, *value, *body)),
             Term::LetRec(name, ann, value, body) => self.eval_letrec(name, ann, *value, *body),
-            Term::Con(name, _ty_args, args) => self.eval_con(name, &args),
+            Term::Con(name, _ty_args, args) => self.eval_con(name, args),
             Term::TyLam(_, _, inner) | Term::TyApp(inner, _) => Ok(self.eval_erased(*inner)),
             Term::Case(scrutinee, alts) => Ok(self.eval_case(*scrutinee, alts)),
         }
@@ -344,7 +344,9 @@ impl Machine {
         Ok(StepOutcome::Continue(StepKind::LetBind))
     }
 
-    fn eval_con(&mut self, name: String, args: &[Term]) -> Result<StepOutcome, EvalError> {
+    /// Dispatches a `Con` node by name. Takes ownership of `args` so that
+    /// argument terms move into frames instead of being deep-cloned.
+    fn eval_con(&mut self, name: String, args: Vec<Term>) -> Result<StepOutcome, EvalError> {
         match name.as_str() {
             "if" => self.eval_if(args),
             "+" | "-" | "*" | "/" | "<" | "eq" | "$show_len" | "$show_at" | "$show_string" => {
@@ -354,46 +356,53 @@ impl Machine {
         }
     }
 
-    fn eval_if(&mut self, args: &[Term]) -> Result<StepOutcome, EvalError> {
-        if args.len() != 3 {
-            return Err(arity_error(3, args.len()));
-        }
+    /// Evaluates the condition of `if`, moving both branches into the frame.
+    fn eval_if(&mut self, args: Vec<Term>) -> Result<StepOutcome, EvalError> {
+        let [condition, then_term, else_term]: [Term; 3] = args
+            .try_into()
+            .map_err(|args: Vec<Term>| arity_error(3, args.len()))?;
         self.state.kont.push(Frame::IfBranch(
-            args[1].clone(),
-            args[2].clone(),
+            then_term,
+            else_term,
             self.state.env.clone(),
         ));
-        self.state.control = Control::Eval(args[0].clone());
+        self.state.control = Control::Eval(condition);
         Ok(StepOutcome::Continue(StepKind::Push))
     }
 
-    fn eval_prim(&mut self, op: String, args: &[Term]) -> Result<StepOutcome, EvalError> {
+    /// Evaluates the first operand of a primitive; the remaining operands
+    /// move into the frame in their natural order.
+    fn eval_prim(&mut self, op: String, mut args: Vec<Term>) -> Result<StepOutcome, EvalError> {
         let expected = prim_arity(&op);
         if args.len() != expected {
             return Err(arity_error(expected, args.len()));
         }
+        let first = args.remove(0);
         self.state.kont.push(Frame::PrimArgs(
             op,
             Vec::new(),
-            args[1..].to_vec(),
+            args,
             self.state.env.clone(),
         ));
-        self.state.control = Control::Eval(args[0].clone());
+        self.state.control = Control::Eval(first);
         Ok(StepOutcome::Continue(StepKind::Push))
     }
 
-    fn eval_constructor(&mut self, name: String, args: &[Term]) -> StepOutcome {
+    /// Evaluates the first field of a constructor; the remaining fields move
+    /// into the frame in their natural order.
+    fn eval_constructor(&mut self, name: String, mut args: Vec<Term>) -> StepOutcome {
         if args.is_empty() {
             self.state.control = Control::Return(Value::con(name, Vec::new()));
             return StepOutcome::Continue(StepKind::Construct);
         }
+        let first = args.remove(0);
         self.state.kont.push(Frame::ConArgs(
             name,
             Vec::new(),
-            args[1..].to_vec(),
+            args,
             self.state.env.clone(),
         ));
-        self.state.control = Control::Eval(args[0].clone());
+        self.state.control = Control::Eval(first);
         StepOutcome::Continue(StepKind::Push)
     }
 
@@ -914,6 +923,26 @@ mod tests {
     use super::*;
     use crate::base_type::BaseType;
     use crate::builder::{app, base_ty, con, fun_ty, int, lam, letrec, var};
+
+    /// An `if` with two arguments reports the arity error unchanged after
+    /// `eval_if` switched to consuming its argument vector.
+    #[test]
+    fn if_with_two_arguments_is_an_arity_error() {
+        let term = Term::Con(
+            "if".to_string(),
+            Vec::new(),
+            vec![Term::Lit(Lit::Bool(true)), Term::Lit(Lit::Int(1))],
+        );
+        let result = run(&term, &Environment::new(), None);
+        assert!(
+            matches!(
+                &result,
+                Err(EvalError::TypeMismatch { expected, found })
+                    if expected == "3 arguments" && found == "2 arguments"
+            ),
+            "unexpected result: {result:?}"
+        );
+    }
 
     #[test]
     fn displays_machine_state_and_step_kind() -> Result<(), crate::error::BuildError> {

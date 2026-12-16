@@ -48,6 +48,14 @@ Applying a closure clones only its body term (none when the closure is
 uniquely held). The non-ignored `value_sharing_is_linear` test in
 `crates/parlang/tests/value_sharing_bench.rs` guards linear peak memory.
 
+The machine moves the argument terms of constructors, primitives and `if`
+into its frames instead of cloning them. Evaluating a long string literal
+(an n-deep `Cons` term) therefore allocates linearly. The non-ignored
+`core_allocation_count_is_linear` test guards the Core allocation count
+of the string-literal workloads, and
+`core_allocations_linear_without_literal` is its runtime-built-list
+control. Per-call closure body clones remain (constant per call).
+
 ### `EvalError`
 
 All evaluation error variants:
