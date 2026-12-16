@@ -41,11 +41,11 @@ mod tests {
     fn displays_runtime_values() -> Result<(), crate::error::BuildError> {
         assert_eq!(Value::Int(3).to_string(), "3");
         assert_eq!(Value::Char('a').to_string(), "'a'");
-        assert_eq!(Value::Con("Nil".to_string(), vec![]).to_string(), "Nil");
+        assert_eq!(Value::con("Nil".to_string(), vec![]).to_string(), "Nil");
         assert_eq!(
-            Value::Con(
+            Value::con(
                 "Cons".to_string(),
-                vec![Value::Int(1), Value::Con("Nil".to_string(), vec![])],
+                vec![Value::Int(1), Value::con("Nil".to_string(), vec![])],
             )
             .to_string(),
             "Cons(1, Nil)"

@@ -10,6 +10,10 @@ Constructor deconstruction (deferred below to "Arc F") is now decided by ADR
 Strings in Core are `List Char` under this `Cons`/`Nil` encoding; see ADR 0004
 (`0004-core-char-and-strings.md`) for the Core `Char` model.
 
+Later change (BL-6): the runtime representation is now
+`Value::Con(String, Rc<[Value]>)`, so list cells share their tails instead of
+deep-copying them. The `Cons`/`Nil` encoding below is unchanged.
+
 ## Context
 
 Arc E, Arc F, and Arc G require a stable, frozen encoding for list values so

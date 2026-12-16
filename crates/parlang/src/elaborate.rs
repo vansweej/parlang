@@ -1035,7 +1035,7 @@ mod tests {
         let src = "let id = fun x -> x in (id 1, id true)";
         assert_eq!(
             run_src(src),
-            parlang_core::Value::Con(
+            parlang_core::Value::con(
                 "(,)".to_string(),
                 vec![parlang_core::Value::Int(1), parlang_core::Value::Bool(true)]
             )
@@ -1065,7 +1065,7 @@ mod tests {
     fn record_value_sorted_fields() {
         assert_eq!(
             run_src("{name: 1, age: 2}"),
-            parlang_core::Value::Con(
+            parlang_core::Value::con(
                 "{age,name}".to_string(),
                 vec![parlang_core::Value::Int(2), parlang_core::Value::Int(1)]
             )
@@ -1077,7 +1077,7 @@ mod tests {
     fn data_constructor_with_type_args() {
         assert_eq!(
             run_src("data Option a = Some a | None;\nSome 5"),
-            parlang_core::Value::Con("Some".to_string(), vec![parlang_core::Value::Int(5)])
+            parlang_core::Value::con("Some".to_string(), vec![parlang_core::Value::Int(5)])
         );
     }
 
@@ -1086,7 +1086,7 @@ mod tests {
     fn nullary_constructor_defaults_type_arg() {
         assert_eq!(
             run_src("data Option a = Some a | None;\nNone"),
-            parlang_core::Value::Con("None".to_string(), vec![])
+            parlang_core::Value::con("None".to_string(), vec![])
         );
     }
 
@@ -1094,9 +1094,9 @@ mod tests {
     #[test]
     fn string_literal_is_char_list() {
         use parlang_core::Value as V;
-        let nil = V::Con("Nil".to_string(), vec![]);
-        let b = V::Con("Cons".to_string(), vec![V::Char('b'), nil]);
-        let ab = V::Con("Cons".to_string(), vec![V::Char('a'), b]);
+        let nil = V::con("Nil".to_string(), vec![]);
+        let b = V::con("Cons".to_string(), vec![V::Char('b'), nil]);
+        let ab = V::con("Cons".to_string(), vec![V::Char('a'), b]);
         assert_eq!(run_src("data List a = Nil | Cons a (List a);\n\"ab\""), ab);
     }
 
@@ -1167,7 +1167,7 @@ mod tests {
     fn hkt_unwrap_runs_on_core() {
         use parlang_core::Value as V;
         let src = format!("{HKT_DECLS}unwrap (MkWrap (Some 1))");
-        assert_eq!(run_src(&src), V::Con("Some".to_string(), vec![V::Int(1)]));
+        assert_eq!(run_src(&src), V::con("Some".to_string(), vec![V::Int(1)]));
     }
 
     /// `Wrap` instantiated at the partial `List` runs on Core.
@@ -1175,9 +1175,9 @@ mod tests {
     fn hkt_wrap_list_runs_on_core() {
         use parlang_core::Value as V;
         let src = format!("{HKT_DECLS}MkWrap (Cons 1 Nil)");
-        let nil = V::Con("Nil".to_string(), vec![]);
-        let list = V::Con("Cons".to_string(), vec![V::Int(1), nil]);
-        assert_eq!(run_src(&src), V::Con("MkWrap".to_string(), vec![list]));
+        let nil = V::con("Nil".to_string(), vec![]);
+        let list = V::con("Cons".to_string(), vec![V::Int(1), nil]);
+        assert_eq!(run_src(&src), V::con("MkWrap".to_string(), vec![list]));
     }
 
     /// `Wrap` is registered with its inferred parameter kinds.
@@ -1199,11 +1199,11 @@ mod tests {
         let e = elab_src(&format!("{decls}0")).expect("elaborate");
         let t = e.env.data_type("T").expect("T registered");
         assert_eq!(t.param_kinds, vec![Kind::arrow(Kind::Star, Kind::Star)]);
-        let some = V::Con("Some".to_string(), vec![V::Int(1)]);
-        let wrapped = V::Con("MkWrap".to_string(), vec![some]);
+        let some = V::con("Some".to_string(), vec![V::Int(1)]);
+        let wrapped = V::con("MkWrap".to_string(), vec![some]);
         assert_eq!(
             run_src(&format!("{decls}MkT (MkWrap (Some 1))")),
-            V::Con("MkT".to_string(), vec![wrapped])
+            V::con("MkT".to_string(), vec![wrapped])
         );
     }
 
@@ -1212,10 +1212,10 @@ mod tests {
     fn hkt_fix_runs_on_core() {
         use parlang_core::Value as V;
         let src = format!("{HKT_DECLS}data Fix f = In (f (Fix f));\nIn (Some (In None))");
-        let none = V::Con("None".to_string(), vec![]);
-        let inner = V::Con("In".to_string(), vec![none]);
-        let some = V::Con("Some".to_string(), vec![inner]);
-        assert_eq!(run_src(&src), V::Con("In".to_string(), vec![some]));
+        let none = V::con("None".to_string(), vec![]);
+        let inner = V::con("In".to_string(), vec![none]);
+        let some = V::con("Some".to_string(), vec![inner]);
+        assert_eq!(run_src(&src), V::con("In".to_string(), vec![some]));
     }
 
     /// `unwrap` binds its head variable with a `* -> *` `TyLam`.

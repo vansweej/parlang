@@ -248,7 +248,7 @@ fn test_float_in_tuple() {
     let env = Environment::new();
     assert_eq!(
         eval(&expr, &env),
-        Ok(Value::Tuple(vec![
+        Ok(Value::tuple(vec![
             Value::Float(1.5),
             Value::Float(2.5),
             Value::Float(3.5)

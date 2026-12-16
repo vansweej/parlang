@@ -257,6 +257,33 @@ fn ratio_text(previous: usize, current: usize) -> String {
     }
 }
 
+/// Peak evaluation memory grows at most linearly: doubling the input from
+/// 200 to 400 characters must less than triple `peak_eval_bytes` for every
+/// evaluator and workload.
+#[test]
+fn value_sharing_is_linear() -> Result<(), String> {
+    for evaluator in [Evaluator::Surface, Evaluator::Core] {
+        for workload in [
+            Workload::PreludeLength,
+            Workload::MapThenLength,
+            Workload::TwoParamRecursion,
+        ] {
+            let small = measure(evaluator, workload, 200)?;
+            let large = measure(evaluator, workload, 400)?;
+            assert_eq!(small.result_text, "200");
+            assert_eq!(large.result_text, "400");
+            let ratio = growth_ratio_percent(small.peak_eval_bytes, large.peak_eval_bytes);
+            assert!(
+                matches!(ratio, Some(percent) if percent < 300),
+                "{evaluator:?} {workload:?}: peak {} -> {} (ratio {ratio:?} hundredths)",
+                small.peak_eval_bytes,
+                large.peak_eval_bytes
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "measurement report: run with --ignored --nocapture --test-threads=1 inside the memory-contained wrapper"]
 fn value_sharing_report() {

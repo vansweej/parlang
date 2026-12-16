@@ -384,7 +384,7 @@ impl Machine {
 
     fn eval_constructor(&mut self, name: String, args: &[Term]) -> StepOutcome {
         if args.is_empty() {
-            self.state.control = Control::Return(Value::Con(name, Vec::new()));
+            self.state.control = Control::Return(Value::con(name, Vec::new()));
             return StepOutcome::Continue(StepKind::Construct);
         }
         self.state.kont.push(Frame::ConArgs(
@@ -507,7 +507,7 @@ impl Machine {
     ) -> StepOutcome {
         done.push(value);
         if rest.is_empty() {
-            self.state.control = Control::Return(Value::Con(name, done));
+            self.state.control = Control::Return(Value::con(name, done));
             return StepOutcome::Continue(StepKind::Construct);
         }
         let next = rest.remove(0);
@@ -541,7 +541,7 @@ impl Machine {
             });
         }
         let mut call_env = env;
-        for (binder, arg) in alt.binders.iter().zip(args) {
+        for (binder, arg) in alt.binders.iter().zip(args.iter().cloned()) {
             call_env = call_env.extend(binder, arg);
         }
         self.state.env = call_env;
@@ -848,8 +848,8 @@ fn apply_show_string(values: &[Value]) -> Result<Value, EvalError> {
     Ok(text
         .chars()
         .rev()
-        .fold(Value::Con(nil_name.to_string(), Vec::new()), |tail, c| {
-            Value::Con(cons_name.to_string(), vec![Value::Char(c), tail])
+        .fold(Value::con(nil_name, Vec::new()), |tail, c| {
+            Value::con(cons_name, vec![Value::Char(c), tail])
         }))
 }
 
@@ -859,7 +859,7 @@ fn show_string_names(quote: &Value) -> Option<(&str, &str)> {
     let Value::Con(cons_name, fields) = quote else {
         return None;
     };
-    match fields.as_slice() {
+    match &fields[..] {
         [Value::Char(_), Value::Con(nil_name, rest)] if rest.is_empty() => {
             Some((cons_name.as_str(), nil_name.as_str()))
         }
@@ -877,7 +877,7 @@ fn show_string_chars(list: &Value) -> Option<Vec<char>> {
         let Value::Con(_, fields) = node else {
             return None;
         };
-        match fields.as_slice() {
+        match &fields[..] {
             [] => return Some(chars),
             [Value::Char(c), tail] => {
                 chars.push(*c);
@@ -1057,10 +1057,11 @@ mod tests {
             Ok(term)
         };
         let value = |text: &str| {
-            text.chars().rev().fold(
-                Value::Con("#prelude.Nil".to_string(), Vec::new()),
-                |tail, c| Value::Con("#prelude.Cons".to_string(), vec![Value::Char(c), tail]),
-            )
+            text.chars()
+                .rev()
+                .fold(Value::con("#prelude.Nil", Vec::new()), |tail, c| {
+                    Value::con("#prelude.Cons", vec![Value::Char(c), tail])
+                })
         };
         assert_eq!(prim_arity("$show_string"), 2);
         assert_eq!(

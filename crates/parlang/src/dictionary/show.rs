@@ -843,7 +843,7 @@ mod tests {
             let Value::Variant(ctor, args) = current else {
                 return None;
             };
-            match (ctor.as_str(), args.as_slice()) {
+            match (ctor.as_str(), &args[..]) {
                 ("Nil", []) => return Some(out),
                 ("Cons", [Value::Char(c), rest]) => {
                     out.push(*c);

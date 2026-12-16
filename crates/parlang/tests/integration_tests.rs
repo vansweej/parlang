@@ -1072,7 +1072,7 @@ fn test_tuple_simple() {
     let result = parse_and_eval("(1, 2, 3)");
     assert_eq!(
         result,
-        Ok(Value::Tuple(vec![
+        Ok(Value::tuple(vec![
             Value::Int(1),
             Value::Int(2),
             Value::Int(3)
@@ -1083,7 +1083,7 @@ fn test_tuple_simple() {
 #[test]
 fn test_tuple_empty() {
     let result = parse_and_eval("()");
-    assert_eq!(result, Ok(Value::Tuple(vec![])));
+    assert_eq!(result, Ok(Value::tuple(vec![])));
 }
 
 #[test]
@@ -1091,7 +1091,7 @@ fn test_tuple_mixed_types() {
     let result = parse_and_eval("(42, true)");
     assert_eq!(
         result,
-        Ok(Value::Tuple(vec![Value::Int(42), Value::Bool(true)]))
+        Ok(Value::tuple(vec![Value::Int(42), Value::Bool(true)]))
     );
 }
 
@@ -1100,9 +1100,9 @@ fn test_tuple_nested() {
     let result = parse_and_eval("((1, 2), (3, 4))");
     assert_eq!(
         result,
-        Ok(Value::Tuple(vec![
-            Value::Tuple(vec![Value::Int(1), Value::Int(2)]),
-            Value::Tuple(vec![Value::Int(3), Value::Int(4)]),
+        Ok(Value::tuple(vec![
+            Value::tuple(vec![Value::Int(1), Value::Int(2)]),
+            Value::tuple(vec![Value::Int(3), Value::Int(4)]),
         ]))
     );
 }
@@ -1134,7 +1134,7 @@ fn test_tuple_with_let() {
     let code = "let pair = (42, true) in pair";
     assert_eq!(
         parse_and_eval(code),
-        Ok(Value::Tuple(vec![Value::Int(42), Value::Bool(true)]))
+        Ok(Value::tuple(vec![Value::Int(42), Value::Bool(true)]))
     );
 }
 
@@ -1155,7 +1155,7 @@ fn test_function_returning_tuple() {
     let code = "let f = fun x -> (x, x + 1) in f 5";
     assert_eq!(
         parse_and_eval(code),
-        Ok(Value::Tuple(vec![Value::Int(5), Value::Int(6)]))
+        Ok(Value::tuple(vec![Value::Int(5), Value::Int(6)]))
     );
 }
 
@@ -1164,7 +1164,7 @@ fn test_tuple_swap() {
     let code = "let swap = fun p -> (p.1, p.0) in swap (5, 10)";
     assert_eq!(
         parse_and_eval(code),
-        Ok(Value::Tuple(vec![Value::Int(10), Value::Int(5)]))
+        Ok(Value::tuple(vec![Value::Int(10), Value::Int(5)]))
     );
 }
 
@@ -1308,7 +1308,7 @@ fn test_tuple_with_match_and_rec() {
     ";
     assert_eq!(
         parse_and_eval(code),
-        Ok(Value::Tuple(vec![Value::Int(3), Value::Int(2)]))
+        Ok(Value::tuple(vec![Value::Int(3), Value::Int(2)]))
     );
 }
 
@@ -1557,13 +1557,13 @@ fn test_string_drop() {
 
 #[test]
 fn test_string_char_at_found() {
-    let some_e = Value::Variant("Some".to_string(), vec![Value::Char('e')]);
+    let some_e = Value::variant("Some", vec![Value::Char('e')]);
     assert_eq!(eval_with_strings(r#"char_at 1 "hello""#), Ok(some_e));
 }
 
 #[test]
 fn test_string_char_at_not_found() {
-    let none = Value::Variant("None".to_string(), vec![]);
+    let none = Value::variant("None", vec![]);
     assert_eq!(eval_with_strings(r#"char_at 10 "hello""#), Ok(none));
 }
 

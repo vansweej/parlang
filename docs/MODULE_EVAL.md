@@ -31,9 +31,13 @@ entry points are pipeline::prepare_surface and pipeline::surface_program.
 | Float | 64-bit float |
 | Closure | Parameter, body and captured environment |
 | RecClosure | Like Closure, plus its own name for recursion |
-| Tuple | Ordered sequence of values |
-| Record | Map from field name to value |
-| Variant | Constructor name plus payload values |
+| Tuple | Ordered sequence of values, shared as `Rc<[Value]>` |
+| Record | Map from field name to value, shared as `Rc<HashMap<String, Value>>` |
+| Variant | Constructor name plus payload values, shared as `Rc<[Value]>` |
+
+Payloads are reference-counted, so cloning a value (variable lookup,
+environment capture) is O(1) per value rather than a deep copy. Build them
+with `Value::tuple`, `Value::record` and `Value::variant`.
 
 The Display impl on Value is a raw debug-style rendering. It is not the
 program output; see Show Primitives and Output.

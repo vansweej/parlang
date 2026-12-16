@@ -15,7 +15,7 @@ fn run(source: &str) -> Result<Value, String> {
 fn top_level_data_constructs_a_value() {
     assert_eq!(
         run("data Color = Red | Green | Blue ; Red"),
-        Ok(Value::Variant("Red".to_string(), vec![]))
+        Ok(Value::variant("Red", vec![]))
     );
 }
 
@@ -23,7 +23,7 @@ fn top_level_data_constructs_a_value() {
 fn generic_top_level_data_constructs_a_value() {
     assert_eq!(
         run("data Option a = None | Some a ; Some 1"),
-        Ok(Value::Variant("Some".to_string(), vec![Value::Int(1)]))
+        Ok(Value::variant("Some", vec![Value::Int(1)]))
     );
 }
 
@@ -39,7 +39,7 @@ fn top_level_type_alias_is_available_to_annotations() {
 fn top_level_let_uses_a_predeclared_data_constructor() {
     assert_eq!(
         run("data Box = Mk ; let value = Mk ; value"),
-        Ok(Value::Variant("Mk".to_string(), vec![]))
+        Ok(Value::variant("Mk", vec![]))
     );
 }
 
@@ -47,7 +47,7 @@ fn top_level_let_uses_a_predeclared_data_constructor() {
 fn top_level_constructor_is_available_before_its_data_declaration() {
     assert_eq!(
         run("let value = Mk ; data Box = Mk ; value"),
-        Ok(Value::Variant("Mk".to_string(), vec![]))
+        Ok(Value::variant("Mk", vec![]))
     );
 }
 
@@ -73,7 +73,7 @@ fn payload_forward_reference_to_later_data_type_is_accepted() {
     // data arity is registered, so `B` may be declared after its use in `A`.
     assert_eq!(
         run("data A = MkA B ; data B = MkB ; MkB"),
-        Ok(Value::Variant("MkB".to_string(), vec![]))
+        Ok(Value::variant("MkB", vec![]))
     );
 }
 
@@ -350,7 +350,7 @@ fn repl_api_persists_top_level_data_declarations() {
     assert!(typecheck_program_with_env(&use_site, &mut type_env).is_ok());
     assert_eq!(
         eval_program(&use_site, &value_env),
-        Ok(Value::Variant("Red".to_string(), vec![]))
+        Ok(Value::variant("Red", vec![]))
     );
 }
 

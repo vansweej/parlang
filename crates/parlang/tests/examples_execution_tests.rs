@@ -481,14 +481,14 @@ fn executes_use_recursion_example() {
 fn surface_string(text: &str) -> Value {
     text.chars()
         .rev()
-        .fold(Value::Variant("Nil".to_string(), vec![]), |tail, ch| {
-            Value::Variant("Cons".to_string(), vec![Value::Char(ch), tail])
+        .fold(Value::variant("Nil", vec![]), |tail, ch| {
+            Value::variant("Cons", vec![Value::Char(ch), tail])
         })
 }
 
 /// Expected surface value of `examples/records.par`.
 fn expected_records() -> Value {
-    Value::Record(HashMap::from([
+    Value::record(HashMap::from([
         ("dist".to_string(), Value::Int(7)),
         ("first".to_string(), Value::Int(4)),
         ("label".to_string(), surface_string("ada")),

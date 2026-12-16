@@ -13,6 +13,7 @@
 use crate::term::Lit;
 use crate::term::Term;
 use std::fmt::{self, Display, Formatter};
+use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
 // Closure payloads — boxed to preempt clippy::large_enum_variant.
@@ -63,8 +64,15 @@ pub enum Value {
     /// A recursive closure produced by `letrec`; re-binds its own name at
     /// each application (ADR 0001 Decision 4).
     RecClosure(Box<RecClosureData>),
-    /// A constructor value with evaluated arguments.
-    Con(String, Vec<Value>),
+    /// A constructor value with evaluated arguments, shared behind an `Rc`.
+    Con(String, Rc<[Value]>),
+}
+
+impl Value {
+    /// Builds a `Con` value named `name` whose `fields` are shared behind an `Rc`.
+    pub fn con(name: impl Into<String>, fields: Vec<Value>) -> Self {
+        Self::Con(name.into(), Rc::from(fields))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -433,7 +441,7 @@ mod tests {
         let t = con("Pair", vec![int(1), bool_(true)])?;
         assert_eq!(
             eval(&t, &env()),
-            Ok(Value::Con(
+            Ok(Value::con(
                 "Pair".to_string(),
                 vec![Value::Int(1), Value::Bool(true)]
             ))
@@ -448,7 +456,7 @@ mod tests {
         let t = con("strlen", vec![char_('a')])?;
         assert_eq!(
             eval(&t, &env()),
-            Ok(Value::Con("strlen".to_string(), vec![Value::Char('a')]))
+            Ok(Value::con("strlen".to_string(), vec![Value::Char('a')]))
         );
         Ok(())
     }
@@ -460,7 +468,7 @@ mod tests {
         let t = con("strcat", vec![char_('a'), char_('b')])?;
         assert_eq!(
             eval(&t, &env()),
-            Ok(Value::Con(
+            Ok(Value::con(
                 "strcat".to_string(),
                 vec![Value::Char('a'), Value::Char('b')]
             ))
@@ -527,7 +535,7 @@ mod tests {
         let t = con_at("Just", vec![base_ty(BaseType::Int)], vec![int(7)])?;
         assert_eq!(
             eval(&t, &env()),
-            Ok(Value::Con("Just".to_string(), vec![Value::Int(7)]))
+            Ok(Value::con("Just".to_string(), vec![Value::Int(7)]))
         );
         Ok(())
     }

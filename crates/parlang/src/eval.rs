@@ -168,16 +168,33 @@ pub enum Value {
     /// Recursive closure: function name, parameter name, body, environment
     RecClosure(String, String, Expr, Environment),
     /// Tuple of values
-    Tuple(Vec<Value>),
+    Tuple(Rc<[Value]>),
     /// Record value: field name -> value
     /// Uses `HashMap` for O(1) field access at runtime
-    Record(HashMap<String, Value>),
+    Record(Rc<HashMap<String, Value>>),
     /// Variant value (sum type instance)
     /// Variant: (`constructor_name`, `payload_values`)
     /// e.g., Some(42) -> Variant("Some", vec![Int(42)])
     ///       None -> Variant("None", vec![])
     ///       Cons(1, rest) -> Variant("Cons", vec![Int(1), <list>])
-    Variant(String, Vec<Value>),
+    Variant(String, Rc<[Value]>),
+}
+
+impl Value {
+    /// Builds a `Variant` value named `name` whose `fields` are shared behind an `Rc`.
+    pub fn variant(name: impl Into<String>, fields: Vec<Value>) -> Self {
+        Self::Variant(name.into(), Rc::from(fields))
+    }
+
+    /// Builds a `Tuple` value whose `values` are shared behind an `Rc`.
+    pub fn tuple(values: Vec<Value>) -> Self {
+        Self::Tuple(Rc::from(values))
+    }
+
+    /// Builds a `Record` value from `fields`, sharing the field map behind an `Rc`.
+    pub fn record(fields: impl IntoIterator<Item = (String, Value)>) -> Self {
+        Self::Record(Rc::new(fields.into_iter().collect()))
+    }
 }
 
 impl fmt::Display for Value {
@@ -1120,10 +1137,12 @@ fn eval_show_string(args: &[Expr], env: &Environment, depth: usize) -> Result<Va
     let chars = show_string_chars(&list)
         .ok_or_else(|| EvalError::TypeError(format!("{name} expects a List Char")))?;
     let text = parlang_core::show_text::string_text(&chars);
-    Ok(text.chars().rev().fold(
-        Value::Variant(nil_name.to_string(), Vec::new()),
-        |tail, c| Value::Variant(cons_name.to_string(), vec![Value::Char(c), tail]),
-    ))
+    Ok(text
+        .chars()
+        .rev()
+        .fold(Value::variant(nil_name, Vec::new()), |tail, c| {
+            Value::variant(cons_name, vec![Value::Char(c), tail])
+        }))
 }
 
 /// The cons and nil constructor names of the one-char string `quote`
@@ -1132,7 +1151,7 @@ fn show_string_names(quote: &Value) -> Option<(&str, &str)> {
     let Value::Variant(cons_name, fields) = quote else {
         return None;
     };
-    match fields.as_slice() {
+    match &fields[..] {
         [Value::Char(_), Value::Variant(nil_name, rest)] if rest.is_empty() => {
             Some((cons_name.as_str(), nil_name.as_str()))
         }
@@ -1150,7 +1169,7 @@ fn show_string_chars(list: &Value) -> Option<Vec<char>> {
         let Value::Variant(_, fields) = node else {
             return None;
         };
-        match fields.as_slice() {
+        match &fields[..] {
             [] => return Some(chars),
             [Value::Char(c), tail] => {
                 chars.push(*c);
@@ -1185,7 +1204,7 @@ fn eval_constructor(
         check_constructor(name, node_args.len(), env)?;
         let Some((Expr::Constructor(next_name, next_args), leading)) = node_args.split_last()
         else {
-            break Value::Variant(name.to_string(), eval_ctor_args(node_args, env, depth)?);
+            break Value::variant(name, eval_ctor_args(node_args, env, depth)?);
         };
         spine.push((name, eval_ctor_args(leading, env, depth)?));
         spend_step()?;
@@ -1197,7 +1216,7 @@ fn eval_constructor(
         .rev()
         .fold(innermost, |tail, (outer, mut values)| {
             values.push(tail);
-            Value::Variant(outer.to_string(), values)
+            Value::variant(outer, values)
         }))
 }
 
@@ -1266,7 +1285,7 @@ fn eval_record(
         record.insert(name.clone(), value);
     }
 
-    Ok(Value::Record(record))
+    Ok(Value::record(record))
 }
 
 /// Evaluate `record_expr.field_name` (extracted from `eval` to keep its
@@ -1409,7 +1428,7 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
             for elem in elements {
                 values.push(eval_inner(elem, env, depth + 1)?);
             }
-            Ok(Value::Tuple(values))
+            Ok(Value::tuple(values))
         }
 
         Expr::TupleProj(tuple_expr, index) => eval_tuple_proj(tuple_expr, *index, env, depth),
@@ -1695,12 +1714,13 @@ mod tests {
             let mut node =
                 eval_program(&program, &Environment::new()).map_err(|error| error.to_string())?;
             let mut length = 0_usize;
-            while let Value::Variant(name, mut fields) = node {
+            while let Value::Variant(name, fields) = node {
                 if name != "Cons" {
                     break;
                 }
                 node = fields
-                    .pop()
+                    .last()
+                    .cloned()
                     .ok_or_else(|| "Cons without a tail".to_string())?;
                 length += 1;
             }
@@ -1770,10 +1790,11 @@ mod tests {
     #[test]
     fn show_string_primitive_evaluates() {
         let chars = |text: &str| {
-            text.chars().rev().fold(
-                Value::Variant("#prelude.Nil".to_string(), Vec::new()),
-                |tail, c| Value::Variant("#prelude.Cons".to_string(), vec![Value::Char(c), tail]),
-            )
+            text.chars()
+                .rev()
+                .fold(Value::variant("#prelude.Nil", Vec::new()), |tail, c| {
+                    Value::variant("#prelude.Cons", vec![Value::Char(c), tail])
+                })
         };
         let env = Environment::new()
             .extend("q".to_string(), chars("\""))
@@ -2600,13 +2621,13 @@ mod tests {
                 let strrev = string_corpus("strrev");
 
                 let make_input = |length| {
-                    let mut input = Value::Variant("Nil".to_string(), Vec::new());
+                    let mut input = Value::variant("Nil", Vec::new());
                     for _ in 0..length {
-                        input = Value::Variant("Cons".to_string(), vec![Value::Char('x'), input]);
+                        input = Value::variant("Cons", vec![Value::Char('x'), input]);
                     }
                     input
                 };
-                let nil = Value::Variant("Nil".to_string(), Vec::new());
+                let nil = Value::variant("Nil", Vec::new());
 
                 let _ = take_max_eval_depth();
                 let measurement = apply_value_spine(
@@ -2706,13 +2727,13 @@ mod tests {
             .spawn(|| {
                 let strcat = string_corpus("strcat");
                 let make_input = |length| {
-                    let mut input = Value::Variant("Nil".to_string(), Vec::new());
+                    let mut input = Value::variant("Nil", Vec::new());
                     for _ in 0..length {
-                        input = Value::Variant("Cons".to_string(), vec![Value::Char('x'), input]);
+                        input = Value::variant("Cons", vec![Value::Char('x'), input]);
                     }
                     input
                 };
-                let nil = Value::Variant("Nil".to_string(), Vec::new());
+                let nil = Value::variant("Nil", Vec::new());
                 let mut depths = Vec::new();
                 for length in RAMP {
                     let _ = take_max_eval_depth();
@@ -3121,7 +3142,7 @@ mod tests {
         let expr = Expr::Tuple(vec![Expr::Int(1), Expr::Int(2), Expr::Int(3)]);
         assert_eq!(
             eval(&expr, &env),
-            Ok(Value::Tuple(vec![
+            Ok(Value::tuple(vec![
                 Value::Int(1),
                 Value::Int(2),
                 Value::Int(3)
@@ -3133,7 +3154,7 @@ mod tests {
     fn test_eval_tuple_empty() {
         let env = Environment::new();
         let expr = Expr::Tuple(vec![]);
-        assert_eq!(eval(&expr, &env), Ok(Value::Tuple(vec![])));
+        assert_eq!(eval(&expr, &env), Ok(Value::tuple(vec![])));
     }
 
     #[test]
@@ -3142,7 +3163,7 @@ mod tests {
         let expr = Expr::Tuple(vec![Expr::Int(42), Expr::Bool(true)]);
         assert_eq!(
             eval(&expr, &env),
-            Ok(Value::Tuple(vec![Value::Int(42), Value::Bool(true)]))
+            Ok(Value::tuple(vec![Value::Int(42), Value::Bool(true)]))
         );
     }
 
@@ -3155,8 +3176,8 @@ mod tests {
         ]);
         assert_eq!(
             eval(&expr, &env),
-            Ok(Value::Tuple(vec![
-                Value::Tuple(vec![Value::Int(1), Value::Int(2)]),
+            Ok(Value::tuple(vec![
+                Value::tuple(vec![Value::Int(1), Value::Int(2)]),
                 Value::Int(3)
             ]))
         );
@@ -3169,7 +3190,7 @@ mod tests {
         let expr = Expr::Tuple(vec![Expr::Var("x".to_string()), Expr::Int(20)]);
         assert_eq!(
             eval(&expr, &env),
-            Ok(Value::Tuple(vec![Value::Int(10), Value::Int(20)]))
+            Ok(Value::tuple(vec![Value::Int(10), Value::Int(20)]))
         );
     }
 
@@ -3230,7 +3251,7 @@ mod tests {
             Pattern::Var("x".to_string()),
             Pattern::Var("y".to_string()),
         ]);
-        let value = Value::Tuple(vec![Value::Int(1), Value::Int(2)]);
+        let value = Value::tuple(vec![Value::Int(1), Value::Int(2)]);
         let result = match_pattern(&pattern, &value, &env);
         assert!(result.is_some());
         let new_env = result.unwrap();
@@ -3245,7 +3266,7 @@ mod tests {
             Pattern::Literal(Literal::Int(0)),
             Pattern::Var("y".to_string()),
         ]);
-        let value = Value::Tuple(vec![Value::Int(0), Value::Int(5)]);
+        let value = Value::tuple(vec![Value::Int(0), Value::Int(5)]);
         let result = match_pattern(&pattern, &value, &env);
         assert!(result.is_some());
         let new_env = result.unwrap();
@@ -3259,7 +3280,7 @@ mod tests {
             Pattern::Literal(Literal::Int(0)),
             Pattern::Var("y".to_string()),
         ]);
-        let value = Value::Tuple(vec![Value::Int(1), Value::Int(5)]);
+        let value = Value::tuple(vec![Value::Int(1), Value::Int(5)]);
         let result = match_pattern(&pattern, &value, &env);
         assert!(result.is_none());
     }
@@ -3268,7 +3289,7 @@ mod tests {
     fn test_match_pattern_tuple_wrong_length() {
         let env = Environment::new();
         let pattern = Pattern::Tuple(vec![Pattern::Var("x".to_string())]);
-        let value = Value::Tuple(vec![Value::Int(1), Value::Int(2)]);
+        let value = Value::tuple(vec![Value::Int(1), Value::Int(2)]);
         let result = match_pattern(&pattern, &value, &env);
         assert!(result.is_none());
     }
@@ -3283,8 +3304,8 @@ mod tests {
             ]),
             Pattern::Var("c".to_string()),
         ]);
-        let value = Value::Tuple(vec![
-            Value::Tuple(vec![Value::Int(1), Value::Int(2)]),
+        let value = Value::tuple(vec![
+            Value::tuple(vec![Value::Int(1), Value::Int(2)]),
             Value::Int(3),
         ]);
         let result = match_pattern(&pattern, &value, &env);
@@ -3328,20 +3349,20 @@ mod tests {
     // Test Value Display
     #[test]
     fn test_value_display_tuple() {
-        let val = Value::Tuple(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let val = Value::tuple(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
         assert_eq!(format!("{val}"), "(1, 2, 3)");
     }
 
     #[test]
     fn test_value_display_tuple_empty() {
-        let val = Value::Tuple(vec![]);
+        let val = Value::tuple(vec![]);
         assert_eq!(format!("{val}"), "()");
     }
 
     #[test]
     fn test_value_display_tuple_nested() {
-        let val = Value::Tuple(vec![
-            Value::Tuple(vec![Value::Int(1), Value::Int(2)]),
+        let val = Value::tuple(vec![
+            Value::tuple(vec![Value::Int(1), Value::Int(2)]),
             Value::Int(3),
         ]);
         assert_eq!(format!("{val}"), "((1, 2), 3)");
