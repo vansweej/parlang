@@ -1490,6 +1490,7 @@ REPL keeps them for later inputs and prints `Declarations added.`.
 
 `parlang trace <file>` runs the program on the Core CEK machine and
 prints its reduction steps, followed by the line `result: <show text>`.
+Linked names are demangled in the steps but never in the `result:` line.
 `--fuel N` limits the number of machine steps (default 10000). When the
 limit is reached, the error is `trace error: step limit of N exceeded`.
 With `--raw`, every raw machine step is printed instead of the reduction
