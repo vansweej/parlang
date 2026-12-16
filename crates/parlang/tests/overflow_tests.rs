@@ -405,3 +405,76 @@ fn dropping_a_core_value_keeps_a_shared_tail_intact() {
         parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(2), nil])
     );
 }
+
+// ============================================================================
+// PREFIX NEGATION TESTS
+// ============================================================================
+
+/// Runs `src` on the surface evaluator and on Core, returning both outputs.
+fn run_both(src: &str) -> (Result<String, String>, Result<String, String>) {
+    let source = src.to_string();
+    run_on_evaluator_stack(move || {
+        let program = parlang::parse_program(&source)?;
+        let (runnable, shown) = parlang::pipeline::prepare_surface(&program)?;
+        let surface = match parlang::eval::eval_program(&runnable, &Environment::new()) {
+            Ok(value) => parlang::output::surface_output(&value, &shown).map_err(|e| e.clone()),
+            Err(error) => Err(error.to_string()),
+        };
+        let core = parlang::pipeline::run_core(&program).map_err(|e| e.clone());
+        Ok::<_, String>((surface, core))
+    })
+    .expect("the evaluator worker runs")
+    .expect("the program parses and typechecks")
+}
+
+/// Asserts that both evaluators print `expected` for `src`.
+fn assert_both(src: &str, expected: &str) {
+    let (surface, core) = run_both(src);
+    assert_eq!(surface.expect("surface runs").trim_end(), expected, "{src}");
+    assert_eq!(core.expect("core runs").trim_end(), expected, "{src}");
+}
+
+/// Asserts that both evaluators print the same text for `src`.
+fn assert_same(src: &str) {
+    let (surface, core) = run_both(src);
+    let surface_text = surface.expect("surface runs");
+    let core_text = core.expect("core runs");
+    assert_eq!(surface_text.trim_end(), core_text.trim_end(), "{src}");
+}
+
+#[test]
+fn prefix_negation_respects_precedence_on_both_evaluators() {
+    assert_both("- 1 - 2", "-3");
+    assert_both("- 2 * 3 + 1", "-5");
+    assert_both("10 + - 2 * 3", "4");
+}
+
+#[test]
+fn prefix_negation_of_variables_and_floats_on_both_evaluators() {
+    assert_both("let x = 4 in - x", "-4");
+    assert_both("(fun x -> - x) 7", "-7");
+    assert_both("let y = 1.5 in - y", "-1.5");
+    assert_both("(- 3)", "-3");
+}
+
+#[test]
+fn prefix_negation_flips_the_sign_of_zero_on_both_evaluators() {
+    assert_both("- 0.0 == 0.0", "false");
+    assert_both("- (- 0.0) == 0.0", "true");
+    assert_same("- 0.0");
+    assert_same("- (- 0.0)");
+}
+
+#[test]
+fn prefix_negation_of_i64_min_overflows_on_both_evaluators() {
+    let (surface, core) = run_both("let m = -9223372036854775807 - 1 in - m");
+    let surface_error = surface.expect_err("surface reports overflow");
+    assert!(surface_error.contains("overflow"), "{surface_error}");
+    assert!(core.is_err());
+}
+
+#[test]
+fn prefix_negation_rejects_a_non_numeric_operand() {
+    let program = parlang::parse_program("- true").expect("parses");
+    assert!(parlang::pipeline::prepare_surface(&program).is_err());
+}
