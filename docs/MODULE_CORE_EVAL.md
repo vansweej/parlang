@@ -129,8 +129,8 @@ ill-typed terms.
 ### Show primitives
 
 The machine also dispatches the reserved names `$show_len`, `$show_at`,
-`$show_str_len`, `$show_str_at` and `$show_string` (`eval_con` and `prim_arity` in
-machine.rs). `$show_len` and `$show_str_len` take one argument and the
+and `$show_string` (`eval_con` and `prim_arity` in
+machine.rs). `$show_len` takes one argument and the
 other primitives two (`if` is dispatched separately and takes three).
 `apply_show` computes them with crates/parlang-core/src/show_text.rs:
 
@@ -139,8 +139,6 @@ other primitives two (`if` is dispatched separately and takes three).
   decimal with any minus sign. `Float` text is the Rust Debug form
   (such as `1.0`, `1e20`, `NaN`, `inf`). `Char` text is a quoted literal
   such as `'a'`, with escapes.
-- `$show_str_len c` and `$show_str_at c i` do the same for the text of
-  a `Char` inside a shown string.
 - `$show_string q xs` (`apply_show_string`) shows a whole string in one
   delta step: it walks the `List Char` `xs` in a loop and returns the
   quoted text, each char escaped as above, as a list built with the

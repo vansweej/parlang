@@ -1,23 +1,20 @@
 //! Text forms of the built-in `Show` instances (TM-8b).
 //!
 //! Both evaluators expose these through the base-typed reserved primitives
-//! `$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`; generated
+//! `$show_len` and `$show_at`; generated
 //! code builds the `List Char` result from a length and per-index chars.
 //! The string primitive `$show_string` ([`SHOW_STRING`]) instead returns the
 //! whole quoted text of a `List Char` at once (see [`string_text`]).
 
-/// The shape of a built-in `Show` text primitive: `Some((indexed, in_string))`
-/// for `$show_len`, `$show_at`, `$show_str_len` and `$show_str_at`, where
-/// `indexed` means the primitive takes an `Int` index as its second argument
-/// and `in_string` means its subject is a `Char` escaped inside a shown
-/// string; `None` for any other name.
+/// The shape of a built-in `Show` text primitive: `Some(indexed)` for
+/// `$show_len` and `$show_at`, where `indexed` means the primitive takes an
+/// `Int` index as its second argument; `None` for any other name.
 #[must_use]
-pub fn prim_shape(name: &str) -> Option<(bool, bool)> {
+pub fn prim_shape(name: &str) -> Option<bool> {
     match name {
-        "$show_len" => Some((false, false)),
-        "$show_at" => Some((true, false)),
-        "$show_str_len" => Some((false, true)),
-        "$show_str_at" => Some((true, true)),
+        "$show_len" => Some(false),
+        "$show_at" => Some(true),
+
         _ => None,
     }
 }
@@ -102,10 +99,9 @@ mod tests {
 
     #[test]
     fn prim_shapes() {
-        assert_eq!(prim_shape("$show_len"), Some((false, false)));
-        assert_eq!(prim_shape("$show_at"), Some((true, false)));
-        assert_eq!(prim_shape("$show_str_len"), Some((false, true)));
-        assert_eq!(prim_shape("$show_str_at"), Some((true, true)));
+        assert_eq!(prim_shape("$show_len"), Some(false));
+        assert_eq!(prim_shape("$show_at"), Some(true));
+
         assert_eq!(prim_shape("eq"), None);
     }
 

@@ -23,7 +23,7 @@ from the surface `parlang::ast::Expr`.
 - A strict, call-by-value CEK abstract machine with a steppable trace and
   read-back view (`eval`, `Value`, `Environment`, `EvalError`) over `Term`,
   reserved primitives (`if`, `+`, `-`, `*`, `/`, `<`, `eq`, `$show_len`,
-  `$show_at`, `$show_str_len`, `$show_str_at`, `$show_string`), and recursion via
+  `$show_at`, `$show_string`), and recursion via
   `LetRec` / `Value::RecClosure`. See ADR 0008.
 - A small `prelude()` environment (`not`) built on those primitives: a tiny
   seed environment used by tests (run_core does not use it).

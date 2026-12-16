@@ -745,8 +745,6 @@ pub(crate) const RESERVED_PRIMS: &[&str] = &[
     "eq",
     "$show_len",
     "$show_at",
-    "$show_str_len",
-    "$show_str_at",
     "$show_string",
 ];
 
@@ -796,7 +794,7 @@ fn synth_prim(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, Lint
         }
         "+" | "-" | "*" | "/" => synth_arith(env, name, args),
         "<" => synth_lt(env, name, args),
-        "$show_len" | "$show_at" | "$show_str_len" | "$show_str_at" => synth_show(env, name, args),
+        "$show_len" | "$show_at" => synth_show(env, name, args),
         "$show_string" => synth_show_string(env, name, args),
         "eq" => {
             if args.len() != 2 {
@@ -828,11 +826,10 @@ fn synth_prim(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, Lint
 
 /// Types the built-in `Show` text primitives (TM-8b): `$show_len v : Int` and
 /// `$show_at v i : Char` for `v` an `Int`, `Float` or `Char`;
-/// `$show_str_len c : Int` and `$show_str_at c i : Char` for `c` a `Char`;
 /// the index `i` is an `Int`.
 fn synth_show(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, LintError> {
     use crate::base_type::BaseType;
-    let Some((indexed, in_string)) = crate::show_text::prim_shape(name) else {
+    let Some(indexed) = crate::show_text::prim_shape(name) else {
         return Err(LintError::UnknownConstructor(name.to_string()));
     };
     let expected = if indexed { 2 } else { 1 };
@@ -844,20 +841,14 @@ fn synth_show(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, Lint
         });
     }
     let subject = synth(env, &args[0])?;
-    let showable = match &subject {
-        Type::Base(BaseType::Char) => true,
-        Type::Base(BaseType::Int | BaseType::Float) => !in_string,
-        _ => false,
-    };
+    let showable = matches!(
+        subject,
+        Type::Base(BaseType::Char | BaseType::Int | BaseType::Float)
+    );
     if !showable {
-        let wanted = if in_string {
-            BaseType::Char
-        } else {
-            BaseType::Int
-        };
         return Err(LintError::PrimArgMismatch {
             prim: name.to_string(),
-            expected: Type::Base(wanted),
+            expected: Type::Base(BaseType::Int),
             found: subject,
         });
     }
@@ -1433,12 +1424,10 @@ mod tests {
         assert_eq!(len, Type::Base(BaseType::Int));
         let at = lint(&con("$show_at", vec![int(3), int(0)])?, &env)?;
         assert_eq!(at, Type::Base(BaseType::Char));
-        let str_at = lint(&con("$show_str_at", vec![char_('a'), int(0)])?, &env)?;
-        assert_eq!(str_at, Type::Base(BaseType::Char));
+
         let bad_bool = lint(&con("$show_len", vec![bool_(true)])?, &env);
         assert!(matches!(bad_bool, Err(LintError::PrimArgMismatch { .. })));
-        let bad_str = lint(&con("$show_str_len", vec![int(1)])?, &env);
-        assert!(matches!(bad_str, Err(LintError::PrimArgMismatch { .. })));
+
         let bad_count = lint(&con("$show_at", vec![int(1)])?, &env);
         assert!(matches!(bad_count, Err(LintError::PrimArgCount { .. })));
         Ok(())

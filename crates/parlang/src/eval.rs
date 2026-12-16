@@ -1025,8 +1025,7 @@ fn builtin_constructor(name: &str) -> Option<ConstructorInfo> {
 /// constructor names emitted only by generated code (the parser cannot
 /// produce them). `$show_len v` and `$show_at v i` give the length and
 /// `i`-th char of the `show` text of an `Int`, `Float` or `Char`;
-/// `$show_str_len c` and `$show_str_at c i` cover `c` escaped inside a
-/// shown string; `$show_string q xs` shows a whole string (see
+/// `$show_string q xs` shows a whole string (see
 /// `eval_show_string`). Mirrors the Core machine. Returns `Ok(None)` for any other
 /// constructor name.
 fn eval_show_prim(
@@ -1038,7 +1037,7 @@ fn eval_show_prim(
     if name == parlang_core::show_text::SHOW_STRING {
         return eval_show_string(args, env, depth).map(Some);
     }
-    let Some((indexed, in_string)) = parlang_core::show_text::prim_shape(name) else {
+    let Some(indexed) = parlang_core::show_text::prim_shape(name) else {
         return Ok(None);
     };
     let expected = if indexed { 2 } else { 1 };
@@ -1050,11 +1049,10 @@ fn eval_show_prim(
         ));
     }
     let subject = eval_inner(&args[0], env, depth + 1)?;
-    let text = match (in_string, &subject) {
-        (false, Value::Int(n)) => parlang_core::show_text::int_text(*n),
-        (false, Value::Float(x)) => parlang_core::show_text::float_text(*x),
-        (false, Value::Char(c)) => parlang_core::show_text::char_text(*c),
-        (true, Value::Char(c)) => parlang_core::show_text::string_char_text(*c),
+    let text = match &subject {
+        Value::Int(n) => parlang_core::show_text::int_text(*n),
+        Value::Float(x) => parlang_core::show_text::float_text(*x),
+        Value::Char(c) => parlang_core::show_text::char_text(*c),
         _ => {
             return Err(EvalError::TypeError(format!(
                 "{name} cannot show {subject}"
@@ -1737,22 +1735,12 @@ mod tests {
             Ok(Value::Char('\''))
         );
         assert_eq!(show("$show_len", vec![Expr::Char('\n')]), Ok(Value::Int(4)));
-        assert_eq!(
-            show("$show_str_len", vec![Expr::Char('"')]),
-            Ok(Value::Int(2))
-        );
-        assert_eq!(
-            show("$show_str_len", vec![Expr::Char('\'')]),
-            Ok(Value::Int(1))
-        );
+
         assert!(matches!(
             show("$show_at", vec![Expr::Int(7), Expr::Int(1)]),
             Err(EvalError::IndexOutOfBounds(_))
         ));
-        assert!(matches!(
-            show("$show_str_len", vec![Expr::Int(7)]),
-            Err(EvalError::TypeError(_))
-        ));
+
         // `$` is an operator character: source text cannot name these primitives.
         assert!(crate::parser::parse_expr("$show_len 1").is_err());
     }
