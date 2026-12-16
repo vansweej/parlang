@@ -55,6 +55,9 @@ into its frames instead of cloning them. Evaluating a long string literal
 of the string-literal workloads, and
 `core_allocations_linear_without_literal` is its runtime-built-list
 control. Per-call closure body clones remain (constant per call).
+Dropping a long constructor chain or scope chain is iterative: the
+`Fields` payload and `Environment` drop through a worklist, so tearing
+down a million-element runtime list never overflows the native stack.
 
 ### `EvalError`
 

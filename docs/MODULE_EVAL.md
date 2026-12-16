@@ -51,7 +51,10 @@ value, looking up a variable and re-binding a recursive closure are
 reference-count bumps. eval_with_tco walks the body by reference, so tail
 iterations copy no syntax. The non-ignored value_sharing_is_linear test in
 crates/parlang/tests/value_sharing_bench.rs guards linear peak memory; the
-ignored value_sharing_report prints the per-workload table.
+ignored value_sharing_report prints the per-workload table. Dropping a long
+runtime value or environment chain is iterative (worklist teardown in the
+Fields, RecordFields and Environment Drop impls), so it never overflows the
+native stack.
 
 ## Environments
 

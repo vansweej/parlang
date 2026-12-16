@@ -323,6 +323,26 @@ fn test_parse_i64_min_via_expression() {
     assert_eq!(result, Ok(Value::Int(-9_223_372_036_854_775_808)));
 }
 
+/// Builds a long runtime list tail-recursively and counts it.
+const LONG_LIST_SRC: &str = "data List a = Nil | Cons a (List a);\nlet build = rec b -> fun acc -> fun k -> if k == 0 then acc else b (Cons 1 acc) (k - 1);\nlet len = rec l -> fun acc -> fun xs -> (match xs with | Nil -> acc | Cons _ t -> l (acc + 1) t);\nlet xs = build Nil 300000;\nlen 0 xs";
+
+#[test]
+fn long_runtime_list_is_counted_and_dropped_on_both_evaluators() {
+    let outputs = run_on_evaluator_stack(|| {
+        let program = parlang::parse_program(LONG_LIST_SRC)?;
+        let (runnable, shown) = parlang::pipeline::prepare_surface(&program)?;
+        let value = parlang::eval::eval_program(&runnable, &Environment::new())
+            .map_err(|error| error.to_string())?;
+        let surface = parlang::output::surface_output(&value, &shown)?;
+        let core = parlang::pipeline::run_core(&program)?;
+        Ok::<(String, String), String>((surface, core))
+    })
+    .expect("the evaluator worker runs");
+    let (surface, core) = outputs.expect("both evaluators run the long list");
+    assert_eq!(surface.trim_end(), "300000");
+    assert_eq!(core.trim_end(), "300000");
+}
+
 // ============================================================================
 // TUPLE PROJECTION OVERFLOW TESTS
 // ============================================================================
@@ -335,4 +355,53 @@ fn test_tuple_projection_index_overflow() {
     let result = parse_and_eval(code);
     assert!(result.is_err());
     // Should get either overflow or out of bounds error
+}
+
+// ============================================================================
+// ITERATIVE TEARDOWN TESTS
+// ============================================================================
+
+/// Runs `work` on a fresh thread with a 1 MiB stack, far too small for a
+/// recursive drop of a million-deep value.
+fn run_on_small_stack(work: fn()) {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(work)
+        .expect("the small-stack thread spawns")
+        .join()
+        .expect("the small-stack thread finishes");
+}
+
+#[test]
+fn dropping_a_long_core_constructor_chain_is_iterative() {
+    run_on_small_stack(|| {
+        let mut list = parlang_core::Value::con("Nil", Vec::new());
+        for _ in 0..1_000_000 {
+            list = parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(1), list]);
+        }
+        drop(list);
+    });
+}
+
+#[test]
+fn dropping_a_long_core_environment_chain_is_iterative() {
+    run_on_small_stack(|| {
+        let mut env = parlang_core::Environment::new();
+        for index in 0..1_000_000_i64 {
+            env = env.extend("x", parlang_core::Value::Int(index));
+        }
+        drop(env);
+    });
+}
+
+#[test]
+fn dropping_a_core_value_keeps_a_shared_tail_intact() {
+    let nil = parlang_core::Value::con("Nil", Vec::new());
+    let tail = parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(2), nil.clone()]);
+    let list = parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(1), tail.clone()]);
+    drop(list);
+    assert_eq!(
+        tail,
+        parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(2), nil])
+    );
 }

@@ -139,9 +139,10 @@ pub fn prepare_surface(program: &Program) -> Result<(Program, crate::types::Type
 /// Prelude bindings the program uses are already part of `program` (file
 /// mode links the implicit prelude in through [`link_file_imports`]), so no
 /// prelude environment is threaded in here. Core `eval` runs on the CEK
-/// machine, which has no native recursion, so this call runs directly on the
-/// calling thread rather than via `run_on_evaluator_stack`; the output
-/// decoder likewise walks string spines iteratively.
+/// machine, which does not recurse natively, but type checking, elaboration
+/// and Core Lint do, so callers run this on `run_on_evaluator_stack`
+/// (file mode, the REPL and `parlang-driver` already do). The output
+/// decoder walks string spines iteratively, and the result drops iteratively.
 ///
 /// # Errors
 ///
