@@ -225,11 +225,11 @@ mod tests {
     #[test]
     fn native_results_print_alike_on_both_evaluators() {
         let ty = Type::Tuple(vec![Type::Int, Type::Float, Type::Char, Type::Unit]);
-        let surface = Value::Tuple(vec![
+        let surface = Value::tuple(vec![
             Value::Int(-1),
             Value::Float(2.0),
             Value::Char('\n'),
-            Value::Tuple(Vec::new()),
+            Value::tuple(Vec::new()),
         ]);
         let core = CoreValue::Con(
             "(,,,)".to_string(),
@@ -247,7 +247,7 @@ mod tests {
             ("b".to_string(), Type::Bool),
             ("a".to_string(), Type::Int),
         ]));
-        let fields = Value::Record(HashMap::from([
+        let fields = Value::record(HashMap::from([
             ("b".to_string(), Value::Bool(true)),
             ("a".to_string(), Value::Int(1)),
         ]));

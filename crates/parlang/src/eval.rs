@@ -168,10 +168,10 @@ pub enum Value {
     /// Recursive closure: function name, parameter name, body, environment
     RecClosure(String, String, Expr, Environment),
     /// Tuple of values
-    Tuple(Vec<Value>),
+    Tuple(Rc<[Value]>),
     /// Record value: field name -> value
     /// Uses `HashMap` for O(1) field access at runtime
-    Record(HashMap<String, Value>),
+    Record(Rc<HashMap<String, Value>>),
     /// Variant value (sum type instance)
     /// Variant: (`constructor_name`, `payload_values`)
     /// e.g., Some(42) -> Variant("Some", vec![Int(42)])
@@ -184,6 +184,16 @@ impl Value {
     /// Builds a `Variant` value named `name` whose `fields` are shared behind an `Rc`.
     pub fn variant(name: impl Into<String>, fields: Vec<Value>) -> Self {
         Self::Variant(name.into(), Rc::from(fields))
+    }
+
+    /// Builds a `Tuple` value whose `values` are shared behind an `Rc`.
+    pub fn tuple(values: Vec<Value>) -> Self {
+        Self::Tuple(Rc::from(values))
+    }
+
+    /// Builds a `Record` value from `fields`, sharing the field map behind an `Rc`.
+    pub fn record(fields: impl IntoIterator<Item = (String, Value)>) -> Self {
+        Self::Record(Rc::new(fields.into_iter().collect()))
     }
 }
 
@@ -1275,7 +1285,7 @@ fn eval_record(
         record.insert(name.clone(), value);
     }
 
-    Ok(Value::Record(record))
+    Ok(Value::record(record))
 }
 
 /// Evaluate `record_expr.field_name` (extracted from `eval` to keep its
@@ -1418,7 +1428,7 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
             for elem in elements {
                 values.push(eval_inner(elem, env, depth + 1)?);
             }
-            Ok(Value::Tuple(values))
+            Ok(Value::tuple(values))
         }
 
         Expr::TupleProj(tuple_expr, index) => eval_tuple_proj(tuple_expr, *index, env, depth),
@@ -3132,7 +3142,7 @@ mod tests {
         let expr = Expr::Tuple(vec![Expr::Int(1), Expr::Int(2), Expr::Int(3)]);
         assert_eq!(
             eval(&expr, &env),
-            Ok(Value::Tuple(vec![
+            Ok(Value::tuple(vec![
                 Value::Int(1),
                 Value::Int(2),
                 Value::Int(3)
@@ -3144,7 +3154,7 @@ mod tests {
     fn test_eval_tuple_empty() {
         let env = Environment::new();
         let expr = Expr::Tuple(vec![]);
-        assert_eq!(eval(&expr, &env), Ok(Value::Tuple(vec![])));
+        assert_eq!(eval(&expr, &env), Ok(Value::tuple(vec![])));
     }
 
     #[test]
@@ -3153,7 +3163,7 @@ mod tests {
         let expr = Expr::Tuple(vec![Expr::Int(42), Expr::Bool(true)]);
         assert_eq!(
             eval(&expr, &env),
-            Ok(Value::Tuple(vec![Value::Int(42), Value::Bool(true)]))
+            Ok(Value::tuple(vec![Value::Int(42), Value::Bool(true)]))
         );
     }
 
@@ -3166,8 +3176,8 @@ mod tests {
         ]);
         assert_eq!(
             eval(&expr, &env),
-            Ok(Value::Tuple(vec![
-                Value::Tuple(vec![Value::Int(1), Value::Int(2)]),
+            Ok(Value::tuple(vec![
+                Value::tuple(vec![Value::Int(1), Value::Int(2)]),
                 Value::Int(3)
             ]))
         );
@@ -3180,7 +3190,7 @@ mod tests {
         let expr = Expr::Tuple(vec![Expr::Var("x".to_string()), Expr::Int(20)]);
         assert_eq!(
             eval(&expr, &env),
-            Ok(Value::Tuple(vec![Value::Int(10), Value::Int(20)]))
+            Ok(Value::tuple(vec![Value::Int(10), Value::Int(20)]))
         );
     }
 
@@ -3241,7 +3251,7 @@ mod tests {
             Pattern::Var("x".to_string()),
             Pattern::Var("y".to_string()),
         ]);
-        let value = Value::Tuple(vec![Value::Int(1), Value::Int(2)]);
+        let value = Value::tuple(vec![Value::Int(1), Value::Int(2)]);
         let result = match_pattern(&pattern, &value, &env);
         assert!(result.is_some());
         let new_env = result.unwrap();
@@ -3256,7 +3266,7 @@ mod tests {
             Pattern::Literal(Literal::Int(0)),
             Pattern::Var("y".to_string()),
         ]);
-        let value = Value::Tuple(vec![Value::Int(0), Value::Int(5)]);
+        let value = Value::tuple(vec![Value::Int(0), Value::Int(5)]);
         let result = match_pattern(&pattern, &value, &env);
         assert!(result.is_some());
         let new_env = result.unwrap();
@@ -3270,7 +3280,7 @@ mod tests {
             Pattern::Literal(Literal::Int(0)),
             Pattern::Var("y".to_string()),
         ]);
-        let value = Value::Tuple(vec![Value::Int(1), Value::Int(5)]);
+        let value = Value::tuple(vec![Value::Int(1), Value::Int(5)]);
         let result = match_pattern(&pattern, &value, &env);
         assert!(result.is_none());
     }
@@ -3279,7 +3289,7 @@ mod tests {
     fn test_match_pattern_tuple_wrong_length() {
         let env = Environment::new();
         let pattern = Pattern::Tuple(vec![Pattern::Var("x".to_string())]);
-        let value = Value::Tuple(vec![Value::Int(1), Value::Int(2)]);
+        let value = Value::tuple(vec![Value::Int(1), Value::Int(2)]);
         let result = match_pattern(&pattern, &value, &env);
         assert!(result.is_none());
     }
@@ -3294,8 +3304,8 @@ mod tests {
             ]),
             Pattern::Var("c".to_string()),
         ]);
-        let value = Value::Tuple(vec![
-            Value::Tuple(vec![Value::Int(1), Value::Int(2)]),
+        let value = Value::tuple(vec![
+            Value::tuple(vec![Value::Int(1), Value::Int(2)]),
             Value::Int(3),
         ]);
         let result = match_pattern(&pattern, &value, &env);
@@ -3339,20 +3349,20 @@ mod tests {
     // Test Value Display
     #[test]
     fn test_value_display_tuple() {
-        let val = Value::Tuple(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let val = Value::tuple(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
         assert_eq!(format!("{val}"), "(1, 2, 3)");
     }
 
     #[test]
     fn test_value_display_tuple_empty() {
-        let val = Value::Tuple(vec![]);
+        let val = Value::tuple(vec![]);
         assert_eq!(format!("{val}"), "()");
     }
 
     #[test]
     fn test_value_display_tuple_nested() {
-        let val = Value::Tuple(vec![
-            Value::Tuple(vec![Value::Int(1), Value::Int(2)]),
+        let val = Value::tuple(vec![
+            Value::tuple(vec![Value::Int(1), Value::Int(2)]),
             Value::Int(3),
         ]);
         assert_eq!(format!("{val}"), "((1, 2), 3)");

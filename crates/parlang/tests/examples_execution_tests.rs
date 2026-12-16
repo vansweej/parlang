@@ -488,7 +488,7 @@ fn surface_string(text: &str) -> Value {
 
 /// Expected surface value of `examples/records.par`.
 fn expected_records() -> Value {
-    Value::Record(HashMap::from([
+    Value::record(HashMap::from([
         ("dist".to_string(), Value::Int(7)),
         ("first".to_string(), Value::Int(4)),
         ("label".to_string(), surface_string("ada")),
