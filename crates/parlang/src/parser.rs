@@ -72,11 +72,11 @@ parser! {
     {
         (
             string("{-"),
-            combine::skip_many(choice((
+            nested(combine::skip_many(choice((
                 attempt(block_comment()),
                 combine::parser::combinator::not_followed_by(string("-}"))
                     .with(combine::any().map(|_| ())),
-            ))),
+            )))),
             string("-}"),
         )
             .map(|_| ())
@@ -1199,7 +1199,7 @@ where
         attempt(between(
             token('(').skip(spaces()),
             token(')'),
-            type_expr().skip(spaces()),
+            nested(type_expr()).skip(spaces()),
         )),
         identifier().map(crate::ast::TypeExpr::Alias),
     ))
@@ -1215,7 +1215,7 @@ parser! {
             type_atom().skip(spaces()),
             optional(
                 string("->").skip(spaces())
-                    .with(type_expr())
+                    .with(nested(type_expr()))
             ),
         )
             .map(|(arg, ret_opt)| {
@@ -1264,7 +1264,7 @@ parser! {
             type_annotation_atom().skip(spaces()),
             optional(
                 string("->").skip(spaces())
-                    .with(type_annotation())
+                    .with(nested(type_annotation()))
             ),
         )
             .map(|(arg, ret_opt)| {
@@ -1322,7 +1322,7 @@ parser! {
             attempt(between(
                 token('(').skip(spaces()),
                 token(')').skip(spaces()),
-                type_annotation()
+                nested(type_annotation())
             )),
             // Unit type: ()
             attempt(token('(').skip(spaces()).skip(token(')')))
@@ -1477,16 +1477,16 @@ parser! {
                     (
                         identifier().skip(spaces()),
                         token(':').skip(spaces()),
-                        pattern().skip(spaces())
+                        nested(pattern()).skip(spaces())
                     ).map(|(name, _, pat)| (name, pat)),
                     token(',').skip(spaces())
                 )
             ).map(Pattern::Record)),
-            // Tuple pattern: (p1, p2, ...)
+            // Tuple pattern: (p1, p2, ...), one nesting level
             attempt(between(
                 token('(').skip(spaces()),
                 token(')'),
-                (
+                nested((
                     optional(pattern().skip(spaces())),
                     many(token(',').skip(spaces()).with(pattern().skip(spaces()))),
                 )
@@ -1506,7 +1506,7 @@ parser! {
                                 Pattern::Tuple(patterns)
                             }
                         }
-                    }),
+                    })),
             )),
             // Wildcard pattern: _
             attempt(token('_').skip(combine::not_followed_by(alpha_num().or(token('_')))).map(|_| Pattern::Wildcard)),
@@ -1599,11 +1599,11 @@ parser! {
                         Pattern::Literal(Literal::Int(value))
                     })
             }),
-            // Parenthesized pattern or tuple pattern
+            // Parenthesized pattern or tuple pattern (one nesting level)
             attempt(between(
                 token('(').skip(spaces()),
                 token(')'),
-                (
+                nested((
                     optional(pattern().skip(spaces())),
                     many(token(',').skip(spaces()).with(pattern().skip(spaces()))),
                 )
@@ -1622,7 +1622,7 @@ parser! {
                                 }
                             }
                         }
-                    }),
+                    })),
             )),
             // Nested constructor pattern (without arguments for simplicity in atoms)
             attempt(
@@ -1757,16 +1757,20 @@ parser! {
     }
 }
 
-/// Open one expression level around `inner`.
+/// Open one nesting level around `inner`.
 ///
-/// When [`crate::depth::MAX_PARSE_NESTING`] levels are already open this
+/// Expressions, patterns, type expressions and block comments all open
+/// their levels through this combinator, so they share one budget. Wrap
+/// only parsers that run after the construct's opening token was consumed:
+/// a refusal is sticky even when `inner` would not have matched. When
+/// [`crate::depth::MAX_PARSE_NESTING`] levels are already open this
 /// fails without parsing; the refusal stays recorded in the parse state,
 /// and the public entry points report it whatever the combinator result.
-fn nested<Input, P>(mut inner: P) -> impl Parser<Input, Output = Expr>
+fn nested<Input, P>(mut inner: P) -> impl Parser<Input, Output = P::Output>
 where
     Input: Stream<Token = char>,
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
-    P: Parser<Input, Output = Expr>,
+    P: Parser<Input>,
 {
     parser(move |input: &mut Input| {
         if !enter_nesting() {
@@ -2286,6 +2290,102 @@ mod tests {
             parse_on_big_stack(nested_parens(1_000_000)),
             Err(nesting_error())
         );
+    }
+
+    /// `n` nested block comments in front of `1`; each comment opens one level.
+    fn nested_comments(n: usize) -> String {
+        format!("{}{} 1", "{-".repeat(n), "-}".repeat(n))
+    }
+
+    #[test]
+    fn nested_block_comments_under_the_limit_parse() {
+        // 900 comment levels and no enclosing expression level stay under 1000.
+        assert_eq!(parse_on_big_stack(nested_comments(900)), Ok(Expr::Int(1)));
+    }
+
+    #[test]
+    fn nested_block_comments_past_the_limit_are_a_parse_error() {
+        let input = nested_comments(crate::depth::MAX_PARSE_NESTING + 1);
+        assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+    }
+
+    #[test]
+    fn huge_block_comment_nesting_is_a_parse_error_not_an_abort() {
+        assert_eq!(
+            parse_on_big_stack(nested_comments(1_000_000)),
+            Err(nesting_error())
+        );
+    }
+
+    /// A parenthesised, a nested `Some`, a tuple and a record pattern, each
+    /// nested `n` levels deep, inside a one-arm `match`.
+    fn deep_pattern_matches(n: usize) -> [String; 4] {
+        [
+            format!("{}x{}", "(".repeat(n), ")".repeat(n)),
+            format!("{}x{}", "Some (".repeat(n), ")".repeat(n)),
+            format!("{}x{}", "(".repeat(n), ", y)".repeat(n)),
+            format!("{}x{}", "{ a: ".repeat(n), " }".repeat(n)),
+        ]
+        .map(|pattern| format!("match 0 with | {pattern} -> 0"))
+    }
+
+    #[test]
+    fn deep_patterns_under_the_limit_parse() {
+        // 900 pattern levels plus the enclosing `match` level stay under 1000.
+        for input in deep_pattern_matches(900) {
+            let result = parse_on_big_stack(input);
+            assert!(result.is_ok(), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn deep_patterns_past_the_limit_are_a_parse_error() {
+        for input in deep_pattern_matches(crate::depth::MAX_PARSE_NESTING + 1) {
+            assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+        }
+    }
+
+    #[test]
+    fn huge_pattern_nesting_is_a_parse_error_not_an_abort() {
+        for input in deep_pattern_matches(1_000_000) {
+            assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+        }
+    }
+
+    /// Parenthesised and arrow-chain types nested `n` levels deep, in a
+    /// parameter annotation and in a `type` alias.
+    fn deep_type_programs(n: usize) -> [String; 4] {
+        let parens = format!("{}Int{}", "(".repeat(n), ")".repeat(n));
+        let arrows = format!("{}Int", "Int -> ".repeat(n));
+        [
+            format!("fun (x : {parens}) -> x"),
+            format!("fun (x : {arrows}) -> x"),
+            format!("type T = {parens} in 1"),
+            format!("type T = {arrows} in 1"),
+        ]
+    }
+
+    #[test]
+    fn deep_types_under_the_limit_parse() {
+        // 900 type levels plus the enclosing `fun` or `type` level stay under 1000.
+        for input in deep_type_programs(900) {
+            let result = parse_on_big_stack(input);
+            assert!(result.is_ok(), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn deep_types_past_the_limit_are_a_parse_error() {
+        for input in deep_type_programs(crate::depth::MAX_PARSE_NESTING + 1) {
+            assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+        }
+    }
+
+    #[test]
+    fn huge_type_nesting_is_a_parse_error_not_an_abort() {
+        for input in deep_type_programs(1_000_000) {
+            assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+        }
     }
 
     #[test]

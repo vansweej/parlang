@@ -191,7 +191,9 @@ The front ends stop untrusted or runaway input with these messages
   not a regular file).
 - module error: import chain deeper than 256 modules at <module>.
 - Parse error: nesting depth limit of 1000 exceeded (parentheses and
-  keyword expressions such as let, if, fun, match and do count together).
+  keyword expressions such as let, if, fun, match and do count together,
+  as do nested patterns, parenthesised types, type arrows and nested
+  block comments).
 - Parse error: expression depth limit of 10000 exceeded.
 - A step-limit error when opt-in --fuel N runs out on either evaluator
   (the surface evaluator counts its own evaluation steps, --core counts

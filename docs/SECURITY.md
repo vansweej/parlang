@@ -72,7 +72,7 @@ program needs.
 |-------|-------|------------|
 | File size | 8 MiB, regular files only | CLI and parlang-driver input files, every imported module (also at the REPL) |
 | Import chain depth | 256 modules, root included | module loader, files and REPL |
-| Parser nesting | 1000 open levels | parser, all front ends |
+| Parser nesting | 1000 open levels (expressions, patterns, types, block comments) | parser, all front ends |
 | Expression depth | 10000 levels | every parsed program, all front ends |
 | Recursion depth | 4000 non-tail frames | surface evaluator (the Core machine keeps its continuation on the heap) |
 | Step limit | opt-in --fuel N on both evaluators; trace defaults to 10000 | surface evaluator, Core machine, trace |
@@ -104,7 +104,7 @@ too. The nesting and expression depth limits below keep every recursive
 front-end pass within that stack; calibration tests run input at the
 limits through the CLI on both evaluators.
 
-The parser keeps at most 1000 expression levels open at once.
+The parser keeps at most 1000 levels open at once.
 Parentheses and keyword expressions (let, if, fun, match, do) count
 together, so more than 999 nested parentheses, or more than about 1000
 nested let ... in or curried fun levels, fail with Parse error: nesting
@@ -113,8 +113,12 @@ be at most 10000 levels deep, measured without recursion. Deeper trees,
 which flat syntax such as long string literals, operator chains and
 applications can build, fail with Parse error: expression depth limit of
 10000 exceeded, and operator chains of 10000 or more operands are
-rejected the same way. Nesting inside patterns, type annotations and
-block comments is not counted.
+rejected the same way. Patterns, type annotations and block comments
+share the same 1000-level budget: every nested pattern, parenthesised
+type and nested block comment opens one level, and an arrow chain opens
+one level per arrow, so an arrow type of 1000 or more arrows is
+rejected too. A block comment written inside an expression that already
+has 1000 open levels is rejected the same way.
 
 ## Arithmetic
 

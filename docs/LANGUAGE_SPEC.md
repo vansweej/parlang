@@ -113,8 +113,9 @@ may contain any Unicode scalar value.
 ### 2.2 Comments
 
 A line comment starts with `--` and runs to the end of the line. A
-block comment starts with `{-` and ends with `-}`. Block comments nest,
-so every `{-` needs its own matching `-}`. An unterminated block
+block comment starts with `{-` and ends with `-}`. Block comments nest
+(up to the parser nesting limit of 1000 levels), so every `{-` needs its
+own matching `-}`. An unterminated block
 comment is a parse error. The parser treats comments as whitespace.
 
 ```parlang
@@ -1516,9 +1517,11 @@ phase failures can also appear: `dictionary insertion error:`,
 indicate an interpreter bug.
 
 Two parse errors protect the interpreter's stack. nesting depth limit of
-1000 exceeded: more than 1000 expression levels open at once, where
-parentheses and keyword expressions (let, if, fun, match, do) count
-together. expression depth limit of 10000 exceeded: an expression tree
+1000 exceeded: more than 1000 levels open at once, where parentheses
+and keyword expressions (let, if, fun, match, do) count together with
+nested patterns, parenthesised types, type arrows (one level per arrow)
+and nested block comments. expression depth limit of 10000 exceeded: an
+expression tree
 deeper than 10000 levels, such as a string literal of 10000 characters
 or an operator chain of 10000 operands.
 
