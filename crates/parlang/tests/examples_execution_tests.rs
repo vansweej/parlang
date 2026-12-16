@@ -395,6 +395,68 @@ fn executes_operators_example() {
     );
 }
 
+/// A program using composition: `infixr 9` grouping and both sections.
+const COMPOSITION_SOURCE: &str = "let inc = fun x -> x + 1;\nlet dbl = fun x -> x * 2;\nlet h = inc . dbl . inc;\nlet k = (. inc) dbl;\nlet m = (dbl . ) inc;\nh 3 * 1000 + k 3 * 10 + m 1";
+
+/// A `let`-bound composition used at `Int` and at `Bool`.
+const POLYMORPHIC_COMPOSITION_SOURCE: &str = "let both = (fun a -> a) . (fun b -> b);\nlet p = both 1;\nlet q = both true;\nif q then p else 0";
+
+/// A composition whose inner result `Char` meets an outer `Bool` parameter.
+const ILL_TYPED_COMPOSITION_SOURCE: &str =
+    "let bad = (fun b -> if b then 1 else 0) . (fun c -> 'x');\nbad 0";
+
+/// Evaluate `source` on the surface evaluator, rendering the value with `Debug`.
+fn run_source_on_surface(source: &'static str) -> Result<String, String> {
+    run_on_evaluator_stack(move || -> Result<String, String> {
+        let program = parse_program(source)?;
+        let runnable = runnable_program(&program)?;
+        eval_program(&runnable, &Environment::new())
+            .map(|value| format!("{value:?}"))
+            .map_err(|error| error.to_string())
+    })
+    .map_err(|error| error.to_string())?
+}
+
+/// Evaluate `source` through the Core pipeline and return the rendered result.
+fn run_source_on_core(source: &'static str) -> Result<String, String> {
+    run_on_evaluator_stack(move || -> Result<String, String> {
+        let program = parse_program(source)?;
+        parlang::pipeline::run_core(&program)
+    })
+    .map_err(|error| error.to_string())?
+}
+
+#[test]
+fn composition_agrees_on_both_evaluators() {
+    assert_eq!(
+        run_source_on_surface(COMPOSITION_SOURCE),
+        Ok("Int(9084)".to_string())
+    );
+    assert_eq!(
+        run_source_on_core(COMPOSITION_SOURCE),
+        Ok("9084\n".to_string())
+    );
+}
+
+#[test]
+fn let_bound_composition_is_polymorphic() {
+    assert_eq!(
+        run_source_on_surface(POLYMORPHIC_COMPOSITION_SOURCE),
+        Ok("Int(1)".to_string())
+    );
+    assert_eq!(
+        run_source_on_core(POLYMORPHIC_COMPOSITION_SOURCE),
+        Ok("1\n".to_string())
+    );
+}
+
+#[test]
+fn type_error_inside_composition_names_types_only() {
+    let err = run_source_on_surface(ILL_TYPED_COMPOSITION_SOURCE).expect_err("ill-typed");
+    assert!(err.contains("Cannot unify types"), "{err}");
+    assert!(!err.contains("$compose"), "{err}");
+}
+
 #[test]
 fn operators_example_runs_on_core() {
     assert_eq!(
