@@ -115,7 +115,10 @@ Inference follows Algorithm W in `crates/parlang/src/typechecker.rs`.
 
 - Each unknown gets a fresh type variable. Solutions are kept in a
   `Substitution` (`pub(crate)`). `apply_subst` applies a substitution and
-  `compose_subst` composes two of them.
+  `compose_subst` composes two of them. `infer_constructor` threads its
+  substitution in place with `compose_subst_into` and infers literal and
+  nested-constructor arguments without cloning the environment, so long
+  constructor chains such as desugared string literals check in linear time.
 - `unify` solves equations between two types and runs the occurs check, so
   infinite types are rejected. `unify_pairwise` unifies records, tuples and
   sum types component by component. `unify_var_app` handles applied type
