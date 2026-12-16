@@ -86,6 +86,8 @@ wrote `Eq` instances by hand.
 Later changes: LB-6 (2026-12) added the hidden primitive `$show_string`.
 The `Char` instance's `$showList` now calls it, so showing a `String` is
 linear on both evaluators instead of a generated recursive walk.
+BL-2 (2026-12) removed the then-unused primitives `$show_str_len` and
+`$show_str_at`; only `$show_len`, `$show_at` and `$show_string` remain.
 
 ## References
 

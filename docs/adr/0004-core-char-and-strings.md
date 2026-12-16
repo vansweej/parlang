@@ -14,7 +14,9 @@ a string comes from the hidden prims `$show_len`, `$show_at`,
 `$show_str_len` and `$show_str_at` in `parlang_core::show_text`, and
 from the hidden `$showList` field of `Show`. The program's string
 type is found through `StringNames`
-(`docs/adr/0019-built-in-ord-show-and-deriving.md`).
+(`docs/adr/0019-built-in-ord-show-and-deriving.md`). BL-2 (2026-12)
+removed `$show_str_len` and `$show_str_at`, which nothing used after LB-6;
+`$show_string` shows strings.
 
 ## Context
 

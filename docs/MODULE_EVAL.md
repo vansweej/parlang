@@ -128,7 +128,7 @@ operand combination that reaches eval_binop is a TypeError.
 
 ## Show Primitives and Output
 
-The primitives $show_len, $show_at, $show_str_len, $show_str_at and
+The primitives $show_len, $show_at and
 $show_string are handled by eval_show_prim. eval_constructor checks for
 them first. They use parlang_core::show_text, so the text matches the
 Core machine. $show_string q xs (eval_show_string) shows a whole string:
