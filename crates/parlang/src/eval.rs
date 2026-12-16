@@ -169,32 +169,188 @@ pub enum Value {
     /// Recursive closure: function name, parameter name, body, environment
     RecClosure(String, String, Rc<Expr>, Environment),
     /// Tuple of values
-    Tuple(Rc<[Value]>),
+    Tuple(Fields),
     /// Record value: field name -> value
     /// Uses `HashMap` for O(1) field access at runtime
-    Record(Rc<HashMap<String, Value>>),
+    Record(RecordFields),
     /// Variant value (sum type instance)
     /// Variant: (`constructor_name`, `payload_values`)
     /// e.g., Some(42) -> Variant("Some", vec![Int(42)])
     ///       None -> Variant("None", vec![])
     ///       Cons(1, rest) -> Variant("Cons", vec![Int(1), <list>])
-    Variant(String, Rc<[Value]>),
+    Variant(String, Fields),
 }
 
 impl Value {
     /// Builds a `Variant` value named `name` whose `fields` are shared behind an `Rc`.
     pub fn variant(name: impl Into<String>, fields: Vec<Value>) -> Self {
-        Self::Variant(name.into(), Rc::from(fields))
+        Self::Variant(name.into(), Fields(Rc::from(fields)))
     }
 
     /// Builds a `Tuple` value whose `values` are shared behind an `Rc`.
     pub fn tuple(values: Vec<Value>) -> Self {
-        Self::Tuple(Rc::from(values))
+        Self::Tuple(Fields(Rc::from(values)))
     }
 
     /// Builds a `Record` value from `fields`, sharing the field map behind an `Rc`.
     pub fn record(fields: impl IntoIterator<Item = (String, Value)>) -> Self {
-        Self::Record(Rc::new(fields.into_iter().collect()))
+        Self::Record(RecordFields(Rc::new(fields.into_iter().collect())))
+    }
+}
+
+/// The shared payload of a [`Value::Tuple`] or [`Value::Variant`].
+///
+/// Dereferences to `[Value]`. Dropping the last reference tears the payload
+/// down with an explicit worklist (see `teardown`), so a long runtime-built
+/// list never recurses on the native stack.
+#[derive(Clone, PartialEq)]
+pub struct Fields(Rc<[Value]>);
+
+impl fmt::Debug for Fields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl std::ops::Deref for Fields {
+    type Target = [Value];
+
+    fn deref(&self) -> &[Value] {
+        &self.0
+    }
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) {
+        let Some(slots) = Rc::get_mut(&mut self.0) else {
+            return;
+        };
+        let mut values = Vec::new();
+        for slot in slots {
+            take_heavy(slot, &mut values);
+        }
+        teardown(values, Vec::new());
+    }
+}
+
+/// The shared field map of a [`Value::Record`].
+///
+/// Dereferences to `HashMap<String, Value>` and drops iteratively like
+/// [`Fields`].
+#[derive(Clone, PartialEq)]
+pub struct RecordFields(Rc<HashMap<String, Value>>);
+
+impl fmt::Debug for RecordFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl std::ops::Deref for RecordFields {
+    type Target = HashMap<String, Value>;
+
+    fn deref(&self) -> &HashMap<String, Value> {
+        &self.0
+    }
+}
+
+impl Drop for RecordFields {
+    fn drop(&mut self) {
+        let Some(map) = Rc::get_mut(&mut self.0) else {
+            return;
+        };
+        let values: Vec<Value> = map
+            .drain()
+            .map(|(_, field)| field)
+            .filter(|field| !is_leaf(field))
+            .collect();
+        teardown(values, Vec::new());
+    }
+}
+
+/// Whether dropping `value` can never recurse because it owns no payload.
+fn is_leaf(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Int(_) | Value::Bool(_) | Value::Char(_) | Value::Float(_)
+    )
+}
+
+/// Moves a non-leaf `slot` onto `values`, leaving `Value::Int(0)` behind.
+fn take_heavy(slot: &mut Value, values: &mut Vec<Value>) {
+    if !is_leaf(slot) {
+        values.push(std::mem::replace(slot, Value::Int(0)));
+    }
+}
+
+/// Empties the uniquely owned frame of `env` onto the worklists: its
+/// bindings go to `values`, its `parent` and `fallback` to `envs`.
+fn detach_frame(env: &mut Environment, values: &mut Vec<Value>, envs: &mut Vec<Environment>) {
+    let Some(frame) = Rc::get_mut(&mut env.frame) else {
+        return;
+    };
+    values.extend(
+        frame
+            .bindings
+            .drain()
+            .map(|(_, value)| value)
+            .filter(|value| !is_leaf(value)),
+    );
+    envs.extend(frame.parent.take());
+    envs.extend(frame.fallback.take());
+}
+
+/// Moves the uniquely owned children of `value` onto the worklists, so the
+/// later drop of `value` itself is shallow.
+fn detach_value(value: &mut Value, values: &mut Vec<Value>, envs: &mut Vec<Environment>) {
+    match value {
+        Value::Tuple(fields) | Value::Variant(_, fields) => {
+            if let Some(slots) = Rc::get_mut(&mut fields.0) {
+                for slot in slots {
+                    take_heavy(slot, values);
+                }
+            }
+        }
+        Value::Record(fields) => {
+            if let Some(map) = Rc::get_mut(&mut fields.0) {
+                values.extend(
+                    map.drain()
+                        .map(|(_, field)| field)
+                        .filter(|field| !is_leaf(field)),
+                );
+            }
+        }
+        Value::Closure(_, _, env) | Value::RecClosure(_, _, _, env) => {
+            detach_frame(env, values, envs);
+        }
+        Value::Int(_) | Value::Bool(_) | Value::Char(_) | Value::Float(_) => {}
+    }
+}
+
+/// Drops `values` and `envs` with explicit worklists: every uniquely owned
+/// payload or frame is emptied before its owner drops, so no drop recurses
+/// deeper than one shallow level. Shared payloads only lose one reference.
+fn teardown(mut values: Vec<Value>, mut envs: Vec<Environment>) {
+    loop {
+        if let Some(mut env) = envs.pop() {
+            detach_frame(&mut env, &mut values, &mut envs);
+            continue;
+        }
+        let Some(mut value) = values.pop() else {
+            return;
+        };
+        detach_value(&mut value, &mut values, &mut envs);
+    }
+}
+
+/// Drops a uniquely owned frame chain iteratively through `teardown`; a
+/// shared frame only loses one reference.
+impl Drop for Environment {
+    fn drop(&mut self) {
+        let mut values = Vec::new();
+        let mut envs = Vec::new();
+        detach_frame(self, &mut values, &mut envs);
+        teardown(values, envs);
     }
 }
 
@@ -3136,6 +3292,86 @@ mod tests {
             .expect("merge sets a fallback");
         assert!(Rc::ptr_eq(&parent.frame, &other.frame));
         assert!(Rc::ptr_eq(&fallback.frame, &own.frame));
+    }
+
+    /// Runs `work` on a fresh thread with a 1 MiB stack, far too small for a
+    /// recursive drop of a million-deep value.
+    fn drop_on_small_stack(work: fn()) {
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(work)
+            .expect("the small-stack thread spawns")
+            .join()
+            .expect("the small-stack thread finishes");
+    }
+
+    #[test]
+    fn dropping_a_long_variant_chain_is_iterative() {
+        drop_on_small_stack(|| {
+            let mut list = Value::variant("Nil", Vec::new());
+            for _ in 0..1_000_000 {
+                list = Value::variant("Cons", vec![Value::Int(1), list]);
+            }
+            drop(list);
+        });
+    }
+
+    #[test]
+    fn dropping_a_long_tuple_nesting_is_iterative() {
+        drop_on_small_stack(|| {
+            let mut nested = Value::tuple(Vec::new());
+            for _ in 0..1_000_000 {
+                nested = Value::tuple(vec![nested, Value::Int(0)]);
+            }
+            drop(nested);
+        });
+    }
+
+    #[test]
+    fn dropping_a_long_record_nesting_is_iterative() {
+        drop_on_small_stack(|| {
+            let mut nested = Value::record(Vec::new());
+            for _ in 0..1_000_000 {
+                nested = Value::record(vec![("next".to_string(), nested)]);
+            }
+            drop(nested);
+        });
+    }
+
+    #[test]
+    fn dropping_a_long_environment_chain_is_iterative() {
+        drop_on_small_stack(|| {
+            let mut env = Environment::new();
+            for index in 0..1_000_000_i64 {
+                env = env.extend("x".to_string(), Value::Int(index));
+            }
+            drop(env);
+        });
+    }
+
+    #[test]
+    fn dropping_a_long_closure_chain_is_iterative() {
+        drop_on_small_stack(|| {
+            let mut closure = Value::Int(0);
+            for _ in 0..1_000_000 {
+                let captured = Environment::new().extend("f".to_string(), closure);
+                closure = Value::Closure("x".to_string(), Rc::new(Expr::Int(0)), captured);
+            }
+            drop(closure);
+        });
+    }
+
+    #[test]
+    fn dropping_a_value_keeps_a_shared_tail_intact() {
+        let nil = Value::variant("Nil", Vec::new());
+        let tail = Value::variant("Cons", vec![Value::Int(2), nil.clone()]);
+        let list = Value::variant("Cons", vec![Value::Int(1), tail.clone()]);
+        drop(list);
+        assert_eq!(tail, Value::variant("Cons", vec![Value::Int(2), nil]));
+        assert_eq!(
+            format!("{tail:?}"),
+            "Variant(\"Cons\", [Int(2), Variant(\"Nil\", [])])"
+        );
     }
 
     #[test]
