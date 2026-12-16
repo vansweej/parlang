@@ -199,10 +199,12 @@ let minus = fun a -> fun b -> a - b;
 | mvp.par | a multi-part program over strings | "aglnpr" |
 | stdlib/map.par | an association-list map demo | 146 |
 | stdlib/treemap.par | a tree map demo | 400 |
+| use_map.par | the std map.par module | 90948 |
 
 The map programs are demo programs ending in one let-in chain, not importable libraries.
 stdlib/map.par declares data Map k v = List (Tuple k v), so its constructor
-is named List. See docs/MAP_LIBRARY.md for details.
+is named List. See docs/MAP_LIBRARY.md for details. For an importable,
+balanced map, use_map.par imports the standard map.par module.
 
 ## Older Expression Forms
 

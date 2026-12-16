@@ -32,8 +32,8 @@ the kernel check and `parlang-driver` all use them. The REPLs use
   - `MemorySource` serves files from memory for tests and embedders
     (`new`, `with_file`, `with_search_path`).
   - `search_path_from` splits `PARLANG_PATH`.
-  - `PRELUDE_KEY`, `PRELUDE_SOURCE` and `STD_MODULES` describe the
-    embedded standard library.
+  - `PRELUDE_KEY`, `PRELUDE_SOURCE`, `MAP_SOURCE` and `STD_MODULES`
+    describe the embedded standard library.
 - `graph.rs`: `load_graph` and `load_graph_with` (the second takes
   root base fixities for the REPL). `ROOT_KEY` is `<input>`.
   `LoadedModule` has the fields `key`, `name`, `program`, `imports`,
@@ -70,8 +70,8 @@ imported operator keeps its declared precedence.
    the REPL, the current directory);
 2. each `PARLANG_PATH` entry (split like `PATH`, with empty entries
    skipped);
-3. the embedded standard library (currently only `prelude.par`, with
-   the key `std:prelude.par`).
+3. the embedded standard library (`prelude.par` and `map.par`, with
+   the keys `std:prelude.par` and `std:map.par`).
 
 An import inside a standard library module resolves only inside the
 standard library. A local `prelude.par` wins over the embedded one

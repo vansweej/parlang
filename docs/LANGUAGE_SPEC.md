@@ -991,7 +991,8 @@ An import path is resolved by trying, in order:
 1. the importer's directory (for the root file, its own directory; in
    the REPL, the current directory);
 2. each entry of `PARLANG_PATH`, split like `PATH`;
-3. the embedded standard library, which holds `prelude.par`.
+3. the embedded standard library, which holds `prelude.par` and
+   `map.par` (see `docs/MAP_LIBRARY.md`).
 
 Files are identified by canonical path, so each file is loaded once,
 even when reached through several imports. An import cycle is an

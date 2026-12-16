@@ -11,27 +11,94 @@ language primitive. Two implementations ship as example programs:
 Both provide the same core API, so a program can switch from one to the other
 with few changes.
 
+The embedded standard library also ships `map.par`, an importable balanced
+map. Most programs should use it; see the next section.
+
+## The Standard Map Module
+
+`map.par` lives in the embedded standard library. It is a finite map built on
+a weight-balanced binary search tree, the scheme of Adams and of Haskell's
+`Data.Map`. The type `Map k v` is abstract: its constructors are not exported,
+so maps are built and inspected only with the functions below. Keys need
+`Ord`; `Int`, `Char`, strings and derived `Ord` types all work.
+
+Import it qualified. An unqualified import would shadow the prelude's
+`filter` without an error. A local file named `map.par` next to the importing
+program (or on `PARLANG_PATH`) shadows the embedded module, because the
+importer's directory and the search path are tried before the standard
+library.
+
+```parlang
+import qualified "map.par" as Map;
+let m = Map.fromList (Cons (2, "b") (Cons (1, "a") (Cons (2, "c") Nil)));
+Map.toList m
+-- prints: [(1, "a"), (2, "c")]
+```
+
+`insertWith f` calls `f new old` when the key is already present:
+
+```parlang
+import qualified "map.par" as Map;
+let m = Map.insertWith (fun x -> fun y -> x + y) 1 5 (Map.insert 1 10 (Map.singleton 2 20));
+Map.lookup 1 m
+-- prints: Some 15
+```
+
+| Function | Type | Notes |
+|----------|------|-------|
+| `empty` | `Map k v` | no entries |
+| `singleton` | `k -> v -> Map k v` | one entry |
+| `insert` | `k -> v -> Map k v -> Map k v` | replaces an existing value |
+| `insertWith` | `(v -> v -> v) -> k -> v -> Map k v -> Map k v` | combines as `f new old` |
+| `lookup` | `k -> Map k v -> Option v` | `Some v` or `None` |
+| `findWithDefault` | `v -> k -> Map k v -> v` | the default comes first |
+| `member` | `k -> Map k v -> Bool` | |
+| `delete` | `k -> Map k v -> Map k v` | no change when absent |
+| `size` | `Map k v -> Int` | cached |
+| `null` | `Map k v -> Bool` | `true` for the empty map |
+| `toList` | `Map k v -> List (k, v)` | ascending keys |
+| `fromList` | `List (k, v) -> Map k v` | a later duplicate key wins |
+| `keys` | `Map k v -> List k` | ascending |
+| `elems` | `Map k v -> List v` | in key order |
+| `foldrWithKey` | `(k -> v -> b -> b) -> b -> Map k v -> b` | in key order |
+| `mapValues` | `(v -> w) -> Map k v -> Map k w` | keeps the keys |
+| `filter` | `(k -> v -> Bool) -> Map k v -> Map k v` | keeps matching entries |
+| `union` | `Map k v -> Map k v -> Map k v` | left-biased |
+| `valid` | `Map k v -> Bool` | checks the tree invariants |
+
+Complexity, with n entries:
+
+- `insert`, `insertWith`, `lookup`, `findWithDefault`, `member` and `delete`
+  take O(log n) in the worst case, because the tree is kept balanced.
+- `size` and `null` are O(1).
+- `toList`, `keys`, `elems`, `foldrWithKey`, `mapValues` and `valid` are O(n).
+- `fromList` and `filter` are O(n log n). `union l r` is O(m log(n + m)),
+  where m is the size of `r`.
+
 ## Using the Libraries
 
 Each file is a single program. Only its `data` declarations are at the top
 level. Every function is defined inside a `let ... in` chain that ends in a
-`demo` value. An `import` therefore cannot bring these functions into another
-program.
+`demo` value. An `import` therefore cannot bring these demo functions into
+another program; import the standard `map.par` module instead.
 
 To see a library in action, run the file. Its demo prints the final value:
-`map.par` prints `146` and `treemap.par` prints `400`. Tests pin both values.
+`stdlib/map.par` prints `146` and `stdlib/treemap.par` prints `400`. Tests pin
+both values.
 
 ```bash
 parlang crates/parlang/examples/stdlib/map.par
 parlang crates/parlang/examples/stdlib/treemap.par
 ```
 
-To use a map in your own code, copy the functions you need, together with the
-`data` declarations they rely on, into your program.
+To use one of these demo maps in your own code, copy the functions you need,
+together with the `data` declarations they rely on, into your program. Most
+programs should import the standard `map.par` module instead.
 
 ## Representations
 
-`map.par` declares `data Tuple k v = Tuple k v;` and stores a map as a prelude
+The demo `stdlib/map.par` declares `data Tuple k v = Tuple k v;` and stores a
+map as a prelude
 `List` of `Tuple k v` pairs. `insert` first removes any existing entry with
 the same key and then puts the new pair at the head of the list. Each key
 therefore appears at most once.
@@ -79,7 +146,7 @@ Only `treemap.par` defines these two:
 
 ## Key Requirements
 
-- `map.par` compares keys only with `==`, so the key type needs `Eq`.
+- `stdlib/map.par` compares keys only with `==`, so the key type needs `Eq`.
 - `treemap.par` compares keys with `==` and `<`, so the key type needs `Ord`.
 - `Int`, `Char`, strings, tuples, records and derived types can all be used
   as keys. Strings are `List Char` values and are ordered lexicographically.
@@ -87,7 +154,7 @@ Only `treemap.par` defines these two:
 
 ## Complexity
 
-The association list in `map.par`:
+The association list in `stdlib/map.par`:
 
 - `insert` is O(n), because it first removes any existing entry for the key.
   The prepend itself is O(1).
@@ -103,7 +170,9 @@ The tree in `treemap.par`:
 
 ## Choosing a Map
 
-- Use `map.par` for small maps or when the key type has only `Eq`.
+- Use the standard `map.par` module whenever the keys have `Ord`.
+- Use the demo `stdlib/map.par` for small maps or when the key type has only
+  `Eq`.
 - Use `treemap.par` when the keys have `Ord`, when you need results in key
   order, or when the map is larger.
 
@@ -134,13 +203,14 @@ finds.
   runs every example file, including both map programs.
 - The `crates/parlang/tests/map_*_test.par` files are standalone fixtures.
   No Rust test runs them.
+- The standard `map.par` module is tested by `executes_use_map_example`,
+  `use_map_example_runs_on_core` and
+  `std_map_stays_valid_after_many_inserts_and_deletes`.
 
 ## Possible Extensions
 
-- A balanced tree, such as a red-black tree or an AVL tree, so that the worst
-  case is O(log n).
-- An importable module version with an export list, so other programs can use
-  the maps without copying code.
+- Rebalancing in `treemap.par`, as the standard `map.par` module does, so that
+  its worst case is O(log n).
 - `deriving (Show)` on the map types, so a whole map can be printed.
 
 ## See Also
