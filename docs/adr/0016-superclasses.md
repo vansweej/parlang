@@ -13,6 +13,12 @@ Later changes: the implicit prelude declares the hierarchy
 has superclass `Eq`, and Core keeps the `Eq` dictionary as the
 superclass field of `$dict_Ord_<Base>`
 (`docs/adr/0019-built-in-ord-show-and-deriving.md`).
+Three Deferred items below are done. Built-in `Show` and built-in
+`Ord` landed (`docs/adr/0019-built-in-ord-show-and-deriving.md`).
+REPL persistence of superclass and constructor-class instances across
+lines is tested (`repls_run_class_input_across_lines` and
+`repls_run_a_constructor_class_chain_across_inputs` in
+`crates/parlang/src/main.rs`).
 
 ## Context
 
