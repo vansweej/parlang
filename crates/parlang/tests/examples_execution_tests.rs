@@ -724,6 +724,190 @@ fn core_failure(rel: &str, outcome: Result<CoreOutcome, String>) -> Option<Strin
     }
 }
 
+/// One `parlang` fenced block of a Markdown file: the file name, the first
+/// body line (the block's key) and the body lines without the fences.
+struct DocBlock {
+    file: String,
+    first_line: String,
+    body: Vec<String>,
+}
+
+/// Transcript-style `parlang` listings that carry `-- prints:` comments on
+/// lines other than the last, keyed by (file name, first body line). These
+/// are not whole-file programs and are not run.
+const DOC_CLAIM_SKIPS: &[(&str, &str)] = &[(
+    "CLI_AND_REPL.md",
+    "show 42                       -- prints: \"42\"",
+)];
+
+/// Lower bound on the number of doc claims checked, so a broken scan cannot
+/// pass vacuously. New claims only raise the count.
+const MIN_DOC_CLAIMS: usize = 76;
+
+/// `README.md` followed by every `docs/*.md` file (non-recursive, sorted).
+fn doc_files() -> Result<Vec<PathBuf>, String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files: Vec<PathBuf> = fs::read_dir(root.join("docs"))
+        .map_err(|error| error.to_string())?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "md"))
+        .collect();
+    files.sort();
+    files.insert(0, root.join("README.md"));
+    Ok(files)
+}
+
+/// The fenced blocks of `text` opened by a line that is exactly
+/// `` ```parlang `` and closed by a line that is exactly `` ``` ``.
+fn parlang_blocks(file: &str, text: &str) -> Vec<DocBlock> {
+    let mut blocks = Vec::new();
+    let mut open: Option<Vec<String>> = None;
+    for line in text.lines() {
+        match open.take() {
+            None => {
+                if line == "```parlang" {
+                    open = Some(Vec::new());
+                }
+            }
+            Some(body) if line == "```" => blocks.push(DocBlock {
+                file: file.to_string(),
+                first_line: body.first().cloned().unwrap_or_default(),
+                body,
+            }),
+            Some(mut body) => {
+                body.push(line.to_string());
+                open = Some(body);
+            }
+        }
+    }
+    blocks
+}
+
+/// The claimed value `V` when the last non-empty line of `block`, trimmed at
+/// the start, starts with `-- prints: `; `V` has trailing whitespace trimmed.
+fn claim_value(block: &DocBlock) -> Option<String> {
+    let last = block
+        .body
+        .iter()
+        .rev()
+        .find(|line| !line.trim().is_empty())?;
+    last.trim_start()
+        .strip_prefix("-- prints: ")
+        .map(|value| value.trim_end().to_string())
+}
+
+/// Run `source` as file mode does on the surface evaluator: link imports,
+/// `prepare_surface`, evaluate, render the show text plus a newline.
+fn doc_surface_output(source: String) -> Result<String, String> {
+    run_on_evaluator_stack(move || -> Result<String, String> {
+        let program = parse_program(&source)?;
+        let (runnable, shown) = parlang::pipeline::prepare_surface(&program)?;
+        let value = parlang::eval_program_with_fuel(&runnable, &Environment::new(), None)
+            .map_err(|error| format!("Error: {error}"))?;
+        let text = parlang::output::surface_output(&value, &shown)?;
+        Ok(format!("{text}\n"))
+    })
+    .map_err(|error| error.to_string())?
+}
+
+/// Run `source` as `--core` file mode does: link imports, then `run_core`.
+fn doc_core_output(source: String) -> Result<String, String> {
+    run_on_evaluator_stack(move || -> Result<String, String> {
+        let program = parse_program(&source)?;
+        parlang::pipeline::run_core(&program)
+    })
+    .map_err(|error| error.to_string())?
+}
+
+/// Mismatches of `block` against `expected` on both evaluators.
+fn doc_claim_failures(block: &DocBlock, expected: &str) -> Vec<String> {
+    let source = block.body.join("\n");
+    let runs = [
+        ("surface", doc_surface_output(source.clone())),
+        ("core", doc_core_output(source)),
+    ];
+    runs.into_iter()
+        .filter_map(|(evaluator, outcome)| match outcome {
+            Ok(actual) if actual == expected => None,
+            Ok(actual) => Some(format!(
+                "{}: {:?} [{evaluator}]: expected {expected:?}, got {actual:?}",
+                block.file, block.first_line
+            )),
+            Err(error) => Some(format!(
+                "{}: {:?} [{evaluator}]: expected {expected:?}, got error {error}",
+                block.file, block.first_line
+            )),
+        })
+        .collect()
+}
+
+/// Every `-- prints:` claim in `README.md` and `docs/*.md` holds on both
+/// evaluators.
+///
+/// Extraction rule: scan `README.md` and every `docs/*.md` (non-recursive,
+/// sorted) for blocks opened by a line that is exactly `` ```parlang `` and
+/// closed by `` ``` ``. A block is a claim when its last non-empty line,
+/// trimmed at the start, starts with `-- prints: `; the expected stdout is
+/// the rest of that line, trailing whitespace trimmed, plus a newline. The
+/// whole block is the program (imports resolve against `examples`). A block
+/// with `-- prints:` anywhere else must be in `DOC_CLAIM_SKIPS`; a skip
+/// entry matching no block fails, and at least `MIN_DOC_CLAIMS` claims must
+/// be checked. A failing claim is fixed in the doc, never here.
+#[test]
+fn every_doc_prints_claim_holds_on_both_evaluators() {
+    let files = doc_files().expect("docs directory is readable");
+    let mut failures: Vec<String> = Vec::new();
+    let mut used_skips = vec![false; DOC_CLAIM_SKIPS.len()];
+    let mut checked = 0_usize;
+    for path in &files {
+        let text = fs::read_to_string(path).expect("doc file is readable");
+        let file = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for block in parlang_blocks(&file, &text) {
+            let skip = DOC_CLAIM_SKIPS
+                .iter()
+                .position(|(name, first)| *name == block.file && *first == block.first_line);
+            if let Some(index) = skip {
+                used_skips[index] = true;
+                continue;
+            }
+            let mentions = block
+                .body
+                .iter()
+                .filter(|line| line.contains("-- prints:"))
+                .count();
+            match claim_value(&block) {
+                Some(value) if mentions == 1 => {
+                    checked += 1;
+                    failures.extend(doc_claim_failures(&block, &format!("{value}\n")));
+                }
+                None if mentions == 0 => {}
+                _ => failures.push(format!(
+                    "{}: {:?}: '-- prints:' not only on the last line; fix the listing or add it to DOC_CLAIM_SKIPS",
+                    block.file, block.first_line
+                )),
+            }
+        }
+    }
+    for (used, (name, first)) in used_skips.iter().zip(DOC_CLAIM_SKIPS) {
+        if !*used {
+            failures.push(format!("{name}: {first:?}: stale DOC_CLAIM_SKIPS entry"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "doc '-- prints:' claim failures:\n{}",
+        failures.join("\n")
+    );
+    assert!(
+        checked >= MIN_DOC_CLAIMS,
+        "only {checked} doc claims checked, expected at least {MIN_DOC_CLAIMS}"
+    );
+}
+
 #[test]
 fn every_example_agrees_on_core() {
     let rels = example_rels();
