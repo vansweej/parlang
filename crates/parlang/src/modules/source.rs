@@ -22,8 +22,12 @@ pub const PRELUDE_KEY: &str = "std:prelude.par";
 /// Source text of the embedded prelude.
 pub const PRELUDE_SOURCE: &str = include_str!("../../std/prelude.par");
 
+/// Source text of the embedded finite-map module, imported as `"map.par"`.
+pub const MAP_SOURCE: &str = include_str!("../../std/map.par");
+
 /// The embedded standard library as `(path, source)` pairs.
-pub const STD_MODULES: &[(&str, &str)] = &[("prelude.par", PRELUDE_SOURCE)];
+pub const STD_MODULES: &[(&str, &str)] =
+    &[("prelude.par", PRELUDE_SOURCE), ("map.par", MAP_SOURCE)];
 
 /// Resolves import paths to module keys and reads module text.
 pub trait ModuleSource {
@@ -409,6 +413,14 @@ mod tests {
                 .as_deref(),
             Some(PRELUDE_KEY)
         );
+    }
+
+    #[test]
+    fn the_map_module_is_embedded_under_its_key() {
+        let source = FsSource::new(std::env::temp_dir(), Vec::new());
+        let key = source.resolve(Some("std:other.par"), "map.par");
+        assert_eq!(key.as_deref(), Some("std:map.par"));
+        assert_eq!(source.read("std:map.par"), Ok(MAP_SOURCE.to_string()));
     }
 
     #[test]
