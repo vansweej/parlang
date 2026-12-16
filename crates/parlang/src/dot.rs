@@ -556,6 +556,11 @@ fn expr_to_dot(expr: &Expr, output: &mut String, gen: &mut NodeIdGenerator) -> S
             let _ = writeln!(output, "  {node_id} -> {left_id} [label=\"left\"];");
             let _ = writeln!(output, "  {node_id} -> {right_id} [label=\"right\"];");
         }
+        Expr::Neg(inner) => {
+            let _ = writeln!(output, "  {node_id} [label=\"Neg\"];");
+            let inner_id = expr_to_dot(inner, output, gen);
+            let _ = writeln!(output, "  {node_id} -> {inner_id} [label=\"operand\"];");
+        }
         Expr::If(cond, then_branch, else_branch) => {
             let _ = writeln!(output, "  {node_id} [label=\"If\"];");
             let cond_id = expr_to_dot(cond, output, gen);
@@ -734,6 +739,7 @@ fn typed_node_label(expr: &TypedExpr) -> String {
         TypedExprKind::Float(fl) => format!("Float\n{fl}"),
         TypedExprKind::Var(name, _) => format!("Var\n{name}"),
         TypedExprKind::BinOp(op, _, _) => format!("BinOp\n{}", binop_label(*op)),
+        TypedExprKind::Neg(_) => "Neg".to_string(),
         TypedExprKind::If(_, _, _) => "If".to_string(),
         TypedExprKind::Let(name, ..) => format!("Let\n{name}"),
         TypedExprKind::Fun(name, _, _) => format!("Fun\n{name}"),
@@ -802,6 +808,10 @@ fn typed_edge(parent: &str, expr: &TypedExpr, output: &mut String, gen: &mut Nod
             let r_id = typed_expr_to_dot(r, output, gen);
             let _ = writeln!(output, "  {parent} -> {l_id} [label=\"left\"];");
             let _ = writeln!(output, "  {parent} -> {r_id} [label=\"right\"];");
+        }
+        TypedExprKind::Neg(inner) => {
+            let inner_id = typed_expr_to_dot(inner, output, gen);
+            let _ = writeln!(output, "  {parent} -> {inner_id} [label=\"operand\"];");
         }
         TypedExprKind::If(c, t, e) => {
             let c_id = typed_expr_to_dot(c, output, gen);

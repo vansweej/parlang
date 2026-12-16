@@ -1859,6 +1859,36 @@ fn infer_arith_binop(
     }
 }
 
+/// Type inference for prefix negation `- e`, mirroring `infer_arith_binop`:
+/// an `Int` or `Float` operand negates to the same type, an unresolved
+/// operand defaults to `Int`, and any other operand type is an error.
+fn infer_neg(operand: &Expr, env: &mut TypeEnv) -> Result<(TypedExpr, Substitution), TypeError> {
+    let (operand_typed, s1) = infer_typed(operand, env)?;
+    advance_next_var_from_inference(env, &operand_typed.ty, &s1);
+    let operand_ty = apply_subst(&s1, &operand_typed.ty);
+    let (result_ty, subst) = match operand_ty {
+        Type::Int => (Type::Int, s1),
+        Type::Float => (Type::Float, s1),
+        Type::Var(_) => {
+            let s2 = unify(&operand_ty, &Type::Int)?;
+            (Type::Int, compose_subst(&s2, &s1))
+        }
+        other => {
+            return Err(TypeError::UnificationError(
+                Box::new(other),
+                Box::new(Type::Int),
+            ))
+        }
+    };
+    Ok((
+        TypedExpr {
+            kind: TypedExprKind::Neg(Box::new(operand_typed)),
+            ty: result_ty,
+        },
+        subst,
+    ))
+}
+
 fn infer_binop(
     op: BinOp,
     left: &Expr,
@@ -2719,6 +2749,7 @@ fn infer_typed(expr: &Expr, env: &mut TypeEnv) -> Result<(TypedExpr, Substitutio
             Ok(leaf(TypedExprKind::Var(name.clone(), args), ty))
         }
         Expr::BinOp(op, left, right) => infer_binop(*op, left, right, env),
+        Expr::Neg(operand) => infer_neg(operand, env),
         Expr::If(cond, then_br, else_br) => infer_if(cond, then_br, else_br, env),
         Expr::Let(name, ty_ann_opt, value, body) => {
             infer_let(name, ty_ann_opt.as_ref(), value, body, env)
@@ -2806,6 +2837,7 @@ fn resolve_typed(subst: &Substitution, typed: &TypedExpr) -> TypedExpr {
         ),
         K::Tuple(elems) => K::Tuple(elems.iter().map(|e| resolve_typed(subst, e)).collect()),
         K::TupleProj(t, i) => K::TupleProj(Box::new(resolve_typed(subst, t)), *i),
+        K::Neg(inner) => K::Neg(Box::new(resolve_typed(subst, inner))),
         K::TypeAlias(n, te, b) => {
             K::TypeAlias(n.clone(), te.clone(), Box::new(resolve_typed(subst, b)))
         }

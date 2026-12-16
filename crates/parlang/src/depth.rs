@@ -106,6 +106,7 @@ fn take_children(expr: &mut Expr, out: &mut Vec<Expr>) {
         }
         Expr::Fun(_, _, inner)
         | Expr::Rec(_, inner)
+        | Expr::Neg(inner)
         | Expr::TupleProj(inner, _)
         | Expr::TypeAlias(_, _, inner)
         | Expr::FieldAccess(inner, _)

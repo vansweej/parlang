@@ -512,6 +512,7 @@ impl Elab {
             K::Rec(name, body) => self.elab_rec(&expr.ty, name, body),
             K::If(cond, then_e, else_e) => self.elab_if(cond, then_e, else_e),
             K::BinOp(op, lhs, rhs) => self.elab_binop(*op, lhs, rhs),
+            K::Neg(operand) => self.elab_neg(operand),
             K::TypeAlias(_, _, body) => self.elab_expr(body),
             K::TypeDef {
                 name,
@@ -619,6 +620,22 @@ impl Elab {
         let t2 = self.elab_expr(then_e)?;
         let e2 = self.elab_expr(else_e)?;
         Ok(builder::con("if", vec![c2, t2, e2])?)
+    }
+
+    /// Elaborates prefix negation onto existing primitives: `0 - e` on `Int`
+    /// (the checked `-` reports overflow for `i64::MIN`) and `e * -1.0` on
+    /// `Float` (the surface evaluator's exact formula, which also keeps the
+    /// sign of zero; `0.0 - e` would not).
+    fn elab_neg(&mut self, operand: &TypedExpr) -> Result<Term, ElabError> {
+        let core = self.elab_expr(operand)?;
+        match &operand.ty {
+            Type::Int => Ok(builder::con("-", vec![builder::int(0), core])?),
+            Type::Float => Ok(builder::con("*", vec![core, builder::float(-1.0)])?),
+            other => Err(unsupported(
+                "negation",
+                &format!("negation of type {other}"),
+            )),
+        }
     }
 
     /// Returns the Core primitive name for an arithmetic operator.

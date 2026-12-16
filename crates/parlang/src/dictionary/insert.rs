@@ -129,6 +129,7 @@ impl<'a> Inserter<'a> {
             TypedExprKind::TupleProj(tuple, index) => {
                 TypedExprKind::TupleProj(self.boxed(tuple)?, *index)
             }
+            TypedExprKind::Neg(inner) => TypedExprKind::Neg(self.boxed(inner)?),
             TypedExprKind::TypeAlias(name, ty_expr, body) => {
                 TypedExprKind::TypeAlias(name.clone(), ty_expr.clone(), self.boxed(body)?)
             }

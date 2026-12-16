@@ -382,6 +382,7 @@ pub(crate) fn subexprs(expr: &Expr) -> Vec<&Expr> {
         Expr::If(a, b, c) => vec![&**a, &**b, &**c],
         Expr::Fun(_, _, e)
         | Expr::Rec(_, e)
+        | Expr::Neg(e)
         | Expr::TupleProj(e, _)
         | Expr::TypeAlias(_, _, e)
         | Expr::FieldAccess(e, _)

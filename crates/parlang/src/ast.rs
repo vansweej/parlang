@@ -334,6 +334,9 @@ pub enum Expr {
     /// Binary operation: e1 + e2, e1 * e2, etc.
     BinOp(BinOp, Box<Expr>, Box<Expr>),
 
+    /// Prefix negation: `- e`, at the precedence of binary `-` (`infixl 6`).
+    Neg(Box<Expr>),
+
     /// If-then-else: if e1 then e2 else e3
     If(Box<Expr>, Box<Expr>, Box<Expr>),
 
@@ -652,7 +655,11 @@ fn fmt_pattern_arg(f: &mut fmt::Formatter, arg: &Pattern) -> fmt::Result {
 fn fmt_projection_base(f: &mut fmt::Formatter, base: &Expr) -> fmt::Result {
     let needs_parens = match base {
         Expr::Constructor(_, args) => !args.is_empty(),
-        Expr::Int(_) | Expr::Float(_) => true,
+        // A negation is never atomic, like a negative literal: `-x.0`
+        // re-parses as `- (x.0)`. Merged into one arm (not a separate
+        // `Expr::Neg(_)` arm) because clippy's `match_same_arms` denies
+        // two arms with an identical `=> true` body.
+        Expr::Int(_) | Expr::Float(_) | Expr::Neg(_) => true,
         _ => false,
     };
     if needs_parens {
@@ -671,6 +678,8 @@ fn fmt_constructor_arg(f: &mut fmt::Formatter, arg: &Expr) -> fmt::Result {
         Expr::Constructor(_, args) => !args.is_empty(),
         Expr::Int(n) => *n < 0,
         Expr::Float(x) => x.is_sign_negative(),
+        // A negation is never atomic: `Some -x` re-parses as `Some - x`.
+        Expr::Neg(_) => true,
         _ => false,
     };
     if needs_parens {
@@ -689,6 +698,7 @@ impl fmt::Display for Expr {
             Expr::Float(fl) => write!(f, "{fl}"),
             Expr::Var(name) => write!(f, "{name}"),
             Expr::BinOp(op, left, right) => write!(f, "({left} {op} {right})"),
+            Expr::Neg(inner) => write!(f, "(- {inner})"),
             Expr::If(cond, then_branch, else_branch) => {
                 write!(f, "(if {cond} then {then_branch} else {else_branch})")
             }
@@ -1251,6 +1261,15 @@ mod tests {
         assert_eq!(literal.to_string(), "(1).0");
         let plain = Expr::FieldAccess(Box::new(Expr::Var("r".to_string())), "name".to_string());
         assert_eq!(plain.to_string(), "r.name");
+    }
+
+    #[test]
+    fn test_display_parenthesises_negation_in_argument_and_base() {
+        let neg_x = Expr::Neg(Box::new(Expr::Var("x".to_string())));
+        let some = Expr::Constructor("Some".to_string(), vec![neg_x.clone()]);
+        assert_eq!(some.to_string(), "Some ((- x))");
+        let proj = Expr::TupleProj(Box::new(neg_x), 0);
+        assert_eq!(proj.to_string(), "((- x)).0");
     }
 
     #[test]
