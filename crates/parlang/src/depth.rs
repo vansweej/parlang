@@ -1,8 +1,9 @@
 //! Nesting-depth limits that keep deeply nested input from exhausting the
 //! stack of the recursive front-end passes.
 //!
-//! The parser counts open expression levels while it parses (see
-//! [`MAX_PARSE_NESTING`]); after a successful parse,
+//! The parser counts open expression, pattern, type and block-comment
+//! levels while it parses (see [`MAX_PARSE_NESTING`]); after a successful
+//! parse,
 //! [`check_program_depth`] measures the finished tree iteratively against
 //! [`MAX_AST_DEPTH`]. Flat syntax such as string literals, operator chains
 //! and applications builds deep trees without parser recursion, which is
@@ -14,8 +15,9 @@ use crate::modules::{program_exprs, subexprs};
 /// Most expression levels the parser keeps open at once.
 ///
 /// Every operand, parenthesised expression and keyword expression (`let`,
-/// `if`, `fun`, `match`, `do`) opens one level while it is parsed, and
-/// they all count together. `N` parentheses around `1` open `N + 1`
+/// `if`, `fun`, `match`, `do`) opens one level while it is parsed, as do
+/// every nested pattern, parenthesised type, `->` arrow and nested block
+/// comment, and they all count together. `N` parentheses around `1` open `N + 1`
 /// levels, so 999 parse and 1000 fail. In `(1 + (1 + ... 1))` the left
 /// operand of each level closes before the next parenthesis opens.
 pub const MAX_PARSE_NESTING: usize = 1_000;

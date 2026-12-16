@@ -133,7 +133,7 @@ pub fn current_fixities() -> FixityTable {
     STATE.with(|state| state.borrow().table.clone())
 }
 
-/// Open one expression level.
+/// Open one nesting level (expression, pattern, type or block comment).
 ///
 /// Returns `false` without opening when [`MAX_PARSE_NESTING`] levels are
 /// already open, or once any entry was refused, and records the refusal so

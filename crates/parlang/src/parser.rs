@@ -1199,7 +1199,7 @@ where
         attempt(between(
             token('(').skip(spaces()),
             token(')'),
-            type_expr().skip(spaces()),
+            nested(type_expr()).skip(spaces()),
         )),
         identifier().map(crate::ast::TypeExpr::Alias),
     ))
@@ -1215,7 +1215,7 @@ parser! {
             type_atom().skip(spaces()),
             optional(
                 string("->").skip(spaces())
-                    .with(type_expr())
+                    .with(nested(type_expr()))
             ),
         )
             .map(|(arg, ret_opt)| {
@@ -1264,7 +1264,7 @@ parser! {
             type_annotation_atom().skip(spaces()),
             optional(
                 string("->").skip(spaces())
-                    .with(type_annotation())
+                    .with(nested(type_annotation()))
             ),
         )
             .map(|(arg, ret_opt)| {
@@ -1322,7 +1322,7 @@ parser! {
             attempt(between(
                 token('(').skip(spaces()),
                 token(')').skip(spaces()),
-                type_annotation()
+                nested(type_annotation())
             )),
             // Unit type: ()
             attempt(token('(').skip(spaces()).skip(token(')')))
@@ -2348,6 +2348,42 @@ mod tests {
     #[test]
     fn huge_pattern_nesting_is_a_parse_error_not_an_abort() {
         for input in deep_pattern_matches(1_000_000) {
+            assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+        }
+    }
+
+    /// Parenthesised and arrow-chain types nested `n` levels deep, in a
+    /// parameter annotation and in a `type` alias.
+    fn deep_type_programs(n: usize) -> [String; 4] {
+        let parens = format!("{}Int{}", "(".repeat(n), ")".repeat(n));
+        let arrows = format!("{}Int", "Int -> ".repeat(n));
+        [
+            format!("fun (x : {parens}) -> x"),
+            format!("fun (x : {arrows}) -> x"),
+            format!("type T = {parens} in 1"),
+            format!("type T = {arrows} in 1"),
+        ]
+    }
+
+    #[test]
+    fn deep_types_under_the_limit_parse() {
+        // 900 type levels plus the enclosing `fun` or `type` level stay under 1000.
+        for input in deep_type_programs(900) {
+            let result = parse_on_big_stack(input);
+            assert!(result.is_ok(), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn deep_types_past_the_limit_are_a_parse_error() {
+        for input in deep_type_programs(crate::depth::MAX_PARSE_NESTING + 1) {
+            assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
+        }
+    }
+
+    #[test]
+    fn huge_type_nesting_is_a_parse_error_not_an_abort() {
+        for input in deep_type_programs(1_000_000) {
             assert_eq!(parse_on_big_stack(input), Err(nesting_error()));
         }
     }
