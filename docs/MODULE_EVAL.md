@@ -29,7 +29,7 @@ entry points are pipeline::prepare_surface and pipeline::surface_program.
 | Bool | Boolean |
 | Char | Unicode scalar value |
 | Float | 64-bit float |
-| Closure | Parameter, body and captured environment |
+| Closure | Parameter, Rc-shared body and captured environment |
 | RecClosure | Like Closure, plus its own name for recursion |
 | Tuple | Ordered sequence of values, shared as `Rc<[Value]>` |
 | Record | Map from field name to value, shared as `Rc<HashMap<String, Value>>` |
@@ -41,6 +41,17 @@ with `Value::tuple`, `Value::record` and `Value::variant`.
 
 The Display impl on Value is a raw debug-style rendering. It is not the
 program output; see Show Primitives and Output.
+
+### Value sharing
+
+Runtime values share structure instead of copying it. Environment frames
+are Rc-shared (extend is O(1)), Tuple, Record and Variant payloads are
+Rc-shared, and Closure and RecClosure hold their body as Rc<Expr>. Cloning a
+value, looking up a variable and re-binding a recursive closure are
+reference-count bumps. eval_with_tco walks the body by reference, so tail
+iterations copy no syntax. The non-ignored value_sharing_is_linear test in
+crates/parlang/tests/value_sharing_bench.rs guards linear peak memory; the
+ignored value_sharing_report prints the per-workload table.
 
 ## Environments
 

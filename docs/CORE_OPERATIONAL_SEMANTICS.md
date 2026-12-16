@@ -39,10 +39,10 @@ This maps to the Rust `Value` enum:
 - `Unit`
 - `Char(char)`
 - `Float(f64)`
-- `Closure(Box<ClosureData>)`: a function closure; the boxed struct
+- `Closure(Rc<ClosureData>)`: a function closure; the shared struct
   holds the parameter, the body and the captured environment.
-- `RecClosure(Box<RecClosureData>)`: a distinct variant from `Closure`
-  whose boxed struct also carries the recursive binding's name.
+- `RecClosure(Rc<RecClosureData>)`: a distinct variant from `Closure`
+  whose shared struct also carries the recursive binding's name.
 - `Con(name, Rc<[Value]>)`: fields are reference-counted, so copying a
   value into an environment is O(1).
 
