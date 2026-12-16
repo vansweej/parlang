@@ -275,7 +275,7 @@ pub enum EvalError {
         /// The actual type tag found.
         found: String,
     },
-    /// Integer division by zero.
+    /// Division by zero (`Int`, or `Float` by `0.0` / `-0.0`).
     DivisionByZero,
     /// A checked integer arithmetic operation overflowed.
     ArithmeticOverflow,
@@ -295,7 +295,7 @@ impl Display for EvalError {
             Self::TypeMismatch { expected, found } => {
                 write!(f, "type mismatch: expected {expected}, found {found}")
             }
-            Self::DivisionByZero => write!(f, "integer division by zero"),
+            Self::DivisionByZero => write!(f, "division by zero"),
             Self::ArithmeticOverflow => write!(f, "integer arithmetic overflow"),
             Self::NotComparable(kind) => {
                 write!(f, "eq: {kind} values are not comparable")

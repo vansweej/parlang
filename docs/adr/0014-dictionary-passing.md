@@ -16,7 +16,9 @@ field), plus structural dictionaries for tuples and records
 `dictionary/show.rs`, `dictionary/structural.rs`). On the surface
 path, dictionaries are inserted and then erased back to an untyped
 program (`dictionary/erase.rs`, `pipeline::surface_program`), so
-both evaluators run dictionary-passing code.
+both evaluators run dictionary-passing code. The `load` expression was
+removed (`docs/adr/0018-typed-modules-and-prelude.md`), so the remarks
+below about `load` no longer apply.
 
 ## Context
 

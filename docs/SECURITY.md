@@ -126,9 +126,9 @@ has 1000 open levels is rejected the same way.
 
 Integer arithmetic on the surface evaluator is checked. Overflow is
 reported as a TypeError evaluation error whose message reads Type error:
-Integer overflow in ..., and division by zero is a DivisionByZero error for Int and
-Float.
-The Core machine reports DivisionByZero and ArithmeticOverflow; float
+Integer overflow in ..., and division by zero is a DivisionByZero
+error for Int and Float. The Core machine reports DivisionByZero
+(message: division by zero) and ArithmeticOverflow; float
 division by positive or negative zero is also DivisionByZero.
 
 ## Type Safety

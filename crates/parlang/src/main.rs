@@ -1065,7 +1065,7 @@ mod tests {
         assert_eq!(failed.type_line, None);
         assert_eq!(
             failed.outcome,
-            Err("eval error: integer division by zero".to_string())
+            Err("eval error: division by zero".to_string())
         );
         let unbound = state.eval_input("x");
         assert_eq!(
