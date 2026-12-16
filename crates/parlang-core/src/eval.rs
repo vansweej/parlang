@@ -19,9 +19,11 @@ use std::rc::Rc;
 // Closure payloads — boxed to preempt clippy::large_enum_variant.
 //
 // These structs are `pub` so that the `pub Value` enum variants holding
-// `Box<ClosureData>` / `Box<RecClosureData>` satisfy the `private_interfaces`
+// `Rc<ClosureData>` / `Rc<RecClosureData>` satisfy the `private_interfaces`
 // lint. They are not re-exported from the crate root and remain effectively
-// internal despite the `pub` visibility.
+// internal despite the `pub` visibility. The payloads are `Rc`-shared so that
+// cloning a closure value (variable lookup, recursive re-binding) is a
+// reference-count bump rather than a deep copy of the body.
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,10 +62,10 @@ pub enum Value {
     /// A 64-bit float.
     Float(f64),
     /// A non-recursive closure (lambda + captured environment).
-    Closure(Box<ClosureData>),
+    Closure(std::rc::Rc<ClosureData>),
     /// A recursive closure produced by `letrec`; re-binds its own name at
     /// each application (ADR 0001 Decision 4).
-    RecClosure(Box<RecClosureData>),
+    RecClosure(std::rc::Rc<RecClosureData>),
     /// A constructor value with evaluated arguments, shared behind an `Rc`.
     Con(String, Rc<[Value]>),
 }

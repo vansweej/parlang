@@ -164,9 +164,10 @@ pub enum Value {
     Bool(bool),
     Char(char),
     Float(f64),
-    Closure(String, Expr, Environment),
+    /// Closure: parameter name, shared body, captured environment
+    Closure(String, Rc<Expr>, Environment),
     /// Recursive closure: function name, parameter name, body, environment
-    RecClosure(String, String, Expr, Environment),
+    RecClosure(String, String, Rc<Expr>, Environment),
     /// Tuple of values
     Tuple(Rc<[Value]>),
     /// Record value: field name -> value
@@ -534,15 +535,15 @@ fn eval_with_tco(
         COUNT_EVAL_WITH_TCO.with(|count| count.set(count.get() + 1));
     }
 
-    let mut current_expr = body.clone();
+    let mut current_expr: &Expr = body;
     let mut current_env = initial_env.clone();
 
     'tco: loop {
         spend_step()?;
         // Check if the expression is a tail call to the recursive function
-        match &current_expr {
+        match current_expr {
             Expr::App(_, _) => {
-                let (func, args) = collect_app_spine(&current_expr);
+                let (func, args) = collect_app_spine(current_expr);
                 if is_tail_call_to(func, rec_name) {
                     let values = eval_spine_args(&args, &current_env, depth)?;
                     if values.len() != param_names.len() {
@@ -550,21 +551,21 @@ fn eval_with_tco(
                     }
                     current_env =
                         bind_rec_params(closure_env, rec_name, rec_value, param_names, &values);
-                    current_expr = body.clone();
+                    current_expr = body;
                     continue;
                 }
                 // Not a tail call to self - evaluate normally and return
-                break eval_inner(&current_expr, &current_env, depth);
+                break eval_inner(current_expr, &current_env, depth);
             }
             // Handle if expressions - evaluate condition and continue with the appropriate branch
             Expr::If(cond, then_branch, else_branch) => {
                 let cond_val = eval_inner(cond, &current_env, depth)?;
                 match cond_val {
                     Value::Bool(true) => {
-                        current_expr = (**then_branch).clone();
+                        current_expr = then_branch.as_ref();
                     }
                     Value::Bool(false) => {
-                        current_expr = (**else_branch).clone();
+                        current_expr = else_branch.as_ref();
                     }
                     _ => {
                         return Err(EvalError::TypeError(
@@ -575,28 +576,28 @@ fn eval_with_tco(
             }
             Expr::Let(name, _, value, body) => {
                 if name == rec_name {
-                    break eval_inner(&current_expr, &current_env, depth);
+                    break eval_inner(current_expr, &current_env, depth);
                 }
                 let value = eval_inner(value, &current_env, depth)?;
                 current_env = current_env.extend(name.clone(), value);
-                current_expr = (**body).clone();
+                current_expr = body.as_ref();
             }
             Expr::Match(scrutinee, arms) => {
                 let value = eval_inner(scrutinee, &current_env, depth)?;
                 for (pattern, result) in arms {
                     if let Some(matched_env) = match_pattern(pattern, &value, &current_env) {
                         if pattern_binds(pattern, rec_name) {
-                            break 'tco eval_inner(&current_expr, &current_env, depth);
+                            break 'tco eval_inner(current_expr, &current_env, depth);
                         }
                         current_env = matched_env;
-                        current_expr = result.clone();
+                        current_expr = result;
                         continue 'tco;
                     }
                 }
                 break Err(EvalError::PatternMatchNonExhaustive);
             }
             // For other expressions, evaluate normally and return
-            _ => break eval_inner(&current_expr, &current_env, depth),
+            _ => break eval_inner(current_expr, &current_env, depth),
         }
     }
 }
@@ -920,7 +921,7 @@ fn apply_value_spine(
 fn apply_rec_closure(
     rec_name: &str,
     rec_param: String,
-    body: &Expr,
+    body: &Rc<Expr>,
     closure_env: &Environment,
     args: &[Value],
     depth: usize,
@@ -936,7 +937,7 @@ fn apply_rec_closure(
     let rec_value = Value::RecClosure(
         rec_name.to_string(),
         rec_param,
-        body.clone(),
+        Rc::clone(body),
         closure_env.clone(),
     );
     let bound_env = bind_rec_params(
@@ -955,7 +956,7 @@ fn apply_rec_closure(
         };
         return Ok(Value::Closure(
             param.clone(),
-            (**residual_body).clone(),
+            Rc::new((**residual_body).clone()),
             bound_env,
         ));
     }
@@ -1260,7 +1261,7 @@ fn eval_rec(name: &str, body: &Expr, env: &Environment) -> Result<Value, EvalErr
             Ok(Value::RecClosure(
                 name.to_string(),
                 param.clone(),
-                (**fun_body).clone(),
+                Rc::new((**fun_body).clone()),
                 env.clone(),
             ))
         }
@@ -1412,9 +1413,11 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
             eval_inner(body, &new_env, depth + 1)
         }
 
-        Expr::Fun(param, _ty_ann, body) => {
-            Ok(Value::Closure(param.clone(), (**body).clone(), env.clone()))
-        }
+        Expr::Fun(param, _ty_ann, body) => Ok(Value::Closure(
+            param.clone(),
+            Rc::new((**body).clone()),
+            env.clone(),
+        )),
 
         Expr::App(_, _) => eval_app(expr, env, depth),
 
@@ -2335,8 +2338,34 @@ mod tests {
     #[test]
     fn test_value_display_closure() {
         let env = Environment::new();
-        let closure = Value::Closure("x".to_string(), Expr::Var("x".to_string()), env);
+        let closure = Value::Closure("x".to_string(), Rc::new(Expr::Var("x".to_string())), env);
         assert_eq!(format!("{closure}"), "<function x>");
+    }
+
+    /// Cloning a `Value::Closure` shares its body through `Rc`.
+    #[test]
+    fn cloned_closure_shares_its_body() -> Result<(), String> {
+        let expr = crate::parser::parse_expr("fun x -> x + 1")?;
+        let closure = eval(&expr, &Environment::new()).map_err(|err| err.to_string())?;
+        let copy = closure.clone();
+        assert!(matches!(
+            (&closure, &copy),
+            (Value::Closure(_, left, _), Value::Closure(_, right, _)) if Rc::ptr_eq(left, right)
+        ));
+        Ok(())
+    }
+
+    /// A recursive closure with a shared body still recurses correctly.
+    #[test]
+    fn shared_rec_closure_computes_factorial() -> Result<(), String> {
+        let source =
+            "let factorial = rec f -> fun n -> if n == 0 then 1 else n * f (n - 1) in factorial 10";
+        let expr = crate::parser::parse_expr(source)?;
+        assert!(matches!(
+            eval(&expr, &Environment::new()),
+            Ok(Value::Int(3_628_800))
+        ));
+        Ok(())
     }
 
     // Test EvalError Display implementation

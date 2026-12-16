@@ -17,10 +17,10 @@ The runtime value domain, mirroring `Lit`'s base types plus function and
 constructor values:
 
 - `Int(i64)`, `Bool(bool)`, `Unit`, `Char(char)`, `Float(f64)`
-- `Closure(Box<ClosureData>)` - a non-recursive function closure. The
-  boxed struct `ClosureData` (crates/parlang-core/src/eval.rs) holds the
+- `Closure(Rc<ClosureData>)` - a non-recursive function closure. The
+  shared struct `ClosureData` (crates/parlang-core/src/eval.rs) holds the
   parameter, the body and the captured environment.
-- `RecClosure(Box<RecClosureData>)` - a distinct variant whose boxed
+- `RecClosure(Rc<RecClosureData>)` - a distinct variant whose shared
   struct `RecClosureData` also records the name the closure was bound
   under in its originating `LetRec`. The machine re-inserts that name at
   every application, so recursion can go to any depth (see "Recursion").
@@ -37,6 +37,16 @@ the chain from the innermost binding outward.
 - `lookup` returns the innermost value bound to a name, if any.
 - `extend` returns a new environment with one more binding; the receiver
   is left unchanged.
+
+### Value sharing
+
+Core values share structure: environments are `Rc` scope chains,
+constructor payloads are `Rc<[Value]>`, and closure payloads are
+`Rc<ClosureData>` / `Rc<RecClosureData>`. Variable lookup and the
+recursive re-binding in `apply_rec_closure` are reference-count bumps.
+Applying a closure clones only its body term (none when the closure is
+uniquely held). The non-ignored `value_sharing_is_linear` test in
+`crates/parlang/tests/value_sharing_bench.rs` guards linear peak memory.
 
 ### `EvalError`
 
