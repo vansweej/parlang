@@ -29,6 +29,9 @@ const MAP_DECL: &str = "let mymap = rec m -> fun f -> fun xs -> (match xs with |
 const GO_DECL: &str =
     "let go = rec g -> fun k -> fun xs -> (match xs with | Nil -> k | Cons h t -> 1 + g k t);";
 
+/// Builds a list of `k` chars at runtime, without a string literal.
+const MK_DECL: &str = "let mk = rec r -> fun k -> (if k == 0 then Nil else Cons 'a' (r (k - 1)));";
+
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
@@ -150,6 +153,9 @@ enum Workload {
     MapThenLength,
     /// Two-parameter non-tail recursion `go 0 s`.
     TwoParamRecursion,
+    /// Prelude `length` of a list built at runtime by the recursive `mk`
+    /// function; no string literal is involved.
+    GeneratedLength,
 }
 
 impl Workload {
@@ -163,6 +169,7 @@ impl Workload {
                 format!("{MAP_DECL}\nlength (mymap (fun c -> c) \"{text}\")")
             }
             Workload::TwoParamRecursion => format!("{GO_DECL}\ngo 0 \"{text}\""),
+            Workload::GeneratedLength => format!("{MK_DECL}\nlength (mk {n})"),
         }
     }
 }
@@ -284,6 +291,30 @@ fn value_sharing_is_linear() -> Result<(), String> {
     Ok(())
 }
 
+/// Control workload: the Core allocation count of a list built at runtime
+/// (no string literal) grows linearly, doubling `n` from 200 to 400 must
+/// less than triple it. It does not depend on how the machine evaluates the
+/// constructor-argument terms of a long literal, so it isolates that cost
+/// from the list traversal. Locking and the evaluator stack are handled
+/// inside `measure`.
+#[test]
+fn core_allocations_linear_without_literal() -> Result<(), String> {
+    let small = measure(Evaluator::Core, Workload::GeneratedLength, 200)?;
+    let large = measure(Evaluator::Core, Workload::GeneratedLength, 400)?;
+    assert_eq!(small.result_text, "200");
+    assert_eq!(large.result_text, "400");
+    assert!(
+        matches!(
+            growth_ratio_percent(small.allocations, large.allocations),
+            Some(percent) if percent < 300
+        ),
+        "Core GeneratedLength: allocations {} -> {}",
+        small.allocations,
+        large.allocations
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "measurement report: run with --ignored --nocapture --test-threads=1 inside the memory-contained wrapper"]
 fn value_sharing_report() {
@@ -294,8 +325,10 @@ fn value_sharing_report() {
             Workload::PreludeLength,
             Workload::MapThenLength,
             Workload::TwoParamRecursion,
+            Workload::GeneratedLength,
         ] {
             let mut previous: Option<usize> = None;
+            let mut previous_allocs: Option<usize> = None;
             for n in SIZES {
                 if previous.is_some_and(|peak| peak > CAP_BYTES / 5) {
                     println!("{evaluator:?} {workload:?} n={n}: skipped: projected over cap");
@@ -326,12 +359,15 @@ fn value_sharing_report() {
                     || "-".to_string(),
                     |prev| ratio_text(prev, row.peak_eval_bytes),
                 );
+                let alloc_ratio = previous_allocs
+                    .map_or_else(|| "-".to_string(), |prev| ratio_text(prev, row.allocations));
                 println!(
-                    "{evaluator:?} {workload:?} n={n}: peak_bytes={} allocs={} ratio={ratio}",
+                    "{evaluator:?} {workload:?} n={n}: peak_bytes={} allocs={} ratio={ratio} alloc_ratio={alloc_ratio}",
                     row.peak_eval_bytes, row.allocations
                 );
                 let _ = out.flush();
                 previous = Some(row.peak_eval_bytes);
+                previous_allocs = Some(row.allocations);
             }
         }
     }
