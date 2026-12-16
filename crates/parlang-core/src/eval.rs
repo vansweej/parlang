@@ -66,14 +66,112 @@ pub enum Value {
     /// A recursive closure produced by `letrec`; re-binds its own name at
     /// each application (ADR 0001 Decision 4).
     RecClosure(std::rc::Rc<RecClosureData>),
-    /// A constructor value with evaluated arguments, shared behind an `Rc`.
-    Con(String, Rc<[Value]>),
+    /// A constructor value with evaluated arguments, shared behind an `Rc`
+    /// in a [`Fields`] payload whose drop is iterative.
+    Con(String, Fields),
 }
 
 impl Value {
     /// Builds a `Con` value named `name` whose `fields` are shared behind an `Rc`.
     pub fn con(name: impl Into<String>, fields: Vec<Value>) -> Self {
-        Self::Con(name.into(), Rc::from(fields))
+        Self::Con(name.into(), Fields(Rc::from(fields)))
+    }
+}
+
+/// The shared field payload of a [`Value::Con`].
+///
+/// Dereferences to `[Value]`, so field access reads like a slice. Dropping
+/// the last reference tears the fields down with an explicit worklist (see
+/// `teardown`), so a long runtime-built constructor chain never recurses on
+/// the native stack.
+#[derive(Clone, PartialEq)]
+pub struct Fields(Rc<[Value]>);
+
+impl fmt::Debug for Fields {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl std::ops::Deref for Fields {
+    type Target = [Value];
+
+    fn deref(&self) -> &[Value] {
+        &self.0
+    }
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) {
+        let Some(slots) = Rc::get_mut(&mut self.0) else {
+            return;
+        };
+        let mut values = Vec::new();
+        for slot in slots {
+            take_heavy(slot, &mut values);
+        }
+        teardown(values, Vec::new());
+    }
+}
+
+/// Whether dropping `value` can never recurse because it owns no payload.
+fn is_leaf(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Int(_) | Value::Bool(_) | Value::Unit | Value::Char(_) | Value::Float(_)
+    )
+}
+
+/// Moves a non-leaf `slot` onto `values`, leaving `Value::Unit` behind.
+fn take_heavy(slot: &mut Value, values: &mut Vec<Value>) {
+    if !is_leaf(slot) {
+        values.push(std::mem::replace(slot, Value::Unit));
+    }
+}
+
+/// Moves the uniquely owned children of `value` onto the worklists, so the
+/// later drop of `value` itself is shallow.
+fn detach_value(value: &mut Value, values: &mut Vec<Value>, scopes: &mut Vec<Rc<Scope>>) {
+    match value {
+        Value::Con(_, fields) => {
+            if let Some(slots) = Rc::get_mut(&mut fields.0) {
+                for slot in slots {
+                    take_heavy(slot, values);
+                }
+            }
+        }
+        Value::Closure(data) => {
+            if let Some(owned) = Rc::get_mut(data) {
+                scopes.extend(owned.env.head.take());
+            }
+        }
+        Value::RecClosure(data) => {
+            if let Some(owned) = Rc::get_mut(data) {
+                scopes.extend(owned.env.head.take());
+            }
+        }
+        Value::Int(_) | Value::Bool(_) | Value::Unit | Value::Char(_) | Value::Float(_) => {}
+    }
+}
+
+/// Drops `values` and `scopes` with explicit worklists: every uniquely owned
+/// payload is emptied before its owner drops, so no drop recurses deeper
+/// than one shallow level. Shared payloads only lose one reference.
+fn teardown(mut values: Vec<Value>, mut scopes: Vec<Rc<Scope>>) {
+    loop {
+        if let Some(scope) = scopes.pop() {
+            if let Ok(Scope { value, parent, .. }) = Rc::try_unwrap(scope) {
+                if !is_leaf(&value) {
+                    values.push(value);
+                }
+                scopes.extend(parent);
+            }
+            continue;
+        }
+        let Some(mut value) = values.pop() else {
+            return;
+        };
+        detach_value(&mut value, &mut values, &mut scopes);
     }
 }
 
@@ -100,6 +198,19 @@ pub struct Environment {
 impl PartialEq for Environment {
     fn eq(&self, other: &Self) -> bool {
         self.visible_bindings() == other.visible_bindings()
+    }
+}
+
+/// Drops a uniquely owned scope chain iteratively through `teardown`; a
+/// shared chain only loses one reference, without allocating a worklist.
+impl Drop for Environment {
+    fn drop(&mut self) {
+        let Some(head) = self.head.take() else {
+            return;
+        };
+        if Rc::strong_count(&head) == 1 {
+            teardown(Vec::new(), vec![head]);
+        }
     }
 }
 

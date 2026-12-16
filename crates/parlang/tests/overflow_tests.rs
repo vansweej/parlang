@@ -336,3 +336,52 @@ fn test_tuple_projection_index_overflow() {
     assert!(result.is_err());
     // Should get either overflow or out of bounds error
 }
+
+// ============================================================================
+// ITERATIVE TEARDOWN TESTS
+// ============================================================================
+
+/// Runs `work` on a fresh thread with a 1 MiB stack, far too small for a
+/// recursive drop of a million-deep value.
+fn run_on_small_stack(work: fn()) {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(work)
+        .expect("the small-stack thread spawns")
+        .join()
+        .expect("the small-stack thread finishes");
+}
+
+#[test]
+fn dropping_a_long_core_constructor_chain_is_iterative() {
+    run_on_small_stack(|| {
+        let mut list = parlang_core::Value::con("Nil", Vec::new());
+        for _ in 0..1_000_000 {
+            list = parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(1), list]);
+        }
+        drop(list);
+    });
+}
+
+#[test]
+fn dropping_a_long_core_environment_chain_is_iterative() {
+    run_on_small_stack(|| {
+        let mut env = parlang_core::Environment::new();
+        for index in 0..1_000_000_i64 {
+            env = env.extend("x", parlang_core::Value::Int(index));
+        }
+        drop(env);
+    });
+}
+
+#[test]
+fn dropping_a_core_value_keeps_a_shared_tail_intact() {
+    let nil = parlang_core::Value::con("Nil", Vec::new());
+    let tail = parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(2), nil.clone()]);
+    let list = parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(1), tail.clone()]);
+    drop(list);
+    assert_eq!(
+        tail,
+        parlang_core::Value::con("Cons", vec![parlang_core::Value::Int(2), nil])
+    );
+}
