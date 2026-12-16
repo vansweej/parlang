@@ -177,7 +177,14 @@ pub enum Value {
     /// e.g., Some(42) -> Variant("Some", vec![Int(42)])
     ///       None -> Variant("None", vec![])
     ///       Cons(1, rest) -> Variant("Cons", vec![Int(1), <list>])
-    Variant(String, Vec<Value>),
+    Variant(String, Rc<[Value]>),
+}
+
+impl Value {
+    /// Builds a `Variant` value named `name` whose `fields` are shared behind an `Rc`.
+    pub fn variant(name: impl Into<String>, fields: Vec<Value>) -> Self {
+        Self::Variant(name.into(), Rc::from(fields))
+    }
 }
 
 impl fmt::Display for Value {
@@ -1120,10 +1127,12 @@ fn eval_show_string(args: &[Expr], env: &Environment, depth: usize) -> Result<Va
     let chars = show_string_chars(&list)
         .ok_or_else(|| EvalError::TypeError(format!("{name} expects a List Char")))?;
     let text = parlang_core::show_text::string_text(&chars);
-    Ok(text.chars().rev().fold(
-        Value::Variant(nil_name.to_string(), Vec::new()),
-        |tail, c| Value::Variant(cons_name.to_string(), vec![Value::Char(c), tail]),
-    ))
+    Ok(text
+        .chars()
+        .rev()
+        .fold(Value::variant(nil_name, Vec::new()), |tail, c| {
+            Value::variant(cons_name, vec![Value::Char(c), tail])
+        }))
 }
 
 /// The cons and nil constructor names of the one-char string `quote`
@@ -1132,7 +1141,7 @@ fn show_string_names(quote: &Value) -> Option<(&str, &str)> {
     let Value::Variant(cons_name, fields) = quote else {
         return None;
     };
-    match fields.as_slice() {
+    match &fields[..] {
         [Value::Char(_), Value::Variant(nil_name, rest)] if rest.is_empty() => {
             Some((cons_name.as_str(), nil_name.as_str()))
         }
@@ -1150,7 +1159,7 @@ fn show_string_chars(list: &Value) -> Option<Vec<char>> {
         let Value::Variant(_, fields) = node else {
             return None;
         };
-        match fields.as_slice() {
+        match &fields[..] {
             [] => return Some(chars),
             [Value::Char(c), tail] => {
                 chars.push(*c);
@@ -1185,7 +1194,7 @@ fn eval_constructor(
         check_constructor(name, node_args.len(), env)?;
         let Some((Expr::Constructor(next_name, next_args), leading)) = node_args.split_last()
         else {
-            break Value::Variant(name.to_string(), eval_ctor_args(node_args, env, depth)?);
+            break Value::variant(name, eval_ctor_args(node_args, env, depth)?);
         };
         spine.push((name, eval_ctor_args(leading, env, depth)?));
         spend_step()?;
@@ -1197,7 +1206,7 @@ fn eval_constructor(
         .rev()
         .fold(innermost, |tail, (outer, mut values)| {
             values.push(tail);
-            Value::Variant(outer.to_string(), values)
+            Value::variant(outer, values)
         }))
 }
 
@@ -1695,12 +1704,13 @@ mod tests {
             let mut node =
                 eval_program(&program, &Environment::new()).map_err(|error| error.to_string())?;
             let mut length = 0_usize;
-            while let Value::Variant(name, mut fields) = node {
+            while let Value::Variant(name, fields) = node {
                 if name != "Cons" {
                     break;
                 }
                 node = fields
-                    .pop()
+                    .last()
+                    .cloned()
                     .ok_or_else(|| "Cons without a tail".to_string())?;
                 length += 1;
             }
@@ -1770,10 +1780,11 @@ mod tests {
     #[test]
     fn show_string_primitive_evaluates() {
         let chars = |text: &str| {
-            text.chars().rev().fold(
-                Value::Variant("#prelude.Nil".to_string(), Vec::new()),
-                |tail, c| Value::Variant("#prelude.Cons".to_string(), vec![Value::Char(c), tail]),
-            )
+            text.chars()
+                .rev()
+                .fold(Value::variant("#prelude.Nil", Vec::new()), |tail, c| {
+                    Value::variant("#prelude.Cons", vec![Value::Char(c), tail])
+                })
         };
         let env = Environment::new()
             .extend("q".to_string(), chars("\""))
@@ -2600,13 +2611,13 @@ mod tests {
                 let strrev = string_corpus("strrev");
 
                 let make_input = |length| {
-                    let mut input = Value::Variant("Nil".to_string(), Vec::new());
+                    let mut input = Value::variant("Nil", Vec::new());
                     for _ in 0..length {
-                        input = Value::Variant("Cons".to_string(), vec![Value::Char('x'), input]);
+                        input = Value::variant("Cons", vec![Value::Char('x'), input]);
                     }
                     input
                 };
-                let nil = Value::Variant("Nil".to_string(), Vec::new());
+                let nil = Value::variant("Nil", Vec::new());
 
                 let _ = take_max_eval_depth();
                 let measurement = apply_value_spine(
@@ -2706,13 +2717,13 @@ mod tests {
             .spawn(|| {
                 let strcat = string_corpus("strcat");
                 let make_input = |length| {
-                    let mut input = Value::Variant("Nil".to_string(), Vec::new());
+                    let mut input = Value::variant("Nil", Vec::new());
                     for _ in 0..length {
-                        input = Value::Variant("Cons".to_string(), vec![Value::Char('x'), input]);
+                        input = Value::variant("Cons", vec![Value::Char('x'), input]);
                     }
                     input
                 };
-                let nil = Value::Variant("Nil".to_string(), Vec::new());
+                let nil = Value::variant("Nil", Vec::new());
                 let mut depths = Vec::new();
                 for length in RAMP {
                     let _ = take_max_eval_depth();

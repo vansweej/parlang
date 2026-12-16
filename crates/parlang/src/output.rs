@@ -161,7 +161,7 @@ fn surface_string(value: &Value) -> Option<String> {
         match rest {
             Value::Variant(_, fields) if fields.is_empty() => return Some(text),
             Value::Variant(_, fields) => {
-                let [Value::Char(c), tail] = fields.as_slice() else {
+                let [Value::Char(c), tail] = &fields[..] else {
                     return None;
                 };
                 text.push(*c);
@@ -197,9 +197,9 @@ mod tests {
 
     /// `text` as a surface `Cons`/`Nil` list of chars.
     fn surface_list(text: &str) -> Value {
-        let nil = Value::Variant("Nil".to_string(), Vec::new());
+        let nil = Value::variant("Nil", Vec::new());
         text.chars().rev().fold(nil, |tail, c| {
-            Value::Variant("Cons".to_string(), vec![Value::Char(c), tail])
+            Value::variant("Cons", vec![Value::Char(c), tail])
         })
     }
 
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(surface_output(&fields, &record), Ok(text.clone()));
         assert_eq!(core_output(&con, &record), Ok(text));
         let ordering = Type::SumType(ORDERING.to_string(), Vec::new());
-        let less = Value::Variant("LT".to_string(), Vec::new());
+        let less = Value::variant("LT", Vec::new());
         assert_eq!(surface_output(&less, &ordering), Ok("LT".to_string()));
     }
 

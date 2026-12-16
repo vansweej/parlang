@@ -1557,13 +1557,13 @@ fn test_string_drop() {
 
 #[test]
 fn test_string_char_at_found() {
-    let some_e = Value::Variant("Some".to_string(), vec![Value::Char('e')]);
+    let some_e = Value::variant("Some", vec![Value::Char('e')]);
     assert_eq!(eval_with_strings(r#"char_at 1 "hello""#), Ok(some_e));
 }
 
 #[test]
 fn test_string_char_at_not_found() {
-    let none = Value::Variant("None".to_string(), vec![]);
+    let none = Value::variant("None", vec![]);
     assert_eq!(eval_with_strings(r#"char_at 10 "hello""#), Ok(none));
 }
 

@@ -481,8 +481,8 @@ fn executes_use_recursion_example() {
 fn surface_string(text: &str) -> Value {
     text.chars()
         .rev()
-        .fold(Value::Variant("Nil".to_string(), vec![]), |tail, ch| {
-            Value::Variant("Cons".to_string(), vec![Value::Char(ch), tail])
+        .fold(Value::variant("Nil", vec![]), |tail, ch| {
+            Value::variant("Cons", vec![Value::Char(ch), tail])
         })
 }
 
