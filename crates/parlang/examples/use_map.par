@@ -1,0 +1,19 @@
+-- The embedded standard map module, imported qualified (std map.par).
+import qualified "map.par" as Map;
+
+-- ascending / descending: tail-recursive inserts of i -> i * i
+let ascending = rec go -> fun i -> fun n -> fun m -> if i > n then m else go (i + 1) n (Map.insert i (i * i) m);
+let descending = rec go -> fun i -> fun m -> if i < 1 then m else go (i - 1) (Map.insert i (i * i) m);
+let up = ascending 1 100 Map.empty;
+let down = descending 100 Map.empty;
+let smallerUp = Map.delete 50 (Map.delete 1 (Map.delete 1000 up));
+let dup = Map.fromList (Cons (1, 10) (Cons (2, 20) (Cons (1, 30) Nil)));
+let bumped = Map.insertWith (fun x -> fun y -> x + y) 2 5 dup;
+let joined = Map.union (Map.fromList (Cons (1, 1) (Cons (3, 3) Nil))) (Map.fromList (Cons (1, 100) (Cons (2, 200) Nil)));
+let filtered = Map.filter (fun k -> fun v -> k > 90) up;
+let mapped = Map.mapValues (fun v -> v + 1) down;
+let digits = Map.foldrWithKey (fun k -> fun v -> fun acc -> acc * 10 + k) 0 (Map.fromList (Cons (3, 0) (Cons (1, 0) (Cons (2, 0) Nil))));
+let flag = fun b -> if b then 1 else 0;
+let checks = flag (Map.keys up == Map.keys down) + flag (Map.toList up == Map.toList down) + flag (Map.member 99 smallerUp) + flag (Map.null Map.empty) + flag (Map.null up == false) + flag (Map.valid up) + flag (Map.valid down) + flag (Map.valid smallerUp) + (match Map.lookup 101 up with | None -> 1 | Some v -> 0);
+let rest = Map.size up + Map.size smallerUp + Map.findWithDefault 0 7 up + Map.findWithDefault 5 50 smallerUp + Map.findWithDefault 0 1 dup + Map.size dup + Map.findWithDefault 0 2 bumped + foldr (fun x -> fun acc -> x + acc) 0 (Map.elems joined) + Map.size joined + Map.size filtered + Map.findWithDefault 0 10 mapped + digits;
+checks * 10000 + rest
