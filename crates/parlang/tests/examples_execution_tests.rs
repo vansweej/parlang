@@ -83,6 +83,7 @@ fn typed_children(node: &TypedExpr) -> Vec<&TypedExpr> {
         K::If(c, t, e) => vec![&**c, &**t, &**e],
         K::Fun(_, _, b)
         | K::Rec(_, b)
+        | K::Neg(b)
         | K::TupleProj(b, _)
         | K::TypeAlias(_, _, b)
         | K::FieldAccess(b, _)
@@ -105,6 +106,7 @@ fn node_rule_ok(node: &TypedExpr) -> Result<(), String> {
             node.ty == l.ty && node.ty == r.ty
         }
         K::BinOp(..) => node.ty == Type::Bool,
+        K::Neg(inner) => node.ty == inner.ty,
         K::If(c, t, e) => c.ty == Type::Bool && t.ty == node.ty && e.ty == node.ty,
         K::Let(.., b) | K::Rec(_, b) => node.ty == b.ty,
         K::Fun(_, _, b) => matches!(&node.ty, Type::Fun(_, bt) if **bt == b.ty),

@@ -29,6 +29,8 @@ pub enum TypedExprKind {
     /// resolved. Empty for monomorphic bindings.
     Var(String, Vec<Type>),
     BinOp(crate::ast::BinOp, Box<TypedExpr>, Box<TypedExpr>),
+    /// Prefix negation; the node has the operand's `Int` or `Float` type.
+    Neg(Box<TypedExpr>),
     If(Box<TypedExpr>, Box<TypedExpr>, Box<TypedExpr>),
     /// `let name [: ann] = value in body`; the `TypeScheme` is the one
     /// generalized at this let, resolved except for its quantified variables,
@@ -323,6 +325,7 @@ fn node_label(expr: &TypedExpr) -> String {
         TypedExprKind::Float(fl) => format!("Float {fl}"),
         TypedExprKind::Var(name, _) => format!("Var {name}"),
         TypedExprKind::BinOp(op, _, _) => format!("BinOp {op}"),
+        TypedExprKind::Neg(_) => "Neg".to_string(),
         TypedExprKind::If(_, _, _) => "If".to_string(),
         TypedExprKind::Let(name, ann, ..) => {
             format!("Let {name}{}", opt_ann(ann.as_ref()))
@@ -408,6 +411,7 @@ fn write_children(out: &mut String, expr: &TypedExpr, depth: usize) {
             }
         }
         TypedExprKind::TupleProj(t, _) => write_expr(out, "tuple", t, depth),
+        TypedExprKind::Neg(inner) => write_expr(out, "operand", inner, depth),
         TypedExprKind::Record(fields) => {
             for (name, value) in fields {
                 let role = format!("field {name}");

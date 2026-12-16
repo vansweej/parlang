@@ -1559,6 +1559,8 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
             eval_binop(*op, left_val, right_val)
         }
 
+        Expr::Neg(operand) => eval_neg(eval_inner(operand, env, depth + 1)?),
+
         Expr::If(cond, then_branch, else_branch) => {
             eval_if(cond, then_branch, else_branch, env, depth)
         }
@@ -1772,6 +1774,27 @@ pub fn extend_env_with_program(
     match &program.body {
         Some(body) => extract_bindings(body, &current_env),
         None => Ok(current_env),
+    }
+}
+
+/// Evaluate prefix negation: checked on `Int` (negating `i64::MIN` is an
+/// overflow error), and `f * -1.0` on `Float`. The float formula is exactly
+/// the one the Core lowering in `elaborate.rs` uses, so both evaluators agree
+/// on the sign bit of every result, including zero and `NaN`.
+fn eval_neg(value: Value) -> Result<Value, EvalError> {
+    match value {
+        Value::Int(n) => n
+            .checked_neg()
+            .map(Value::Int)
+            .ok_or_else(|| EvalError::TypeError("Integer overflow in negation".to_string())),
+        // `f * -1.0` must stay exactly as written: it has to stay bit-identical
+        // to the Core lowering in `elaborate.rs` (`e * -1.0`, see the doc
+        // comment above). `cargo clippy --fix` would otherwise silently
+        // rewrite this to `-f`, which is not guaranteed bit-identical for
+        // `NaN`.
+        #[allow(clippy::neg_multiply)]
+        Value::Float(f) => Ok(Value::Float(f * -1.0)),
+        other => Err(EvalError::TypeError(format!("Cannot negate {other}"))),
     }
 }
 

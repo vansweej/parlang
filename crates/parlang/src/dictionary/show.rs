@@ -697,6 +697,7 @@ pub(super) fn collect_vars(expr: &TypedExpr, out: &mut BTreeSet<String>) {
         }
         TypedExprKind::Fun(_, _, inner)
         | TypedExprKind::Rec(_, inner)
+        | TypedExprKind::Neg(inner)
         | TypedExprKind::TupleProj(inner, _)
         | TypedExprKind::TypeAlias(_, _, inner)
         | TypedExprKind::FieldAccess(inner, _)

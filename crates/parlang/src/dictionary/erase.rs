@@ -319,6 +319,7 @@ impl Eraser {
             }
             TypedExprKind::Tuple(items) => Expr::Tuple(self.all(items)?),
             TypedExprKind::TupleProj(tuple, index) => Expr::TupleProj(self.boxed(tuple)?, *index),
+            TypedExprKind::Neg(inner) => Expr::Neg(self.boxed(inner)?),
             TypedExprKind::TypeAlias(name, ty_expr, body) => {
                 Expr::TypeAlias(name.clone(), ty_expr.clone(), self.boxed(body)?)
             }

@@ -491,6 +491,7 @@ impl Renamer<'_> {
             ),
             Expr::Tuple(items) => Expr::Tuple(self.exprs(items)?),
             Expr::TupleProj(tuple, index) => Expr::TupleProj(self.boxed(*tuple)?, index),
+            Expr::Neg(inner) => Expr::Neg(self.boxed(*inner)?),
             Expr::TypeAlias(name, ty, body) => Expr::TypeAlias(
                 self.own(Ns::Type, &name),
                 self.type_expr(ty)?,
