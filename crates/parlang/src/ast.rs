@@ -1273,6 +1273,20 @@ mod tests {
     }
 
     #[test]
+    fn test_display_negation_round_trips_through_the_parser() {
+        let neg_x = Expr::Neg(Box::new(Expr::Var("x".to_string())));
+        let some = Expr::Constructor("Some".to_string(), vec![neg_x.clone()]);
+        let proj = Expr::TupleProj(Box::new(neg_x.clone()), 0);
+        let inner_proj = Expr::TupleProj(Box::new(Expr::Var("x".to_string())), 0);
+        let negated_proj = Expr::Neg(Box::new(inner_proj));
+        for expr in [neg_x, some, proj, negated_proj] {
+            let printed = expr.to_string();
+            let reparsed = crate::parser::parse_expr(&printed).expect("display output parses");
+            assert_eq!(reparsed, expr, "{printed}");
+        }
+    }
+
+    #[test]
     fn test_display_projection_round_trips_through_the_parser() {
         let sources = ["(Some r).name", "(Some r).0", "(f x).0", "r.name"];
         for source in sources {

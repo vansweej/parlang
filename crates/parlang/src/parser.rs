@@ -6,8 +6,8 @@ use crate::ast::{
 };
 use crate::depth::{check_program_depth, depth_error, nesting_error, MAX_AST_DEPTH};
 use crate::fixity::{
-    current_fixities, resolve_infix, tolerate, with_parse_state, Assoc, Fixity, FixityTable,
-    InfixOp,
+    current_fixities, resolve_signed, tolerate, with_parse_state, Assoc, Fixity, FixityTable,
+    InfixOp, Operand,
 };
 use crate::fixity::{
     depth_exceeded, enter_nesting, leave_nesting, nesting_exceeded, record_depth_exceeded,
@@ -365,6 +365,42 @@ where
     )))
 }
 
+/// Parse a prefix negation sign in operand position.
+///
+/// The sign is a `-` followed by neither a digit, another `-` nor an
+/// operator character, so `-1` stays a literal, `--` a comment and `-|` an
+/// operator. Wrapped in `attempt` so a rejected `-` stays unconsumed.
+fn negation_sign<Input>() -> impl Parser<Input, Output = char>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(
+        token('-').skip(combine::not_followed_by(
+            combine::parser::char::digit()
+                .or(token('-'))
+                .or(combine::satisfy(|c: char| OPERATOR_CHARS.contains(c))),
+        )),
+    )
+    .skip(spaces())
+}
+
+/// Parse an operand of an infix chain: an application-level expression,
+/// optionally preceded by a prefix negation sign. Fixity resolution decides
+/// how much of the chain the negation covers.
+fn signed_operand<Input>() -> impl Parser<Input, Output = Operand>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt((negation_sign(), app_expr().skip(spaces())))
+        .map(|(_, expr): (char, Expr)| Operand {
+            negated: true,
+            expr,
+        })
+        .or(app_expr().skip(spaces()).map(Operand::plain))
+}
+
 /// Classify an operator spelling: `None` for a reserved spelling (including
 /// every spelling that starts with `:`, kept free for constructor
 /// operators), a built-in `BinOp` for the ten built-in operators, and a user
@@ -462,15 +498,30 @@ where
         token(')'),
         choice((
             qualified_operator().map(Expr::Var),
-            operator_symbol().and_then(|symbol: String| match classify_operator(&symbol) {
-                Some(InfixOp::User(name)) => Ok(Expr::Var(name)),
-                Some(InfixOp::Builtin(op)) => Ok(eta_expand_builtin(op)),
-                Some(InfixOp::Compose) | None => Err(
-                    StreamErrorFor::<Input>::unexpected_static_message("reserved operator"),
-                ),
-            }),
-        ))
-        .skip(spaces()),
+            // `(-)` is the subtraction function; it is only accepted when the
+            // `-` is immediately followed by `)`, since `(- e)` is a prefix
+            // negation and `(- )` is ambiguous between the two.
+            attempt(
+                token('-').skip(combine::not_followed_by(combine::satisfy(|c: char| {
+                    c != ')'
+                }))),
+            )
+            .map(|_| eta_expand_builtin(BinOp::Sub)),
+            operator_symbol()
+                .and_then(|symbol: String| match classify_operator(&symbol) {
+                    Some(InfixOp::User(name)) => Ok(Expr::Var(name)),
+                    Some(InfixOp::Builtin(BinOp::Sub)) => {
+                        Err(StreamErrorFor::<Input>::unexpected_static_message(
+                            "ambiguous with prefix negation",
+                        ))
+                    }
+                    Some(InfixOp::Builtin(op)) => Ok(eta_expand_builtin(op)),
+                    Some(InfixOp::Compose) | None => Err(
+                        StreamErrorFor::<Input>::unexpected_static_message("reserved operator"),
+                    ),
+                })
+                .skip(spaces()),
+        )),
     )
 }
 
@@ -912,31 +963,31 @@ fn section_fun(body: Expr) -> Expr {
     Expr::Fun(SECTION_PARAM.to_string(), None, Box::new(body))
 }
 
-/// [`resolve_infix`] with the installed fixities, unless the chain has
+/// [`resolve_signed`] with the installed fixities, unless the chain has
 /// [`MAX_AST_DEPTH`] or more operators: fixity resolution recurses per
 /// operator of a right-nested chain and the result is as deep as the chain,
 /// so such a chain is recorded (the parse then fails with the expression
 /// depth error) and a placeholder is returned instead.
 fn resolve_chain(
-    first: Expr,
-    rest: Vec<(InfixOp, Expr)>,
+    first: Operand,
+    rest: Vec<(InfixOp, Operand)>,
 ) -> Result<Expr, crate::fixity::FixityError> {
     if rest.len() >= MAX_AST_DEPTH {
         record_depth_exceeded();
         return Ok(Expr::Tuple(Vec::new()));
     }
-    resolve_infix(&current_fixities(), first, rest)
+    resolve_signed(&current_fixities(), first, rest)
 }
 
 /// Turns the left section `(first op1 e1 ... op)` into
 /// `fun $sec -> first op1 e1 ... op $sec`. The section operator `op` must
 /// end up at the root of the resolved tree.
 fn resolve_left_section(
-    first: Expr,
-    mut rest: Vec<(InfixOp, Expr)>,
+    first: Operand,
+    mut rest: Vec<(InfixOp, Operand)>,
     op: InfixOp,
 ) -> Result<Expr, String> {
-    rest.push((op, Expr::Var(SECTION_PARAM.to_string())));
+    rest.push((op, Operand::plain(Expr::Var(SECTION_PARAM.to_string()))));
     let tree = resolve_chain(first, rest)
         .or_else(tolerate)
         .map_err(|err| err.to_string())?;
@@ -951,20 +1002,18 @@ fn resolve_left_section(
 
 /// Turns the right section `(op e1 op2 e2 ...)` into
 /// `fun $sec -> $sec op e1 op2 e2 ...`. The section operator `op` must end up
-/// at the root of the resolved tree. `(- e)` is rejected because there is no
-/// unary minus to fall back on.
+/// at the root of the resolved tree. `section_operator` never yields the
+/// built-in `-`, so `(- e)` reaches `paren_element` and is a negation.
 fn resolve_right_section(
     op: InfixOp,
-    first: Expr,
-    rest: Vec<(InfixOp, Expr)>,
+    first: Operand,
+    rest: Vec<(InfixOp, Operand)>,
 ) -> Result<Expr, String> {
-    if matches!(op, InfixOp::Builtin(BinOp::Sub)) {
-        return Err("(- e) is not a section; use (fun x -> x - e)".to_string());
-    }
     let mut chain = Vec::with_capacity(rest.len() + 1);
     chain.push((op, first));
     chain.extend(rest);
-    let tree = resolve_chain(Expr::Var(SECTION_PARAM.to_string()), chain)
+    let section_param = Operand::plain(Expr::Var(SECTION_PARAM.to_string()));
+    let tree = resolve_chain(section_param, chain)
         .or_else(tolerate)
         .map_err(|err| err.to_string())?;
     match root_operands(&tree) {
@@ -980,8 +1029,8 @@ fn resolve_right_section(
 /// Returns the resolved operator chain, or a left section when only the last
 /// operand is missing.
 fn classify_paren_chain(
-    first: Expr,
-    rest: Vec<(InfixOp, Option<Expr>)>,
+    first: Operand,
+    rest: Vec<(InfixOp, Option<Operand>)>,
 ) -> Result<ParenItem, String> {
     let missing = rest.iter().filter(|(_, rhs)| rhs.is_none()).count();
     let last_missing = rest.last().is_some_and(|(_, rhs)| rhs.is_none());
@@ -1017,33 +1066,56 @@ where
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
 {
     (
-        app_expr().skip(spaces()),
-        many((
-            infix_operator().skip(spaces()),
-            optional(app_expr().skip(spaces())),
-        )),
+        signed_operand(),
+        many((infix_operator().skip(spaces()), optional(signed_operand()))),
     )
-        .and_then(|(first, rest): (Expr, Vec<(InfixOp, Option<Expr>)>)| {
-            classify_paren_chain(first, rest).map_err(StreamErrorFor::<Input>::message_format)
-        })
+        .and_then(
+            |(first, rest): (Operand, Vec<(InfixOp, Option<Operand>)>)| {
+                classify_paren_chain(first, rest).map_err(StreamErrorFor::<Input>::message_format)
+            },
+        )
 }
 
 /// Parses the body of a right section `op e1 op2 e2 ...` that follows `(`.
-/// It fails without consuming input when no operator comes next; a negative
-/// literal such as `-1` is never lexed as an operator.
+/// It fails without consuming input when no section operator comes next; a
+/// negative literal such as `-1` is never lexed as an operator.
 fn right_section<Input>() -> impl Parser<Input, Output = Expr>
 where
     Input: Stream<Token = char>,
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
 {
     (
-        infix_operator().skip(spaces()),
-        app_expr().skip(spaces()),
-        many((infix_operator().skip(spaces()), app_expr().skip(spaces()))),
+        section_operator().skip(spaces()),
+        signed_operand(),
+        many((infix_operator().skip(spaces()), signed_operand())),
     )
-        .and_then(|(op, first, rest): (InfixOp, Expr, Vec<(InfixOp, Expr)>)| {
-            resolve_right_section(op, first, rest).map_err(StreamErrorFor::<Input>::message_format)
-        })
+        .and_then(
+            |(op, first, rest): (InfixOp, Operand, Vec<(InfixOp, Operand)>)| {
+                resolve_right_section(op, first, rest)
+                    .map_err(StreamErrorFor::<Input>::message_format)
+            },
+        )
+}
+
+/// Parse the operator that opens a right section: any infix operator except
+/// the built-in `-`, which in that position is a prefix negation instead.
+///
+/// Wrapped in `attempt` so a leading `-` stays unconsumed for
+/// `paren_element`.
+fn section_operator<Input>() -> impl Parser<Input, Output = InfixOp>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(infix_operator().and_then(|op: InfixOp| {
+        if op == InfixOp::Builtin(BinOp::Sub) {
+            Err(StreamErrorFor::<Input>::unexpected_static_message(
+                "prefix negation",
+            ))
+        } else {
+            Ok(op)
+        }
+    }))
 }
 
 /// Parse a tuple or parenthesized expression.
@@ -1055,7 +1127,8 @@ where
 /// - right sections `(op e)`, which become `fun $sec -> $sec op e`
 /// - left sections `(e op)`, which become `fun $sec -> e op $sec`
 ///
-/// `(- e)` is not a section. A section cannot be a tuple element.
+/// `(- e)` is the negation of `e`, never a section. A section cannot be a
+/// tuple element.
 fn tuple_or_paren<Input>() -> impl Parser<Input, Output = Expr>
 where
     Input: Stream<Token = char>,
@@ -1897,13 +1970,13 @@ parser! {
     where [Input: Stream<Token = char>]
     {
         (
-            app_expr().skip(spaces()),
+            signed_operand(),
             many((
                 infix_operator().skip(spaces()),
-                app_expr().skip(spaces()),
+                signed_operand(),
             )),
         )
-            .and_then(|(first, rest): (Expr, Vec<(InfixOp, Expr)>)| {
+            .and_then(|(first, rest): (Operand, Vec<(InfixOp, Operand)>)| {
                 resolve_chain(first, rest)
                     .or_else(tolerate)
                     .map_err(StreamErrorFor::<Input>::message_format)
@@ -3526,6 +3599,39 @@ mod tests {
     }
 
     #[test]
+    fn prefix_minus_binds_like_binary_minus() {
+        let negate = |inner: Expr| Expr::Neg(Box::new(inner));
+        assert_eq!(
+            parse("- 1 - 2"),
+            Ok(op_bin(BinOp::Sub, negate(op_int(1)), op_int(2)))
+        );
+        assert_eq!(
+            parse("- 1 * 2"),
+            Ok(negate(op_bin(BinOp::Mul, op_int(1), op_int(2))))
+        );
+        assert_eq!(parse("-x"), Ok(negate(op_var("x"))));
+        assert_eq!(
+            parse("a * - b"),
+            Ok(op_bin(BinOp::Mul, op_var("a"), negate(op_var("b"))))
+        );
+    }
+
+    #[test]
+    fn prefix_minus_negates_a_whole_application() {
+        let app = Expr::App(Box::new(op_var("f")), Box::new(op_var("x")));
+        assert_eq!(parse("- f x"), Ok(Expr::Neg(Box::new(app))));
+    }
+
+    #[test]
+    fn minus_between_application_operands_stays_binary() {
+        assert_eq!(
+            parse("f -x"),
+            Ok(op_bin(BinOp::Sub, op_var("f"), op_var("x")))
+        );
+        assert!(parse("1 -").is_err());
+    }
+
+    #[test]
     fn comparisons_still_do_not_chain() {
         assert!(parse("1 < 2 < 3").is_err());
     }
@@ -3685,9 +3791,25 @@ mod tests {
 
     #[test]
     fn minus_is_not_a_section() {
-        assert!(parse("(- 1)").is_err());
-        assert!(parse("(- x)").is_err());
+        let negate = |inner: Expr| Expr::Neg(Box::new(inner));
+        assert_eq!(parse("(- 1)"), Ok(negate(op_int(1))));
+        assert_eq!(parse("(- x)"), Ok(negate(op_var("x"))));
+        assert_eq!(
+            parse("(- x + 1)"),
+            Ok(op_bin(BinOp::Add, negate(op_var("x")), op_int(1)))
+        );
         assert_eq!(parse("(-1)").unwrap(), op_int(-1));
+        assert!(parse("(- )").is_err());
+        assert!(matches!(parse("(x -)"), Ok(Expr::Fun(..))));
+        let plus_negated = op_bin(BinOp::Add, op_var(SECTION_PARAM), negate(op_var("x")));
+        assert_eq!(
+            parse("(+ - x)"),
+            Ok(Expr::Fun(
+                SECTION_PARAM.to_string(),
+                None,
+                Box::new(plus_negated)
+            ))
+        );
     }
 
     #[test]

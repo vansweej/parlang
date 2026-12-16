@@ -332,8 +332,27 @@ impl fmt::Display for FixityError {
 
 impl std::error::Error for FixityError {}
 
+/// An operand of an infix chain, possibly preceded by a prefix `-`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Operand {
+    /// Whether a prefix negation sign precedes the operand.
+    pub negated: bool,
+    /// The application-level operand expression.
+    pub expr: Expr,
+}
+
+impl Operand {
+    /// An operand without a negation sign.
+    pub fn plain(expr: Expr) -> Operand {
+        Operand {
+            negated: false,
+            expr,
+        }
+    }
+}
+
 /// Remaining `(operator, operand)` pairs of a chain being resolved.
-type Chain = Peekable<IntoIter<(InfixOp, Expr)>>;
+type Chain = Peekable<IntoIter<(InfixOp, Operand)>>;
 
 /// Resolve the flat infix chain `first op1 e1 op2 e2` into a nested
 /// expression, following the Haskell 2010 fixity-resolution rule.
@@ -351,8 +370,53 @@ pub fn resolve_infix(
     first: Expr,
     rest: Vec<(InfixOp, Expr)>,
 ) -> Result<Expr, FixityError> {
+    let signed = rest
+        .into_iter()
+        .map(|(op, expr)| (op, Operand::plain(expr)))
+        .collect();
+    resolve_signed(table, Operand::plain(first), signed)
+}
+
+/// Resolve a flat infix chain whose operands may carry a prefix `-`.
+///
+/// A negated operand absorbs exactly the following operators that bind
+/// tighter than binary `-` (`infixl 6`) and becomes `Expr::Neg` of the
+/// result, as in Haskell 2010: `- a * b - c` is `(- (a * b)) - c`. Unlike
+/// Haskell, a negated operand may follow any operator.
+///
+/// # Errors
+///
+/// Returns [`FixityError::AssociativityConflict`] as described on
+/// [`resolve_infix`]; a negation counts as the operator `-` there.
+pub fn resolve_signed(
+    table: &FixityTable,
+    first: Operand,
+    rest: Vec<(InfixOp, Operand)>,
+) -> Result<Expr, FixityError> {
     let mut chain = rest.into_iter().peekable();
-    climb(table, None, first, &mut chain)
+    climb_operand(table, None, first, &mut chain)
+}
+
+/// Resolve `operand` together with the following operators that bind
+/// tighter than `outer`, applying a prefix negation at the precedence of
+/// binary `-` first.
+///
+/// # Errors
+///
+/// Returns [`FixityError::AssociativityConflict`] as described on
+/// [`resolve_infix`].
+fn climb_operand(
+    table: &FixityTable,
+    outer: Option<&(Fixity, String)>,
+    operand: Operand,
+    chain: &mut Chain,
+) -> Result<Expr, FixityError> {
+    if !operand.negated {
+        return climb(table, outer, operand.expr, chain);
+    }
+    let minus = (builtin_fixity(BinOp::Sub), BinOp::Sub.to_string());
+    let negated = climb(table, Some(&minus), operand.expr, chain)?;
+    climb(table, outer, Expr::Neg(Box::new(negated)), chain)
 }
 
 /// Extend `acc` with every following operator that binds tighter than
@@ -386,7 +450,7 @@ fn climb(
             break;
         };
         let here = (next, op.symbol());
-        let right = climb(table, Some(&here), operand, chain)?;
+        let right = climb_operand(table, Some(&here), operand, chain)?;
         acc = apply_operator(op, acc, right);
     }
     Ok(acc)
@@ -632,5 +696,90 @@ mod tests {
     fn is_empty_tracks_entries() {
         assert!(FixityTable::default().is_empty());
         assert!(!table_with("++").is_empty());
+    }
+
+    fn neg(inner: Expr) -> Expr {
+        Expr::Neg(Box::new(inner))
+    }
+
+    fn negated(name: &str) -> Operand {
+        Operand {
+            negated: true,
+            expr: leaf(name),
+        }
+    }
+
+    #[test]
+    fn negation_stops_at_binary_minus() {
+        let chain = vec![(InfixOp::Builtin(BinOp::Sub), Operand::plain(leaf("b")))];
+        let expected = builtin(BinOp::Sub, neg(leaf("a")), leaf("b"));
+        let table = FixityTable::default();
+        assert_eq!(resolve_signed(&table, negated("a"), chain), Ok(expected));
+    }
+
+    #[test]
+    fn negation_absorbs_multiplication() {
+        let chain = vec![(InfixOp::Builtin(BinOp::Mul), Operand::plain(leaf("b")))];
+        let expected = neg(builtin(BinOp::Mul, leaf("a"), leaf("b")));
+        let table = FixityTable::default();
+        assert_eq!(resolve_signed(&table, negated("a"), chain), Ok(expected));
+    }
+
+    #[test]
+    fn negation_absorbs_a_tighter_user_operator() {
+        let mut table = FixityTable::default();
+        table.insert(
+            "^",
+            Fixity {
+                assoc: Assoc::Right,
+                prec: 8,
+            },
+        );
+        let chain = vec![(user_op("^"), Operand::plain(leaf("b")))];
+        let expected = neg(user("^", leaf("a"), leaf("b")));
+        assert_eq!(resolve_signed(&table, negated("a"), chain), Ok(expected));
+    }
+
+    #[test]
+    fn negation_stops_before_a_looser_operator() {
+        let chain = vec![
+            (InfixOp::Builtin(BinOp::Mul), Operand::plain(leaf("b"))),
+            (InfixOp::Builtin(BinOp::Add), Operand::plain(leaf("c"))),
+        ];
+        let product = builtin(BinOp::Mul, leaf("a"), leaf("b"));
+        let expected = builtin(BinOp::Add, neg(product), leaf("c"));
+        let table = FixityTable::default();
+        assert_eq!(resolve_signed(&table, negated("a"), chain), Ok(expected));
+    }
+
+    #[test]
+    fn negated_right_operand_stays_inside_the_tighter_operator() {
+        let chain = vec![
+            (InfixOp::Builtin(BinOp::Mul), negated("b")),
+            (InfixOp::Builtin(BinOp::Add), Operand::plain(leaf("c"))),
+        ];
+        let product = builtin(BinOp::Mul, leaf("a"), neg(leaf("b")));
+        let expected = builtin(BinOp::Add, product, leaf("c"));
+        let table = FixityTable::default();
+        let first = Operand::plain(leaf("a"));
+        assert_eq!(resolve_signed(&table, first, chain), Ok(expected));
+    }
+
+    #[test]
+    fn negation_conflicts_with_a_right_associative_level_six_operator() {
+        let mut table = FixityTable::default();
+        table.insert(
+            "<>",
+            Fixity {
+                assoc: Assoc::Right,
+                prec: 6,
+            },
+        );
+        let chain = vec![(user_op("<>"), Operand::plain(leaf("b")))];
+        let conflict = FixityError::AssociativityConflict {
+            left: "-".to_string(),
+            right: "<>".to_string(),
+        };
+        assert_eq!(resolve_signed(&table, negated("a"), chain), Err(conflict));
     }
 }
