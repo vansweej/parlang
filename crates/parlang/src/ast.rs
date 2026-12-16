@@ -10,9 +10,10 @@
 /// - **`Expr`**: Core expression type representing all language constructs (literals,
 ///   variables, functions, applications, conditionals, pattern matching, etc.)
 /// - **`Pattern`**: Patterns used in pattern matching and destructuring
-/// - **`Literal`**: Primitive literal values (integers, booleans)
+/// - **`Literal`**: Primitive literal values in patterns (integers, booleans, characters)
 /// - **`TypeExpr`**: Type expressions for type aliases
-/// - **`TypeAnnotation`**: Type annotations for sum type definitions
+/// - **`TypeAnnotation`**: Type annotations for sum type definitions and for
+///   annotated `Let` and `Fun` bindings
 /// - **`BinOp`**: Binary operators for arithmetic and comparison
 ///
 /// # Expression Types
@@ -20,7 +21,7 @@
 /// The language supports:
 /// - Literals: `Int(i64)`, `Bool(bool)`, `Char(char)`, `Float(f64)`
 /// - Variables: `Var(String)`
-/// - Functions: `Fun(param, body)`
+/// - Functions: `Fun(param, ty_ann, body)`
 /// - Applications: `App(func, arg)`
 /// - Recursion: `Rec(name, body)`, where `body` begins with a `Fun` whose parameter is
 ///   peeled by the evaluator when it creates the recursive closure
