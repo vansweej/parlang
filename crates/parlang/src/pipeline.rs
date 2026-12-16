@@ -509,6 +509,27 @@ mod tests {
     /// Prints per-pass timings and the doubling ratio `t(N)/t(N/2)` for
     /// string literals of growing length. Run with `--ignored --nocapture`.
     #[test]
+    fn long_string_literal_typechecks_and_lints() {
+        let name = format!("parlang-pipeline-{}-long-literal", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).expect("creates the test dir");
+        let worker_dir = dir.clone();
+        let ok = crate::eval::run_on_evaluator_stack(move || {
+            let text = format!(
+                "match \"{}\" with | Cons _ _ -> 1 | Nil -> 0",
+                "a".repeat(2000)
+            );
+            let linked = link_imports(&worker_dir, None, &text)
+                .expect("links")
+                .expect("links with the prelude");
+            elaborate_and_lint(&linked.program).is_ok()
+        })
+        .expect("runs on the evaluator stack");
+        assert!(ok);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     #[ignore = "timing harness; run manually with --ignored --nocapture"]
     fn bench_long_string_literal_front_end_passes() {
         let name = format!("parlang-pipeline-{}-bench", std::process::id());

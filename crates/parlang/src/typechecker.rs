@@ -1546,6 +1546,20 @@ fn bind_var(var: TypeVar, ty: Type) -> Result<Substitution, TypeError> {
     Ok(subst)
 }
 
+/// Compose `s1` onto `acc` in place, equivalent to `compose_subst(&s1, acc)`
+/// without cloning `acc`. When `acc` is empty, `s1` is moved in without
+/// re-applying it to its own values: `apply_subst` follows variable chains,
+/// so every later lookup resolves identically.
+fn compose_subst_into(s1: Substitution, acc: &mut Substitution) {
+    if acc.is_empty() {
+        *acc = s1;
+        return;
+    }
+    for (var, ty) in &s1 {
+        acc.insert(var.clone(), apply_subst(&s1, ty));
+    }
+}
+
 /// Compose two substitutions
 fn compose_subst(s1: &Substitution, s2: &Substitution) -> Substitution {
     let mut result = s2.clone();
@@ -2030,6 +2044,14 @@ fn infer_tuple_proj(
     ))
 }
 
+/// Whether a constructor argument can be inferred directly in the caller's
+/// environment without a clone: integer and character literals are pure
+/// leaves, and a nested constructor application leaves `next_var` past
+/// every variable in its result, so no counter resync scan is needed.
+fn is_direct_constructor_arg(arg: &Expr) -> bool {
+    matches!(arg, Expr::Constructor(..) | Expr::Char(_) | Expr::Int(_))
+}
+
 /// Type inference for a sum-type constructor application (extracted from
 /// `infer` to keep its line count down).
 fn infer_constructor(
@@ -2053,12 +2075,20 @@ fn infer_constructor(
         for arg in args {
             // Infer each argument in an env carrying the substitution from the
             // earlier arguments, as `infer_tuple` does.
-            let mut arg_env = env.clone();
-            apply_subst_env(&subst, &mut arg_env);
-            let (typed_arg, s) = infer_typed(arg, &mut arg_env)?;
-            advance_next_var_from_inference(&mut arg_env, &typed_arg.ty, &s);
-            env.next_var = env.next_var.max(arg_env.next_var);
-            subst = compose_subst(&s, &subst);
+            // With an empty substitution `apply_subst_env` is a no-op, so
+            // leaves and nested constructors are inferred in `env` directly;
+            // this keeps long constructor chains (string literals) linear.
+            let (typed_arg, s) = if subst.is_empty() && is_direct_constructor_arg(arg) {
+                infer_typed(arg, env)?
+            } else {
+                let mut cloned_env = env.clone();
+                apply_subst_env(&subst, &mut cloned_env);
+                let (typed_arg, s) = infer_typed(arg, &mut cloned_env)?;
+                advance_next_var_from_inference(&mut cloned_env, &typed_arg.ty, &s);
+                env.next_var = env.next_var.max(cloned_env.next_var);
+                (typed_arg, s)
+            };
+            compose_subst_into(s, &mut subst);
             arg_types.push(typed_arg.ty.clone());
             typed_args.push(typed_arg);
         }
@@ -2083,7 +2113,7 @@ fn infer_constructor(
                 &apply_subst(&subst, arg_ty),
                 &apply_subst(&subst, &expected_ty),
             )?;
-            subst = compose_subst(&s, &subst);
+            compose_subst_into(s, &mut subst);
         }
 
         // Create the result type
