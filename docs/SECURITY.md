@@ -96,6 +96,8 @@ divergent program loops forever and a deep one grows memory without
 bound. The trace subcommand always passes fuel (default 10000). --core
 file mode and the Core REPL, on both binaries, pass it only when --fuel N
 is given, and then stop with eval error: step limit of N exceeded.
+Dropping long runtime values and environment chains is iterative on both
+evaluators, so tearing down a large result cannot overflow the stack.
 
 The CLI and parlang-driver run every pass (parse, module loading, type
 check, elaboration, lint, dumps, trace and kernel-check) on the 256 MiB
