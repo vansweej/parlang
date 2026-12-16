@@ -136,6 +136,55 @@ fn calibration_chain_past_the_depth_limit_is_a_clean_error() {
     );
 }
 
+/// Near-cap deep pattern and arrow-type programs: 900 levels plus at most
+/// three enclosing `let`, `fun` and `match` levels stay under the limit.
+fn near_cap_front_end_programs() -> [(&'static str, String); 2] {
+    let depth = 900;
+    let pattern = format!("{}x{}", "{ a: ".repeat(depth), " }".repeat(depth));
+    let arrows = format!("{}Int", "Int -> ".repeat(depth));
+    let pattern_program = format!("let f = fun r -> match r with | {pattern} -> x in 0");
+    let arrow_program = format!("let f = fun (x : {arrows}) -> 1 in 2");
+    [
+        ("calib-pattern", pattern_program),
+        ("calib-arrows", arrow_program),
+    ]
+}
+
+#[test]
+fn calibration_deep_patterns_and_types_never_abort() {
+    let modes: [&[&str]; 2] = [&[], &["--core"]];
+    for (tag, source) in near_cap_front_end_programs() {
+        for args in modes {
+            let output = run_cli_on_source(tag, &source, args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.code().is_some(),
+                "{tag} {args:?} died by signal: {stderr}"
+            );
+            assert!(!stderr.contains("Parse error"), "{tag} {args:?}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn calibration_arrow_chain_past_the_nesting_limit_is_a_clean_error() {
+    let count = parlang::depth::MAX_PARSE_NESTING + 1;
+    let arrows = format!("{}Int", "Int -> ".repeat(count));
+    let source = format!("let f = fun (x : {arrows}) -> 1 in 2");
+    let output = run_cli_on_source("calib-arrows-too-deep", &source, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr was: {stderr}");
+    assert!(
+        stderr.contains("Parse error: nesting depth limit of 1000 exceeded"),
+        "stderr was: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("Parse error").count(),
+        1,
+        "stderr was: {stderr}"
+    );
+}
+
 #[test]
 fn test_cli_file_not_found() {
     // Try to execute a non-existent file
