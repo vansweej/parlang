@@ -726,7 +726,7 @@ mod tests {
     fn constructor_value_result() {
         let (_, v) =
             run("data Option a = None | Some a; match 3 with | 3 -> Some true | _ -> None");
-        assert_eq!(v, Value::Con("Some".to_string(), vec![Value::Bool(true)]));
+        assert_eq!(v, Value::con("Some".to_string(), vec![Value::Bool(true)]));
     }
 
     /// An arm reached by more than one leaf is compiled as a shared join point.

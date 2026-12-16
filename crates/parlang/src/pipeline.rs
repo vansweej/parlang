@@ -668,7 +668,7 @@ mod tests {
             let parlang_core::Value::Con(ctor, args) = current else {
                 return None;
             };
-            match (ctor.as_str(), args.as_slice()) {
+            match (ctor.as_str(), &args[..]) {
                 ("Nil", []) => return Some(out),
                 ("Cons", [parlang_core::Value::Char(c), rest]) => {
                     out.push(*c);

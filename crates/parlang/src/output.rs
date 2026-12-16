@@ -118,7 +118,7 @@ fn core_native(value: &CoreValue, ty: &Type) -> Option<String> {
             let names = sorted_names(types);
             let parts = names
                 .iter()
-                .zip(items)
+                .zip(items.iter())
                 .map(|(name, item)| core_native(item, types.get(*name)?))
                 .collect();
             record_text(&names, parts)
@@ -180,7 +180,7 @@ fn core_string(value: &CoreValue) -> Option<String> {
         match rest {
             CoreValue::Con(_, fields) if fields.is_empty() => return Some(text),
             CoreValue::Con(_, fields) => {
-                let [CoreValue::Char(c), tail] = fields.as_slice() else {
+                let [CoreValue::Char(c), tail] = &fields[..] else {
                     return None;
                 };
                 text.push(*c);
@@ -206,9 +206,9 @@ mod tests {
     /// `text` as a Core `Cons`/`Nil` list of chars; decoding goes by shape,
     /// so linked names such as `#prelude.Cons` decode alike.
     fn core_list(text: &str) -> CoreValue {
-        let nil = CoreValue::Con("Nil".to_string(), Vec::new());
+        let nil = CoreValue::con("Nil", Vec::new());
         text.chars().rev().fold(nil, |tail, c| {
-            CoreValue::Con("Cons".to_string(), vec![CoreValue::Char(c), tail])
+            CoreValue::con("Cons", vec![CoreValue::Char(c), tail])
         })
     }
 
@@ -231,7 +231,7 @@ mod tests {
             Value::Char('\n'),
             Value::tuple(Vec::new()),
         ]);
-        let core = CoreValue::Con(
+        let core = CoreValue::con(
             "(,,,)".to_string(),
             vec![
                 CoreValue::Int(-1),
@@ -251,7 +251,7 @@ mod tests {
             ("b".to_string(), Value::Bool(true)),
             ("a".to_string(), Value::Int(1)),
         ]));
-        let con = CoreValue::Con(
+        let con = CoreValue::con(
             "{a,b}".to_string(),
             vec![CoreValue::Int(1), CoreValue::Bool(true)],
         );

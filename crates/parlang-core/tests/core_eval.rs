@@ -223,13 +223,13 @@ fn list_construction_value_level() -> Result<(), Box<dyn std::error::Error>> {
     let t = let_("xs", outer, var("xs")?)?;
     assert_eq!(
         eval(&t, &env())?,
-        Value::Con(
+        Value::con(
             "Cons".to_string(),
             vec![
                 Value::Int(1),
-                Value::Con(
+                Value::con(
                     "Cons".to_string(),
-                    vec![Value::Int(2), Value::Con("Nil".to_string(), vec![])]
+                    vec![Value::Int(2), Value::con("Nil".to_string(), vec![])]
                 )
             ]
         )
@@ -498,9 +498,9 @@ fn lint_and_eval_higher_kinded_wrap() -> Result<(), Box<dyn std::error::Error>> 
     let nil = con_at("Nil", vec![int_ty.clone()], vec![])?;
     let at_list = app(tyapp(tyapp(wrap_fn, tcon("List")?), int_ty), nil);
     assert_eq!(lint(&at_list, &lint_env)?.to_string(), "Wrap List Int");
-    let expected = Value::Con(
+    let expected = Value::con(
         "MkWrap".to_string(),
-        vec![Value::Con("Nil".to_string(), vec![])],
+        vec![Value::con("Nil".to_string(), vec![])],
     );
     assert_eq!(eval(&at_list, &env())?, expected);
     Ok(())

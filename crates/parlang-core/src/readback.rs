@@ -198,9 +198,9 @@ mod tests {
 
     #[test]
     fn values_and_environments_read_back_to_terms() -> Result<(), crate::error::BuildError> {
-        let value = Value::Con(
+        let value = Value::con(
             "Cons".to_string(),
-            vec![Value::Int(1), Value::Con("Nil".to_string(), vec![])],
+            vec![Value::Int(1), Value::con("Nil".to_string(), vec![])],
         );
         assert_eq!(value_to_term(&value).to_text(), "Cons(1, Nil)");
 
