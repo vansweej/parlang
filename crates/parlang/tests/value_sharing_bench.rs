@@ -182,11 +182,24 @@ fn temp_source_path() -> PathBuf {
     std::env::temp_dir().join(name)
 }
 
+/// Measures `workload` at size `n` on `evaluator`, serialised by
+/// `MEASURE_LOCK`. Linking, the front end, evaluation and every drop run on
+/// the 256 MiB evaluator stack, because they recurse once per character of
+/// the desugared string literal; only the `Send` result crosses back.
+fn measure(evaluator: Evaluator, workload: Workload, n: usize) -> Result<Measurement, String> {
+    let _lock = MEASURE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    run_on_evaluator_stack(move || measure_on_current_thread(evaluator, workload, n))
+        .map_err(|e| format!("evaluator stack: {e}"))?
+}
+
 /// Links `workload` at size `n` with the implicit prelude (file mode), runs
 /// the front end, then measures only the evaluation on the evaluator stack.
 /// The result is reduced to its `Int` text; the list is never printed.
-fn measure(evaluator: Evaluator, workload: Workload, n: usize) -> Result<Measurement, String> {
-    let _lock = MEASURE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+fn measure_on_current_thread(
+    evaluator: Evaluator,
+    workload: Workload,
+    n: usize,
+) -> Result<Measurement, String> {
     let source = workload.source(n);
     let path = temp_source_path();
     std::fs::write(&path, &source).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
