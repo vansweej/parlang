@@ -389,8 +389,26 @@ fn classify_operator(symbol: &str) -> Option<InfixOp> {
     Some(InfixOp::Builtin(builtin))
 }
 
-/// Parse an infix operator in operator position: a symbolic operator that is
-/// not reserved, or an identifier between backticks.
+/// Parse the composition operator: a `.` immediately followed by whitespace,
+/// and nothing else. Any other `.` is left to projections, qualified names
+/// and float literals, which run before an operator position is reached, so
+/// this never changes an input that parsed before composition existed.
+fn composition_operator<Input>() -> impl Parser<Input, Output = InfixOp>
+where
+    Input: Stream<Token = char>,
+    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
+{
+    attempt(
+        token('.').skip(combine::parser::combinator::look_ahead(combine::satisfy(
+            char::is_whitespace,
+        ))),
+    )
+    .map(|_: char| InfixOp::Compose)
+}
+
+/// Parse an infix operator in operator position: the composition operator,
+/// a symbolic operator that is not reserved, or an identifier between
+/// backticks.
 ///
 /// Wrapped in `attempt` (once per operator position, as the former comparison
 /// layer was) so a reserved spelling such as `|` or `->` is left unconsumed.
@@ -400,6 +418,7 @@ where
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
 {
     attempt(choice((
+        composition_operator(),
         qualified_operator().map(InfixOp::User),
         operator_symbol().and_then(|symbol: String| {
             classify_operator(&symbol).ok_or_else(|| {
@@ -446,9 +465,9 @@ where
             operator_symbol().and_then(|symbol: String| match classify_operator(&symbol) {
                 Some(InfixOp::User(name)) => Ok(Expr::Var(name)),
                 Some(InfixOp::Builtin(op)) => Ok(eta_expand_builtin(op)),
-                None => Err(StreamErrorFor::<Input>::unexpected_static_message(
-                    "reserved operator",
-                )),
+                Some(InfixOp::Compose) | None => Err(
+                    StreamErrorFor::<Input>::unexpected_static_message("reserved operator"),
+                ),
             }),
         ))
         .skip(spaces()),
@@ -851,7 +870,9 @@ where
 
 /// Name of the parameter bound by a desugared operator section. It begins
 /// with `$`, which the lexer never accepts in an identifier, so user code
-/// cannot write or capture it.
+/// cannot write or capture it. The other synthetic names are `$lhs` and
+/// `$rhs` (eta-expanded built-in operators) and `$compose_f`, `$compose_g`
+/// and `$compose_x` (`crate::fixity::compose_function`).
 const SECTION_PARAM: &str = "$sec";
 
 /// The first element read inside parentheses, before any `,`.
@@ -869,7 +890,12 @@ fn root_operands(expr: &Expr) -> Option<(&Expr, &Expr)> {
     match expr {
         Expr::BinOp(_, lhs, rhs) => Some((lhs, rhs)),
         Expr::App(fun, rhs) => match fun.as_ref() {
-            Expr::App(head, lhs) if matches!(head.as_ref(), Expr::Var(_)) => Some((lhs, rhs)),
+            Expr::App(head, lhs)
+                if matches!(head.as_ref(), Expr::Var(_))
+                    || crate::fixity::is_compose_function(head) =>
+            {
+                Some((lhs, rhs))
+            }
             _ => None,
         },
         _ => None,
@@ -4062,6 +4088,88 @@ mod tests {
         let spaced = Expr::FieldAccess(Box::new(ctor("M", vec![])), "f".to_string());
         assert_eq!(parse("M .f"), Ok(spaced));
         assert_eq!(parse("x.0"), Ok(Expr::TupleProj(Box::new(var("x")), 0)));
+    }
+
+    /// The variable `name`, for the composition tests.
+    fn compose_var(name: &str) -> Expr {
+        Expr::Var(name.to_string())
+    }
+
+    /// `left . right` as the parser builds it from `compose_function`.
+    fn composed(left: Expr, right: Expr) -> Expr {
+        let partial = Expr::App(Box::new(crate::fixity::compose_function()), Box::new(left));
+        Expr::App(Box::new(partial), Box::new(right))
+    }
+
+    #[test]
+    fn composition_needs_whitespace_after_the_dot() {
+        let fg = || composed(compose_var("f"), compose_var("g"));
+        assert_eq!(parse("f . g"), Ok(fg()));
+        assert_eq!(parse("f. g"), Ok(fg()));
+        assert_eq!(parse("f .  g"), Ok(fg()));
+        assert_eq!(parse("f .\n g"), Ok(fg()));
+        assert_eq!(parse("f . -- c\n g"), Ok(fg()));
+        let field = Expr::FieldAccess(Box::new(compose_var("f")), "g".to_string());
+        assert_eq!(parse("f.g"), Ok(field.clone()));
+        assert_eq!(parse("f .g"), Ok(field));
+        assert!(parse("f .-- c\n g").is_err());
+        assert!(parse("f .{- c -} g").is_err());
+    }
+
+    #[test]
+    fn composition_with_trailing_dot_and_nothing_else_is_an_error() {
+        assert!(parse("f .").is_err());
+    }
+
+    #[test]
+    fn composition_with_trailing_dot_and_space_is_an_error() {
+        assert!(parse("f . ").is_err());
+    }
+
+    #[test]
+    fn composition_with_trailing_dot_and_newline_is_an_error() {
+        assert!(parse("f .\n").is_err());
+    }
+
+    #[test]
+    fn composition_is_infixr_9() {
+        let tail = composed(compose_var("g"), compose_var("h"));
+        assert_eq!(parse("f . g . h"), Ok(composed(compose_var("f"), tail)));
+        let fg = composed(compose_var("f"), compose_var("g"));
+        let sum = Expr::BinOp(BinOp::Add, Box::new(compose_var("a")), Box::new(fg));
+        assert_eq!(parse("a + f . g"), Ok(sum));
+        let fx = Expr::App(Box::new(compose_var("f")), Box::new(compose_var("x")));
+        assert_eq!(parse("f x . g"), Ok(composed(fx, compose_var("g"))));
+        let want = Fixity {
+            assoc: Assoc::Right,
+            prec: 9,
+        };
+        assert_eq!(FixityTable::default().lookup(&InfixOp::Compose), want);
+    }
+
+    #[test]
+    fn composition_conflicts_with_same_precedence_user_operators() {
+        let err = parse("f . g <+> h").expect_err("conflict");
+        assert!(err.contains("cannot mix operators '.' and '<+>'"), "{err}");
+        let reversed = parse("f <+> g . h").expect_err("conflict");
+        assert!(reversed.contains("cannot mix operators"), "{reversed}");
+        assert!(parse("(f . g) <+> h").is_ok());
+    }
+
+    #[test]
+    fn composition_sections() {
+        let hole = || compose_var("$sec");
+        let lift = |body: Expr| Expr::Fun("$sec".to_string(), None, Box::new(body));
+        let right = lift(composed(hole(), compose_var("g")));
+        assert_eq!(parse("(. g)"), Ok(right));
+        let left_section = lift(composed(compose_var("f"), hole()));
+        assert_eq!(parse("(f . )"), Ok(left_section));
+        assert_eq!(
+            parse("(f . g)"),
+            Ok(composed(compose_var("f"), compose_var("g")))
+        );
+        assert!(parse("(f.)").is_err());
+        assert!(parse("(.)").is_err());
     }
 
     #[test]

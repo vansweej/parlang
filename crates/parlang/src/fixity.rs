@@ -51,6 +51,9 @@ pub enum InfixOp {
     /// A user-defined symbolic operator or a backtick-quoted identifier,
     /// applied as a curried function.
     User(String),
+    /// Function composition `f . g`, written as a `.` immediately followed by
+    /// whitespace. Its fixity is fixed at [`COMPOSITION_FIXITY`].
+    Compose,
 }
 
 impl InfixOp {
@@ -59,6 +62,7 @@ impl InfixOp {
         match self {
             InfixOp::Builtin(op) => op.to_string(),
             InfixOp::User(name) => name.clone(),
+            InfixOp::Compose => ".".to_string(),
         }
     }
 }
@@ -82,6 +86,45 @@ pub fn builtin_fixity(op: BinOp) -> Fixity {
     }
 }
 
+/// Fixed fixity of the composition operator `.`: `infixr 9`, as in Haskell.
+/// Like a built-in fixity it cannot be redeclared.
+pub const COMPOSITION_FIXITY: Fixity = Fixity {
+    assoc: Assoc::Right,
+    prec: 9,
+};
+
+/// Outer function parameter `$compose_f` of [`compose_function`].
+const COMPOSE_OUTER_PARAM: &str = "$compose_f";
+
+/// Inner function parameter `$compose_g` of [`compose_function`].
+const COMPOSE_INNER_PARAM: &str = "$compose_g";
+
+/// Argument parameter `$compose_x` of [`compose_function`].
+const COMPOSE_ARG_PARAM: &str = "$compose_x";
+
+/// The closed composition combinator
+/// `fun $compose_f -> fun $compose_g -> fun $compose_x -> $compose_f ($compose_g $compose_x)`.
+/// The `$` prefix makes the parameters unwritable in source programs, so
+/// the operands of `f . g` can never be captured.
+pub fn compose_function() -> Expr {
+    let var = |name: &str| Expr::Var(name.to_string());
+    let lambda = |param: &str, body: Expr| Expr::Fun(param.to_string(), None, Box::new(body));
+    let inner = Expr::App(
+        Box::new(var(COMPOSE_INNER_PARAM)),
+        Box::new(var(COMPOSE_ARG_PARAM)),
+    );
+    let body = Expr::App(Box::new(var(COMPOSE_OUTER_PARAM)), Box::new(inner));
+    lambda(
+        COMPOSE_OUTER_PARAM,
+        lambda(COMPOSE_INNER_PARAM, lambda(COMPOSE_ARG_PARAM, body)),
+    )
+}
+
+/// Whether `expr` is exactly the combinator built by [`compose_function`].
+pub fn is_compose_function(expr: &Expr) -> bool {
+    *expr == compose_function()
+}
+
 /// Fixities of user operators; built-in operators always use [`builtin_fixity`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FixityTable {
@@ -100,6 +143,7 @@ impl FixityTable {
         match op {
             InfixOp::Builtin(builtin) => builtin_fixity(*builtin),
             InfixOp::User(name) => self.user.get(name).copied().unwrap_or(Fixity::DEFAULT),
+            InfixOp::Compose => COMPOSITION_FIXITY,
         }
     }
 
@@ -354,6 +398,10 @@ fn apply_operator(op: InfixOp, left: Expr, right: Expr) -> Expr {
         InfixOp::Builtin(builtin) => Expr::BinOp(builtin, Box::new(left), Box::new(right)),
         InfixOp::User(name) => Expr::App(
             Box::new(Expr::App(Box::new(Expr::Var(name)), Box::new(left))),
+            Box::new(right),
+        ),
+        InfixOp::Compose => Expr::App(
+            Box::new(Expr::App(Box::new(compose_function()), Box::new(left))),
             Box::new(right),
         ),
     }
