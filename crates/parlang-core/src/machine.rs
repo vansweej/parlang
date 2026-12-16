@@ -292,7 +292,7 @@ impl Machine {
         param_ty: crate::ty::Type,
         body: Box<Term>,
     ) -> StepOutcome {
-        self.state.control = Control::Return(Value::Closure(Box::new(ClosureData {
+        self.state.control = Control::Return(Value::Closure(std::rc::Rc::new(ClosureData {
             param,
             param_ty,
             body,
@@ -331,7 +331,7 @@ impl Machine {
             });
         };
         let binding_name = name.clone();
-        let rec = Value::RecClosure(Box::new(RecClosureData {
+        let rec = Value::RecClosure(std::rc::Rc::new(RecClosureData {
             name,
             param,
             param_ty,
@@ -419,25 +419,33 @@ impl Machine {
 
     fn return_app_call(&mut self, value: Value, callee: Value) -> Result<StepOutcome, EvalError> {
         match callee {
-            Value::Closure(closure) => Ok(self.apply_closure(value, *closure)),
-            Value::RecClosure(closure) => Ok(self.apply_rec_closure(value, closure)),
+            Value::Closure(closure) => Ok(self.apply_closure(value, closure)),
+            Value::RecClosure(closure) => Ok(self.apply_rec_closure(value, &closure)),
             _ => Err(EvalError::NotAFunction),
         }
     }
 
-    fn apply_closure(&mut self, value: Value, closure: ClosureData) -> StepOutcome {
+    fn apply_closure(&mut self, value: Value, closure: std::rc::Rc<ClosureData>) -> StepOutcome {
         self.state.env = closure.env.extend(&closure.param, value);
-        self.state.control = Control::Eval(*closure.body);
+        let body = match std::rc::Rc::try_unwrap(closure) {
+            Ok(owned) => *owned.body,
+            Err(shared) => Term::clone(&shared.body),
+        };
+        self.state.control = Control::Eval(body);
         StepOutcome::Continue(StepKind::Beta)
     }
 
-    fn apply_rec_closure(&mut self, value: Value, closure: Box<RecClosureData>) -> StepOutcome {
-        let recursive = Value::RecClosure(closure.clone());
+    fn apply_rec_closure(
+        &mut self,
+        value: Value,
+        closure: &std::rc::Rc<RecClosureData>,
+    ) -> StepOutcome {
+        let recursive = Value::RecClosure(std::rc::Rc::clone(closure));
         self.state.env = closure
             .env
             .extend(&closure.name, recursive)
             .extend(&closure.param, value);
-        self.state.control = Control::Eval(*closure.body);
+        self.state.control = Control::Eval(Term::clone(&closure.body));
         StepOutcome::Continue(StepKind::Unfold)
     }
 
@@ -1181,6 +1189,34 @@ mod tests {
     fn no_limit_still_terminates() -> Result<(), crate::error::BuildError> {
         let term = factorial_term(5)?;
         assert_eq!(run(&term, &Environment::new(), None), Ok(Value::Int(120)));
+        Ok(())
+    }
+
+    /// Cloning a `Value::Closure` shares its `ClosureData` through `Rc`.
+    #[test]
+    fn cloned_closure_shares_its_payload() -> Result<(), crate::error::BuildError> {
+        let closure = Value::Closure(std::rc::Rc::new(ClosureData {
+            param: "x".to_string(),
+            param_ty: base_ty(BaseType::Int),
+            body: Box::new(var("x")?),
+            env: Environment::new(),
+        }));
+        let copy = closure.clone();
+        assert!(matches!(
+            (&closure, &copy),
+            (Value::Closure(left), Value::Closure(right)) if std::rc::Rc::ptr_eq(left, right)
+        ));
+        Ok(())
+    }
+
+    /// A shared `RecClosure` still recurses correctly.
+    #[test]
+    fn shared_rec_closure_computes_factorial() -> Result<(), crate::error::BuildError> {
+        let term = factorial_term(10)?;
+        assert_eq!(
+            run(&term, &Environment::new(), None),
+            Ok(Value::Int(3_628_800))
+        );
         Ok(())
     }
 }
