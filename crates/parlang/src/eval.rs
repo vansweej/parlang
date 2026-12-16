@@ -253,8 +253,10 @@ pub struct ConstructorInfo {
 
 /// Environment for variable bindings.
 ///
-/// Parent environments are immutable and shared via `Rc`; every mutation
-/// creates a new nearest frame and leaves ancestors frozen. A merged
+/// Every frame lives behind an `Rc`, so cloning, `extend` and `merge` are
+/// O(1) and never copy a binding map; `bind` and `register_constructor` copy
+/// the nearest frame on write only when it is shared, leaving ancestors
+/// frozen. A merged
 /// environment additionally retains a fallback parent so both source chains
 /// remain shared. The recursion knot rebinds itself at call time, so frames
 /// only point to ancestors and cannot form an `Rc` cycle. Consequently,
@@ -265,35 +267,51 @@ pub struct ConstructorInfo {
 /// must account for it explicitly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Environment {
+    frame: Rc<Frame>,
+}
+
+/// One environment frame: its own bindings and constructors plus the shared
+/// `parent` and `fallback` environments.
+#[derive(Debug, Clone, PartialEq)]
+struct Frame {
     bindings: HashMap<String, Value>,
     constructors: HashMap<String, ConstructorInfo>,
-    parent: Option<Rc<Environment>>,
-    fallback: Option<Rc<Environment>>,
+    parent: Option<Environment>,
+    fallback: Option<Environment>,
 }
 
 impl Environment {
+    /// Wraps `frame` in a fresh `Rc`.
+    fn from_frame(frame: Frame) -> Self {
+        Environment {
+            frame: Rc::new(frame),
+        }
+    }
+
     #[must_use]
     pub fn new() -> Self {
-        Environment {
+        Self::from_frame(Frame {
             bindings: HashMap::new(),
             constructors: HashMap::new(),
             parent: None,
             fallback: None,
-        }
+        })
     }
 
     pub fn bind(&mut self, name: String, value: Value) {
-        self.bindings.insert(name, value);
+        Rc::make_mut(&mut self.frame).bindings.insert(name, value);
     }
 
     pub fn lookup(&self, name: &str) -> Option<&Value> {
-        self.bindings.get(name).or_else(|| {
-            self.parent
-                .as_deref()
+        self.frame.bindings.get(name).or_else(|| {
+            self.frame
+                .parent
+                .as_ref()
                 .and_then(|parent| parent.lookup(name))
                 .or_else(|| {
-                    self.fallback
-                        .as_deref()
+                    self.frame
+                        .fallback
+                        .as_ref()
                         .and_then(|fallback| fallback.lookup(name))
                 })
         })
@@ -303,36 +321,40 @@ impl Environment {
     pub fn extend(&self, name: String, value: Value) -> Self {
         let mut bindings = HashMap::new();
         bindings.insert(name, value);
-        Self {
+        Self::from_frame(Frame {
             bindings,
             constructors: HashMap::new(),
-            parent: Some(Rc::new(self.clone())),
+            parent: Some(self.clone()),
             fallback: None,
-        }
+        })
     }
 
     #[must_use]
     pub fn merge(&self, other: &Environment) -> Self {
-        Self {
+        Self::from_frame(Frame {
             bindings: HashMap::new(),
             constructors: HashMap::new(),
-            parent: Some(Rc::new(other.clone())),
-            fallback: Some(Rc::new(self.clone())),
-        }
+            parent: Some(other.clone()),
+            fallback: Some(self.clone()),
+        })
     }
 
     pub fn register_constructor(&mut self, name: String, info: ConstructorInfo) {
-        self.constructors.insert(name, info);
+        Rc::make_mut(&mut self.frame)
+            .constructors
+            .insert(name, info);
     }
 
     pub fn lookup_constructor(&self, name: &str) -> Option<&ConstructorInfo> {
-        self.constructors.get(name).or_else(|| {
-            self.parent
-                .as_deref()
+        self.frame.constructors.get(name).or_else(|| {
+            self.frame
+                .parent
+                .as_ref()
                 .and_then(|parent| parent.lookup_constructor(name))
                 .or_else(|| {
-                    self.fallback
-                        .as_deref()
+                    self.frame
+                        .fallback
+                        .as_ref()
                         .and_then(|fallback| fallback.lookup_constructor(name))
                 })
         })
@@ -357,7 +379,7 @@ impl Environment {
         seen: &mut HashSet<String>,
         constructors: &mut Vec<String>,
     ) {
-        for (name, info) in &self.constructors {
+        for (name, info) in &self.frame.constructors {
             if !seen.insert(name.clone()) {
                 continue;
             }
@@ -365,10 +387,10 @@ impl Environment {
                 constructors.push(name.clone());
             }
         }
-        if let Some(parent) = &self.parent {
+        if let Some(parent) = &self.frame.parent {
             parent.collect_constructors_for_type(type_name, seen, constructors);
         }
-        if let Some(fallback) = &self.fallback {
+        if let Some(fallback) = &self.frame.fallback {
             fallback.collect_constructors_for_type(type_name, seen, constructors);
         }
     }
@@ -3025,6 +3047,45 @@ mod tests {
             ..Program::default()
         };
         assert_eq!(eval_program(&program, &env), Ok(Value::Int(15)));
+    }
+
+    #[test]
+    fn extend_shares_the_parent_frame() {
+        let base = Environment::new().extend("x".to_string(), Value::Int(1));
+        let child = base.extend("y".to_string(), Value::Int(2));
+        let parent = child.frame.parent.as_ref().expect("extend sets a parent");
+        assert!(Rc::ptr_eq(&parent.frame, &base.frame));
+        assert_eq!(child.lookup("x"), Some(&Value::Int(1)));
+        assert_eq!(child.lookup("y"), Some(&Value::Int(2)));
+    }
+
+    #[test]
+    fn bind_on_a_shared_environment_copies_on_write() {
+        let original = Environment::new().extend("x".to_string(), Value::Int(1));
+        let mut copy = original.clone();
+        copy.bind("x".to_string(), Value::Int(2));
+        assert_eq!(original.lookup("x"), Some(&Value::Int(1)));
+        assert_eq!(copy.lookup("x"), Some(&Value::Int(2)));
+        assert!(!Rc::ptr_eq(&original.frame, &copy.frame));
+    }
+
+    #[test]
+    fn merge_prefers_parent_then_fallback_and_shares_both() {
+        let own = Environment::new()
+            .extend("a".to_string(), Value::Int(1))
+            .extend("b".to_string(), Value::Int(2));
+        let other = Environment::new().extend("a".to_string(), Value::Int(10));
+        let merged = own.merge(&other);
+        assert_eq!(merged.lookup("a"), Some(&Value::Int(10)));
+        assert_eq!(merged.lookup("b"), Some(&Value::Int(2)));
+        let parent = merged.frame.parent.as_ref().expect("merge sets a parent");
+        let fallback = merged
+            .frame
+            .fallback
+            .as_ref()
+            .expect("merge sets a fallback");
+        assert!(Rc::ptr_eq(&parent.frame, &other.frame));
+        assert!(Rc::ptr_eq(&fallback.frame, &own.frame));
     }
 
     #[test]
