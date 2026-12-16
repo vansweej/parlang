@@ -16,8 +16,11 @@ expression. Strings print in double quotes and Chars in single quotes.
 
 In the tables below, the Output column shows the printed value only where a
 test pins it. A '-' means no test pins the output, so this guide does not
-state it. Excerpts are short and can be partial; they mark pinned results
-with a '-- prints:' comment.
+state it. A parlang listing whose last line is a '-- prints: V' comment is a
+complete program: the test every_doc_prints_claim_holds_on_both_evaluators
+in crates/parlang/tests/examples_execution_tests.rs runs every such listing
+in README.md and docs/*.md on both evaluators and checks that it prints V.
+Listings without such a comment are short excerpts and can be partial.
 
 ## Running the Examples
 
