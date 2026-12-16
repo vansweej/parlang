@@ -52,7 +52,7 @@ has an optional parent and an optional fallback, both shared through Rc.
 | Function | Behaviour |
 |----------|-----------|
 | Environment::new | Empty frame |
-| bind | Mutates the current frame |
+| bind | Mutates the current frame, copying it first only when it is shared |
 | lookup | Bindings, then parent chain, then fallback |
 | extend | New child frame that shares the parent through Rc |
 | merge | The other env becomes the parent, self the fallback |
@@ -60,7 +60,11 @@ has an optional parent and an optional fallback, both shared through Rc.
 | lookup_constructor, get_constructor | Find a constructor by name |
 | get_constructors_for_type | All constructors of one data type |
 
-Extending never copies the parent, so closures capture environments cheaply.
+Every frame lives behind an Rc, so cloning an Environment, extend and merge
+are O(1): they allocate one new frame and share the existing frames instead
+of copying any binding map. bind and register_constructor copy the nearest
+frame on write only when another environment still shares it, so closures
+capture environments cheaply.
 
 ## Evaluating a Program
 
