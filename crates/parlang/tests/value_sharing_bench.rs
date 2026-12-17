@@ -264,6 +264,154 @@ fn ratio_text(previous: usize, current: usize) -> String {
     }
 }
 
+/// The item every `TypecheckShape` repeats: its substitution binds `f` to a
+/// boxed three-argument function type, so copying a substitution that holds
+/// many such bindings allocates once per box.
+const TYPECHECK_ITEM: &str = "(fun f -> 1) (fun a -> fun b -> fun c -> a)";
+
+/// Report sizes of `TypecheckShape::ApplicationSpine`, which opens one parser
+/// nesting level per parameter and must stay below `MAX_PARSE_NESTING`.
+const SPINE_SIZES: [usize; 3] = [100, 200, 400];
+
+/// A type-check-only program of `n` repetitions of `TYPECHECK_ITEM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypecheckShape {
+    /// One tuple of `n` items.
+    WideTuple,
+    /// `n` items joined by `+`.
+    BinopChain,
+    /// One record literal with the fields `f0` up to the `n`th.
+    WideRecord,
+    /// One `match` with `n` integer-literal arms and a wildcard arm.
+    ManyArms,
+    /// A curried lambda of `n` parameters applied to `n` arguments.
+    ApplicationSpine,
+    /// `n` top-level declarations followed by `0`.
+    TopLevelDecls,
+}
+
+impl TypecheckShape {
+    /// The program source of this shape at size `n`.
+    fn source(self, n: usize) -> String {
+        match self {
+            TypecheckShape::WideTuple => format!("({})", vec![TYPECHECK_ITEM; n].join(", ")),
+            TypecheckShape::BinopChain => vec![TYPECHECK_ITEM; n].join(" + "),
+            TypecheckShape::WideRecord => {
+                let fields: Vec<String> =
+                    (0..n).map(|i| format!("f{i}: {TYPECHECK_ITEM}")).collect();
+                format!("{{ {} }}", fields.join(", "))
+            }
+            TypecheckShape::ManyArms => {
+                let arms: Vec<String> = (0..n)
+                    .map(|i| format!(" | {i} -> {TYPECHECK_ITEM}"))
+                    .collect();
+                format!("match 0 with{} | _ -> 0", arms.concat())
+            }
+            TypecheckShape::ApplicationSpine => {
+                let params: Vec<String> = (0..n).map(|i| format!("fun x{i} -> ")).collect();
+                format!("({}0){}", params.concat(), " 1".repeat(n))
+            }
+            TypecheckShape::TopLevelDecls => {
+                let decls: Vec<String> = (0..n)
+                    .map(|i| format!("let v{i} = {TYPECHECK_ITEM};\n"))
+                    .collect();
+                format!("{}0", decls.concat())
+            }
+        }
+    }
+}
+
+/// Allocations made while type checking `shape` at size `n`; parsing runs
+/// before the window opens. Serialised by `MEASURE_LOCK` and run on the
+/// evaluator stack, because the operator chain and the lambda spine nest
+/// `n` deep.
+fn typecheck_allocations(shape: TypecheckShape, n: usize) -> Result<usize, String> {
+    let _lock = MEASURE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    run_on_evaluator_stack(move || -> Result<usize, String> {
+        let program = parlang::parse_program(&shape.source(n))?;
+        reset_peak();
+        let checked = parlang::typecheck_program_typed(&program);
+        let allocations = snapshot().allocations;
+        checked.map_err(|e| format!("{shape:?} at {n}: {e}"))?;
+        Ok(allocations)
+    })
+    .map_err(|e| format!("evaluator stack: {e}"))?
+}
+
+/// The second allocation increment over the first, in hundredths:
+/// `(large - medium) * 100 / (medium - small)`. Constant costs cancel, so a
+/// linear count gives about 200 for doubling sizes and a quadratic one about
+/// 400. An error when the counts do not grow.
+fn increment_ratio_percent(small: usize, medium: usize, large: usize) -> Result<usize, String> {
+    let first = medium
+        .checked_sub(small)
+        .filter(|delta| *delta > 0)
+        .ok_or_else(|| format!("allocations did not grow: {small} -> {medium}"))?;
+    let second = large
+        .checked_sub(medium)
+        .ok_or_else(|| format!("allocations shrank: {medium} -> {large}"))?;
+    second
+        .checked_mul(100)
+        .and_then(|scaled| scaled.checked_div(first))
+        .ok_or_else(|| "increment ratio overflowed".to_string())
+}
+
+/// Type checking composes its substitutions in place and shares one
+/// fresh-variable counter, so the allocation count of a wide tuple and of a
+/// long `+` chain grows linearly: over the sizes 200, 400 and 800 the
+/// second increment must stay under 270 hundredths of the first. Cloning the
+/// accumulated substitution for every item, and rescanning it to
+/// resynchronise the counter, made both quadratic (about 400). Locking and
+/// the evaluator stack are handled inside `typecheck_allocations`.
+#[test]
+fn typecheck_allocation_count_is_linear() -> Result<(), String> {
+    for shape in [TypecheckShape::WideTuple, TypecheckShape::BinopChain] {
+        let small = typecheck_allocations(shape, 200)?;
+        let medium = typecheck_allocations(shape, 400)?;
+        let large = typecheck_allocations(shape, 800)?;
+        let ratio = increment_ratio_percent(small, medium, large)?;
+        assert!(
+            ratio < 270,
+            "{shape:?}: allocations {small} -> {medium} -> {large} (increment ratio {ratio} hundredths)"
+        );
+    }
+    Ok(())
+}
+
+/// Report only: the type-check allocation count of every `TypecheckShape`
+/// with the growth factor from the previous size (`SPINE_SIZES` for
+/// `ApplicationSpine`, `SIZES` otherwise). `ApplicationSpine` and
+/// `TopLevelDecls` stay superlinear until the substitution is shared across
+/// the whole inference, and `ManyArms` also runs the match coverage checker,
+/// so none of them is asserted.
+#[test]
+#[ignore = "type-check allocation report: run with --ignored --nocapture --test-threads=1"]
+fn typecheck_allocation_report() -> Result<(), String> {
+    for shape in [
+        TypecheckShape::WideTuple,
+        TypecheckShape::BinopChain,
+        TypecheckShape::WideRecord,
+        TypecheckShape::ManyArms,
+        TypecheckShape::ApplicationSpine,
+        TypecheckShape::TopLevelDecls,
+    ] {
+        let sizes: &[usize] = if shape == TypecheckShape::ApplicationSpine {
+            &SPINE_SIZES
+        } else {
+            &SIZES
+        };
+        let mut previous: Option<usize> = None;
+        for &n in sizes {
+            let allocations = typecheck_allocations(shape, n)?;
+            let growth =
+                previous.map_or_else(|| "-".to_string(), |before| ratio_text(before, allocations));
+            println!("{shape:?} n={n}: allocations {allocations} (x{growth})");
+            previous = Some(allocations);
+        }
+    }
+    Ok(())
+}
+
 /// Peak evaluation memory grows at most linearly: doubling the input from
 /// 200 to 400 characters must less than triple `peak_eval_bytes` for every
 /// evaluator and workload.
