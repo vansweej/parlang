@@ -1,7 +1,7 @@
 //! Read-back from CEK machine state to Core [`Term`]s.
 
 use crate::eval::{Environment, Value};
-use crate::machine::{Control, Frame};
+use crate::machine::{pending_terms, Control, Frame};
 use crate::term::{Alt, Lit, Term};
 use std::rc::Rc;
 
@@ -160,14 +160,18 @@ fn plug(hole: Term, frame: &Frame) -> Term {
         Frame::IfBranch(then_term, else_term, env) => Term::Con(
             "if".to_string(),
             Vec::new(),
-            vec![
+            Rc::from([
                 hole,
                 subst_env(then_term, env, &mut Vec::new()),
                 subst_env(else_term, env, &mut Vec::new()),
-            ],
+            ]),
         ),
-        Frame::PrimArgs(op, done, rest, env) => plug_args(hole, op, done, rest, env),
-        Frame::ConArgs(name, done, rest, env) => plug_args(hole, name, done, rest, env),
+        Frame::PrimArgs(op, done, args, next, env) => {
+            plug_args(hole, op, done, pending_terms(args, *next), env)
+        }
+        Frame::ConArgs(name, done, args, next, env) => {
+            plug_args(hole, name, done, pending_terms(args, *next), env)
+        }
         Frame::CaseAlts(alts, env) => Term::Case(
             Rc::new(hole),
             alts.iter()
@@ -184,7 +188,7 @@ fn plug_args(hole: Term, name: &str, done: &[Value], rest: &[Term], env: &Enviro
         rest.iter()
             .map(|term| subst_env(term, env, &mut Vec::new())),
     );
-    Term::Con(name.to_string(), Vec::new(), args)
+    Term::Con(name.to_string(), Vec::new(), args.into())
 }
 
 #[cfg(test)]

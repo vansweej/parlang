@@ -85,7 +85,7 @@ pub fn con(name: &str, args: Vec<Term>) -> BuildResult<Term> {
     if name.is_empty() {
         return Err(BuildError::EmptyName);
     }
-    Ok(Term::Con(name.to_string(), Vec::new(), args))
+    Ok(Term::Con(name.to_string(), Vec::new(), args.into()))
 }
 
 /// A constructor application with explicit type arguments (GHC-style).
@@ -96,7 +96,7 @@ pub fn con_at(name: &str, ty_args: Vec<Type>, args: Vec<Term>) -> BuildResult<Te
     if name.is_empty() {
         return Err(BuildError::EmptyName);
     }
-    Ok(Term::Con(name.to_string(), ty_args, args))
+    Ok(Term::Con(name.to_string(), ty_args, args.into()))
 }
 
 /// A type abstraction (erased at runtime): a type binder and a body.
@@ -340,7 +340,7 @@ mod tests {
             Term::Con(
                 "Pair".to_string(),
                 vec![],
-                vec![Term::Lit(Lit::Int(1)), Term::Lit(Lit::Unit)]
+                Rc::from([Term::Lit(Lit::Int(1)), Term::Lit(Lit::Unit)])
             )
         );
         Ok(())

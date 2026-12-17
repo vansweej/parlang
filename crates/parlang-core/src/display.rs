@@ -115,7 +115,7 @@ mod tests {
             Rc::new(Term::Con(
                 "Pair".to_string(),
                 vec![],
-                vec![Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))],
+                Rc::from([Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))]),
             )),
             Rc::new(Term::Var("p".to_string())),
         );
@@ -196,7 +196,7 @@ mod tests {
         let term = Term::Con(
             "Just".to_string(),
             vec![crate::ty::Type::Base(BaseType::Int)],
-            vec![Term::Lit(Lit::Int(1))],
+            Rc::from([Term::Lit(Lit::Int(1))]),
         );
         assert_eq!(term.to_text(), "Just @Int(1)");
     }
@@ -206,7 +206,7 @@ mod tests {
         let term = Term::Con(
             "Pair".to_string(),
             vec![],
-            vec![Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))],
+            Rc::from([Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))]),
         );
         assert_eq!(term.to_text(), "Pair(1, true)");
     }

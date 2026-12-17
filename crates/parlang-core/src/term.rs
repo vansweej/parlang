@@ -90,9 +90,9 @@ pub struct Alt {
 /// A Core term.
 ///
 /// Binders are named (`String`); see the module documentation for the ADR
-/// covering that choice. The child terms of `Lam`, `App`, `Let`, `LetRec`,
-/// `TyLam`, `TyApp` and the `Case` scrutinee are `Rc`-shared, so cloning one
-/// of those nodes does not copy its children.
+/// covering that choice. Every child term is `Rc`-shared, with constructor
+/// arguments and case alternatives as shared slices, so cloning a term
+/// copies only its root node.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Term {
     /// A variable reference by name.
@@ -111,8 +111,8 @@ pub enum Term {
     Lit(Lit),
     /// A constructor application: constructor name, explicit type arguments
     /// (empty for reserved primitives and untyped construction), and ordered
-    /// value arguments.
-    Con(String, Vec<crate::ty::Type>, Vec<Term>),
+    /// value arguments in a shared slice.
+    Con(String, Vec<crate::ty::Type>, Rc<[Term]>),
 
     /// A type abstraction (System-F big lambda): a type binder, the binder's
     /// kind (`Kind::Star` for an ordinary type variable; see

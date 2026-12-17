@@ -502,10 +502,10 @@ mod tests {
         let term = Term::Con(
             "eq".to_string(),
             vec![],
-            vec![
+            Rc::from([
                 Term::Lit(Lit::Float(f64::NAN)),
                 Term::Lit(Lit::Float(f64::NAN)),
-            ],
+            ]),
         );
         assert_eq!(eval(&term, &Environment::new()), Ok(Value::Bool(true)));
     }

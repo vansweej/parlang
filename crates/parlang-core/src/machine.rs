@@ -24,10 +24,14 @@ pub enum Frame {
     LetBody(String, Term, Environment),
     /// Select a conditional branch after evaluating its condition.
     IfBranch(Term, Term, Environment),
-    /// Accumulate primitive arguments left to right.
-    PrimArgs(String, Vec<Value>, Vec<Term>, Environment),
-    /// Accumulate constructor arguments left to right.
-    ConArgs(String, Vec<Value>, Vec<Term>, Environment),
+    /// Accumulate primitive arguments left to right: the operator, the
+    /// values so far, the shared argument terms, and the index of the next
+    /// argument to evaluate.
+    PrimArgs(String, Vec<Value>, Rc<[Term]>, usize, Environment),
+    /// Accumulate constructor arguments left to right: the constructor name,
+    /// the values so far, the shared argument terms, and the index of the
+    /// next argument to evaluate.
+    ConArgs(String, Vec<Value>, Rc<[Term]>, usize, Environment),
     /// Select an alternative after evaluating a case scrutinee.
     CaseAlts(Rc<[Alt]>, Environment),
 }
@@ -117,17 +121,17 @@ impl std::fmt::Display for Frame {
             Self::IfBranch(then_term, else_term, _) => {
                 write!(formatter, "IfBranch({then_term}, {else_term})")
             }
-            Self::PrimArgs(op, done, rest, _) => write!(
+            Self::PrimArgs(op, done, args, next, _) => write!(
                 formatter,
                 "PrimArgs({op}, [{}], [{}])",
                 join_values(done),
-                join_terms(rest)
+                join_terms(pending_terms(args, *next))
             ),
-            Self::ConArgs(name, done, rest, _) => write!(
+            Self::ConArgs(name, done, args, next, _) => write!(
                 formatter,
                 "ConArgs({name}, [{}], [{}])",
                 join_values(done),
-                join_terms(rest)
+                join_terms(pending_terms(args, *next))
             ),
             Self::CaseAlts(alts, _) => write!(formatter, "CaseAlts({} alts)", alts.len()),
         }
@@ -161,6 +165,12 @@ fn join_terms(terms: &[Term]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The argument terms of a `PrimArgs` or `ConArgs` frame that are still
+/// pending: those from index `next` on (empty past the end).
+pub(crate) fn pending_terms(args: &[Term], next: usize) -> &[Term] {
+    args.get(next..).unwrap_or_default()
 }
 
 /// The result of one machine transition.
@@ -259,7 +269,7 @@ impl Machine {
             Term::LetRec(name, ann, value, body) => {
                 self.eval_letrec(name, ann, own(value), own(body))
             }
-            Term::Con(name, _ty_args, args) => self.eval_con(name, args),
+            Term::Con(name, _ty_args, args) => self.eval_con(&name, &args),
             Term::TyLam(_, _, inner) | Term::TyApp(inner, _) => Ok(self.eval_erased(own(inner))),
             Term::Case(scrutinee, alts) => Ok(self.eval_case(own(scrutinee), alts)),
         }
@@ -278,9 +288,11 @@ impl Machine {
             Frame::IfBranch(then_term, else_term, env) => {
                 self.return_if(value, then_term, else_term, env)
             }
-            Frame::PrimArgs(op, done, rest, env) => self.return_prim(value, op, done, rest, env),
-            Frame::ConArgs(name, done, rest, env) => {
-                Ok(self.return_con(value, name, done, rest, env))
+            Frame::PrimArgs(op, done, args, next, env) => {
+                self.return_prim(value, op, done, args, next, env)
+            }
+            Frame::ConArgs(name, done, args, next, env) => {
+                Ok(self.return_con(value, name, done, args, next, env))
             }
             Frame::CaseAlts(alts, env) => self.return_case(value, &alts, env),
         }
@@ -355,10 +367,10 @@ impl Machine {
         Ok(StepOutcome::Continue(StepKind::LetBind))
     }
 
-    /// Dispatches a `Con` node by name. Takes ownership of `args` so that
-    /// argument terms move into frames instead of being deep-cloned.
-    fn eval_con(&mut self, name: String, args: Vec<Term>) -> Result<StepOutcome, EvalError> {
-        match name.as_str() {
+    /// Dispatches a `Con` node by name. The argument terms stay in their
+    /// shared slice: a frame keeps a handle to it and the next index.
+    fn eval_con(&mut self, name: &str, args: &Rc<[Term]>) -> Result<StepOutcome, EvalError> {
+        match name {
             "if" => self.eval_if(args),
             "+" | "-" | "*" | "/" | "<" | "eq" | "$show_len" | "$show_at" | "$show_string" => {
                 self.eval_prim(name, args)
@@ -367,53 +379,58 @@ impl Machine {
         }
     }
 
-    /// Evaluates the condition of `if`, moving both branches into the frame.
-    fn eval_if(&mut self, args: Vec<Term>) -> Result<StepOutcome, EvalError> {
-        let [condition, then_term, else_term]: [Term; 3] = args
-            .try_into()
-            .map_err(|args: Vec<Term>| arity_error(3, args.len()))?;
+    /// Evaluates the condition of `if`; the frame holds both branches.
+    fn eval_if(&mut self, args: &[Term]) -> Result<StepOutcome, EvalError> {
+        let [condition, then_term, else_term] = args else {
+            return Err(arity_error(3, args.len()));
+        };
+        let then_branch = then_term.clone();
+        let else_branch = else_term.clone();
         self.state.kont.push(Frame::IfBranch(
-            then_term,
-            else_term,
+            then_branch,
+            else_branch,
             self.state.env.clone(),
         ));
-        self.state.control = Control::Eval(condition);
+        self.state.control = Control::Eval(condition.clone());
         Ok(StepOutcome::Continue(StepKind::Push))
     }
 
-    /// Evaluates the first operand of a primitive; the remaining operands
-    /// move into the frame in their natural order.
-    fn eval_prim(&mut self, op: String, mut args: Vec<Term>) -> Result<StepOutcome, EvalError> {
-        let expected = prim_arity(&op);
+    /// Evaluates the first operand of a primitive; the frame keeps the
+    /// shared operands and the index of the next one.
+    fn eval_prim(&mut self, op: &str, args: &Rc<[Term]>) -> Result<StepOutcome, EvalError> {
+        let expected = prim_arity(op);
         if args.len() != expected {
             return Err(arity_error(expected, args.len()));
         }
-        let first = args.remove(0);
+        let Some(operand) = args.first() else {
+            return Err(arity_error(expected, 0));
+        };
+        self.state.control = Control::Eval(operand.clone());
         self.state.kont.push(Frame::PrimArgs(
-            op,
+            op.to_string(),
             Vec::with_capacity(expected),
-            args,
+            Rc::clone(args),
+            1,
             self.state.env.clone(),
         ));
-        self.state.control = Control::Eval(first);
         Ok(StepOutcome::Continue(StepKind::Push))
     }
 
-    /// Evaluates the first field of a constructor; the remaining fields move
-    /// into the frame in their natural order.
-    fn eval_constructor(&mut self, name: String, mut args: Vec<Term>) -> StepOutcome {
-        if args.is_empty() {
+    /// Evaluates the first field of a constructor; the frame keeps the
+    /// shared fields and the index of the next one.
+    fn eval_constructor(&mut self, name: &str, args: &Rc<[Term]>) -> StepOutcome {
+        let Some(field) = args.first() else {
             self.state.control = Control::Return(Value::con(name, Vec::new()));
             return StepOutcome::Continue(StepKind::Construct);
-        }
-        let first = args.remove(0);
+        };
+        self.state.control = Control::Eval(field.clone());
         self.state.kont.push(Frame::ConArgs(
-            name,
-            Vec::with_capacity(args.len() + 1),
-            args,
+            name.to_string(),
+            Vec::with_capacity(args.len()),
+            Rc::clone(args),
+            1,
             self.state.env.clone(),
         ));
-        self.state.control = Control::Eval(first);
         StepOutcome::Continue(StepKind::Push)
     }
 
@@ -503,47 +520,51 @@ impl Machine {
         Ok(StepOutcome::Continue(StepKind::Branch))
     }
 
+    /// Records `value`, then evaluates the argument at index `next`, or
+    /// applies the primitive once every argument has a value.
     fn return_prim(
         &mut self,
         value: Value,
         op: String,
         mut done: Vec<Value>,
-        mut rest: Vec<Term>,
+        args: Rc<[Term]>,
+        next: usize,
         env: Environment,
     ) -> Result<StepOutcome, EvalError> {
         done.push(value);
-        if rest.is_empty() {
+        let Some(operand) = args.get(next).cloned() else {
             self.state.control = Control::Return(apply_prim(&op, &done)?);
             return Ok(StepOutcome::Continue(StepKind::Delta));
-        }
-        let next = rest.remove(0);
+        };
         self.state
             .kont
-            .push(Frame::PrimArgs(op, done, rest, env.clone()));
+            .push(Frame::PrimArgs(op, done, args, next + 1, env.clone()));
         self.state.env = env;
-        self.state.control = Control::Eval(next);
+        self.state.control = Control::Eval(operand);
         Ok(StepOutcome::Continue(StepKind::Push))
     }
 
+    /// Records `value`, then evaluates the field at index `next`, or builds
+    /// the constructor value once every field has a value.
     fn return_con(
         &mut self,
         value: Value,
         name: String,
         mut done: Vec<Value>,
-        mut rest: Vec<Term>,
+        args: Rc<[Term]>,
+        next: usize,
         env: Environment,
     ) -> StepOutcome {
         done.push(value);
-        if rest.is_empty() {
+        let Some(field) = args.get(next).cloned() else {
             self.state.control = Control::Return(Value::con(name, done));
             return StepOutcome::Continue(StepKind::Construct);
-        }
-        let next = rest.remove(0);
+        };
         self.state
             .kont
-            .push(Frame::ConArgs(name, done, rest, env.clone()));
+            .push(Frame::ConArgs(name, done, args, next + 1, env.clone()));
         self.state.env = env;
-        self.state.control = Control::Eval(next);
+        self.state.control = Control::Eval(field);
         StepOutcome::Continue(StepKind::Push)
     }
 
@@ -959,14 +980,14 @@ mod tests {
     use crate::base_type::BaseType;
     use crate::builder::{app, base_ty, con, fun_ty, int, lam, letrec, var};
 
-    /// An `if` with two arguments reports the arity error unchanged after
-    /// `eval_if` switched to consuming its argument vector.
+    /// An `if` with two arguments reports the arity error unchanged now that
+    /// `eval_if` borrows its shared argument slice.
     #[test]
     fn if_with_two_arguments_is_an_arity_error() {
         let term = Term::Con(
             "if".to_string(),
             Vec::new(),
-            vec![Term::Lit(Lit::Bool(true)), Term::Lit(Lit::Int(1))],
+            Rc::from([Term::Lit(Lit::Bool(true)), Term::Lit(Lit::Int(1))]),
         );
         let result = run(&term, &Environment::new(), None);
         assert!(

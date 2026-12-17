@@ -39,20 +39,15 @@ const PAD_SMALL: usize = 1;
 /// `+` chain stays far below the parser nesting limit.
 const PAD_LARGE: usize = 128;
 
-/// Lower bound, in hundredths, on the Core `PaddedLarge` over `PaddedSmall`
-/// allocation ratio at the same `n`. The Core machine copies the body of a
-/// recursive function on every call (about 2 allocations per padding term
-/// per call, near 860 hundredths at `n = 200`), so the ratio grows with the
-/// padding; this proves the measurement sees that copy.
-const PADDED_MIN_RATIO: usize = 150;
-
 /// Upper bound, in hundredths, on the `PaddedLarge` over `PaddedSmall`
-/// allocation ratio of an evaluator that shares function bodies across
-/// calls. The surface evaluator copies a `rec` body once, when it builds
-/// the recursive closure, and shares it on every saturated call: the
-/// padding adds about 2 allocations per padding term in total (near 105
-/// hundredths at `n = 200`), not per call. Only partial application still
-/// copies a residual body per call, and this workload never does it.
+/// allocation ratio at the same `n`, on both evaluators. Both share function
+/// bodies across calls: Core terms share their children through `Rc`, and
+/// the surface evaluator copies a `rec` body once, when it builds the
+/// recursive closure, and shares it on every saturated call. The padding
+/// therefore adds a constant, not a per-call cost (Core near 100, surface
+/// near 105 hundredths at `n = 200`; Core was near 860 while it copied the
+/// body on every call). Only surface partial application still copies a
+/// residual body per call, and this workload never does it.
 const PADDED_MAX_RATIO: usize = 120;
 
 /// Curried two-parameter recursion whose result is `n`. The inner `fun`
@@ -648,17 +643,15 @@ fn surface_body_size_allocation_ratio_is_flat() -> Result<(), String> {
     Ok(())
 }
 
-/// Core body-size detector: the Core machine copies the body of a recursive
-/// function on every call (`apply_rec_closure`), so `PaddedLarge` over
-/// `PaddedSmall` allocations must exceed `PADDED_MIN_RATIO` hundredths;
-/// this proves the measurement sees the copy. The padding sits inline in
-/// `Con` arguments, so copying the shared `if` node still copies it;
-/// sharing `Con` arguments flips this test to an upper bound.
+/// Core body-size bound: Core terms share their children, so entering a
+/// closure body copies one node at most, and `PaddedLarge` over
+/// `PaddedSmall` allocations must stay below `PADDED_MAX_RATIO` hundredths.
+/// While every call copied the body, this ratio was near 860 hundredths.
 #[test]
-fn body_size_allocation_ratio_detects_body_clone() -> Result<(), String> {
+fn core_body_size_allocation_ratio_is_flat() -> Result<(), String> {
     let ratio = body_size_ratio(Evaluator::Core)?;
     assert!(
-        ratio > PADDED_MIN_RATIO,
+        ratio < PADDED_MAX_RATIO,
         "Core body size: PaddedLarge over PaddedSmall allocation ratio {ratio} hundredths"
     );
     Ok(())
