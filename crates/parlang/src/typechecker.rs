@@ -28,18 +28,21 @@ pub struct TypeEnv {
     /// Fresh type-variable counter, shared by every clone like `wanted`, so
     /// a variable issued inside a cloned environment is never issued again.
     next_var: Rc<Cell<usize>>,
-    type_aliases: HashMap<String, Type>,
+    /// The six tables from here to `methods` change rarely: they are
+    /// `Rc`-shared and copied on write with `Rc::make_mut`, so cloning an
+    /// environment copies only `bindings`.
+    type_aliases: Rc<HashMap<String, Type>>,
     /// Constructor information: maps constructor name to its type info
-    constructors: HashMap<String, ConstructorInfo>,
+    constructors: Rc<HashMap<String, ConstructorInfo>>,
     /// Declared data types: maps type name to its parameter kinds
-    data_kinds: HashMap<String, Vec<parlang_core::Kind>>,
+    data_kinds: Rc<HashMap<String, Vec<parlang_core::Kind>>>,
     /// Instances per class name: the built-in `Eq` instances, then user
     /// instances in declaration order.
-    instances: HashMap<String, Vec<InstanceInfo>>,
+    instances: Rc<HashMap<String, Vec<InstanceInfo>>>,
     /// Declared classes by name, seeded with the built-in `Eq`.
-    classes: HashMap<String, ClassInfo>,
+    classes: Rc<HashMap<String, ClassInfo>>,
     /// Class methods by name, with their owning class and constrained scheme.
-    methods: HashMap<String, MethodInfo>,
+    methods: Rc<HashMap<String, MethodInfo>>,
     /// Class methods referenced by name, shared by every clone like `wanted`.
     method_uses: MethodUses,
     /// Wanted class constraints not yet discharged or generalized, shared by
@@ -105,12 +108,12 @@ impl TypeEnv {
         TypeEnv {
             bindings: HashMap::new(),
             next_var: Rc::default(),
-            type_aliases: HashMap::from([(ORDERING.to_string(), ordering_type())]),
-            constructors: builtin_constructors(),
-            data_kinds: HashMap::from([(ORDERING.to_string(), Vec::new())]),
-            instances: builtin_instances(),
-            classes,
-            methods,
+            type_aliases: Rc::new(HashMap::from([(ORDERING.to_string(), ordering_type())])),
+            constructors: Rc::new(builtin_constructors()),
+            data_kinds: Rc::new(HashMap::from([(ORDERING.to_string(), Vec::new())])),
+            instances: Rc::new(builtin_instances()),
+            classes: Rc::new(classes),
+            methods: Rc::new(methods),
             method_uses: Rc::default(),
             wanted: Rc::default(),
             strings: crate::ast::StringNames::default(),
@@ -122,7 +125,7 @@ impl TypeEnv {
     pub fn fresh_var(&mut self) -> Type {
         let index = self.next_var.get();
         self.next_var.set(index.saturating_add(1));
-        
+
         Type::Var(TypeVar(index))
     }
 
@@ -477,7 +480,7 @@ impl TypeEnv {
 
     /// Define a type alias
     pub fn define_type_alias(&mut self, name: String, ty: Type) {
-        self.type_aliases.insert(name, ty);
+        Rc::make_mut(&mut self.type_aliases).insert(name, ty);
     }
 
     /// Resolve a type alias by name
@@ -487,7 +490,7 @@ impl TypeEnv {
 
     /// Register a constructor for a sum type
     pub fn register_constructor(&mut self, constructor_name: String, info: ConstructorInfo) {
-        self.constructors.insert(constructor_name, info);
+        Rc::make_mut(&mut self.constructors).insert(constructor_name, info);
     }
 
     /// Constructors of the sum type `type_name` with their arities, sorted by name.
@@ -509,7 +512,7 @@ impl TypeEnv {
 
     /// Record the parameter kinds of the data type `name`.
     pub fn define_data_kinds(&mut self, name: String, kinds: Vec<parlang_core::Kind>) {
-        self.data_kinds.insert(name, kinds);
+        Rc::make_mut(&mut self.data_kinds).insert(name, kinds);
     }
 
     /// Parameter kinds of the declared data type `name`, if any.
@@ -758,7 +761,7 @@ fn refresh_show_method(env: &mut TypeEnv) {
     let owner = if user_show { None } else { string_owner(env) };
     refresh_show_list_instance(env, owner);
     if user_show {
-        env.methods.remove(SHOW_ALIAS);
+        Rc::make_mut(&mut env.methods).remove(SHOW_ALIAS);
         return;
     }
     let methods = if let Some(scheme) = env.string_type().map(show_method_scheme) {
@@ -766,15 +769,17 @@ fn refresh_show_method(env: &mut TypeEnv) {
             class: SHOW_CLASS.to_string(),
             scheme: scheme.clone(),
         };
-        env.methods.insert(SHOW_ALIAS.to_string(), info.clone());
-        env.methods.insert(SHOW_METHOD.to_string(), info);
+        let table = Rc::make_mut(&mut env.methods);
+        table.insert(SHOW_ALIAS.to_string(), info.clone());
+        table.insert(SHOW_METHOD.to_string(), info);
         vec![(SHOW_METHOD.to_string(), scheme)]
     } else {
-        env.methods.remove(SHOW_METHOD);
-        env.methods.remove(SHOW_ALIAS);
+        let table = Rc::make_mut(&mut env.methods);
+        table.remove(SHOW_METHOD);
+        table.remove(SHOW_ALIAS);
         Vec::new()
     };
-    if let Some(class) = env.classes.get_mut(SHOW_CLASS) {
+    if let Some(class) = Rc::make_mut(&mut env.classes).get_mut(SHOW_CLASS) {
         class.methods = methods;
     }
 }
@@ -804,14 +809,17 @@ fn refresh_show_list_instance(env: &mut TypeEnv, owner: Option<String>) {
         return;
     }
     let previous = env.show_list.take().map(|name| show_list_head(&name));
-    if let (Some(head), Some(instances)) = (previous, env.instances.get_mut(SHOW_CLASS)) {
+    let shown = Rc::make_mut(&mut env.instances).get_mut(SHOW_CLASS);
+    if let (Some(head), Some(instances)) = (previous, shown) {
         instances.retain(|instance| instance.head != head);
     }
     let Some(owner) = owner else {
         return;
     };
     let head = show_list_head(&owner);
-    let instances = env.instances.entry(SHOW_CLASS.to_string()).or_default();
+    let instances = Rc::make_mut(&mut env.instances)
+        .entry(SHOW_CLASS.to_string())
+        .or_default();
     let overlaps = instances.iter().any(|other| {
         match_instance_head(&other.head, &head).is_some()
             || match_instance_head(&head, &other.head).is_some()
@@ -3119,7 +3127,7 @@ fn check_class_decl(
             class: name.to_string(),
             scheme: scheme.clone(),
         };
-        program_env.methods.insert(method.clone(), info);
+        Rc::make_mut(&mut program_env.methods).insert(method.clone(), info);
     }
     let class = ClassInfo {
         param: param.to_string(),
@@ -3127,7 +3135,7 @@ fn check_class_decl(
         methods: schemes.clone(),
         superclasses: supers.clone(),
     };
-    program_env.classes.insert(name.to_string(), class);
+    Rc::make_mut(&mut program_env.classes).insert(name.to_string(), class);
     Ok(TypedDecl::Class {
         name: name.to_string(),
         param: param.to_string(),
@@ -3504,8 +3512,7 @@ fn check_instance_decl(
         head: head_ty.clone(),
         context: constraints.clone(),
     };
-    program_env
-        .instances
+    Rc::make_mut(&mut program_env.instances)
         .entry(class.to_string())
         .or_default()
         .push(registered);
@@ -5053,7 +5060,7 @@ mod tests {
             head: list_of(Type::Var(elem.clone())),
             context: vec![eq_of(Type::Var(elem))],
         };
-        env.instances
+        std::rc::Rc::make_mut(&mut env.instances)
             .entry("Eq".to_string())
             .or_default()
             .push(instance);
