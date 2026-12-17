@@ -5,7 +5,7 @@ use crate::typed_ast::{
     TypedProgram,
 };
 use crate::types::{Constraint, Type, TypeScheme, TypeVar};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -25,19 +25,24 @@ pub struct ConstructorInfo {
 #[derive(Debug, Clone)]
 pub struct TypeEnv {
     bindings: HashMap<String, TypeScheme>,
-    next_var: usize,
-    type_aliases: HashMap<String, Type>,
+    /// Fresh type-variable counter, shared by every clone like `wanted`, so
+    /// a variable issued inside a cloned environment is never issued again.
+    next_var: Rc<Cell<usize>>,
+    /// The six tables from here to `methods` change rarely: they are
+    /// `Rc`-shared and copied on write with `Rc::make_mut`, so cloning an
+    /// environment copies only `bindings`.
+    type_aliases: Rc<HashMap<String, Type>>,
     /// Constructor information: maps constructor name to its type info
-    constructors: HashMap<String, ConstructorInfo>,
+    constructors: Rc<HashMap<String, ConstructorInfo>>,
     /// Declared data types: maps type name to its parameter kinds
-    data_kinds: HashMap<String, Vec<parlang_core::Kind>>,
+    data_kinds: Rc<HashMap<String, Vec<parlang_core::Kind>>>,
     /// Instances per class name: the built-in `Eq` instances, then user
     /// instances in declaration order.
-    instances: HashMap<String, Vec<InstanceInfo>>,
+    instances: Rc<HashMap<String, Vec<InstanceInfo>>>,
     /// Declared classes by name, seeded with the built-in `Eq`.
-    classes: HashMap<String, ClassInfo>,
+    classes: Rc<HashMap<String, ClassInfo>>,
     /// Class methods by name, with their owning class and constrained scheme.
-    methods: HashMap<String, MethodInfo>,
+    methods: Rc<HashMap<String, MethodInfo>>,
     /// Class methods referenced by name, shared by every clone like `wanted`.
     method_uses: MethodUses,
     /// Wanted class constraints not yet discharged or generalized, shared by
@@ -102,13 +107,13 @@ impl TypeEnv {
         let (classes, methods) = builtin_classes();
         TypeEnv {
             bindings: HashMap::new(),
-            next_var: 0,
-            type_aliases: HashMap::from([(ORDERING.to_string(), ordering_type())]),
-            constructors: builtin_constructors(),
-            data_kinds: HashMap::from([(ORDERING.to_string(), Vec::new())]),
-            instances: builtin_instances(),
-            classes,
-            methods,
+            next_var: Rc::default(),
+            type_aliases: Rc::new(HashMap::from([(ORDERING.to_string(), ordering_type())])),
+            constructors: Rc::new(builtin_constructors()),
+            data_kinds: Rc::new(HashMap::from([(ORDERING.to_string(), Vec::new())])),
+            instances: Rc::new(builtin_instances()),
+            classes: Rc::new(classes),
+            methods: Rc::new(methods),
             method_uses: Rc::default(),
             wanted: Rc::default(),
             strings: crate::ast::StringNames::default(),
@@ -118,14 +123,16 @@ impl TypeEnv {
 
     /// Generate a fresh type variable
     pub fn fresh_var(&mut self) -> Type {
-        let var = Type::Var(TypeVar(self.next_var));
-        self.next_var += 1;
-        var
+        let index = self.next_var.get();
+        self.next_var.set(index.saturating_add(1));
+
+        Type::Var(TypeVar(index))
     }
 
     /// Advance the fresh-variable counter past an existing type variable.
     fn advance_past(&mut self, var: &TypeVar) {
-        self.next_var = self.next_var.max(var.0.saturating_add(1));
+        self.next_var
+            .set(self.next_var.get().max(var.0.saturating_add(1)));
     }
 
     /// Look up a variable and instantiate its type scheme
@@ -261,6 +268,11 @@ impl TypeEnv {
 
     /// Bind a variable to a type scheme
     pub fn bind(&mut self, name: String, scheme: TypeScheme) {
+        // A scheme built by another environment may mention variables this
+        // counter has not issued yet; never issue them afresh.
+        for var in free_type_vars(&scheme.ty) {
+            self.advance_past(&var);
+        }
         self.bindings.insert(name, scheme);
     }
 
@@ -468,7 +480,7 @@ impl TypeEnv {
 
     /// Define a type alias
     pub fn define_type_alias(&mut self, name: String, ty: Type) {
-        self.type_aliases.insert(name, ty);
+        Rc::make_mut(&mut self.type_aliases).insert(name, ty);
     }
 
     /// Resolve a type alias by name
@@ -478,7 +490,7 @@ impl TypeEnv {
 
     /// Register a constructor for a sum type
     pub fn register_constructor(&mut self, constructor_name: String, info: ConstructorInfo) {
-        self.constructors.insert(constructor_name, info);
+        Rc::make_mut(&mut self.constructors).insert(constructor_name, info);
     }
 
     /// Constructors of the sum type `type_name` with their arities, sorted by name.
@@ -500,7 +512,7 @@ impl TypeEnv {
 
     /// Record the parameter kinds of the data type `name`.
     pub fn define_data_kinds(&mut self, name: String, kinds: Vec<parlang_core::Kind>) {
-        self.data_kinds.insert(name, kinds);
+        Rc::make_mut(&mut self.data_kinds).insert(name, kinds);
     }
 
     /// Parameter kinds of the declared data type `name`, if any.
@@ -749,7 +761,7 @@ fn refresh_show_method(env: &mut TypeEnv) {
     let owner = if user_show { None } else { string_owner(env) };
     refresh_show_list_instance(env, owner);
     if user_show {
-        env.methods.remove(SHOW_ALIAS);
+        Rc::make_mut(&mut env.methods).remove(SHOW_ALIAS);
         return;
     }
     let methods = if let Some(scheme) = env.string_type().map(show_method_scheme) {
@@ -757,15 +769,17 @@ fn refresh_show_method(env: &mut TypeEnv) {
             class: SHOW_CLASS.to_string(),
             scheme: scheme.clone(),
         };
-        env.methods.insert(SHOW_ALIAS.to_string(), info.clone());
-        env.methods.insert(SHOW_METHOD.to_string(), info);
+        let table = Rc::make_mut(&mut env.methods);
+        table.insert(SHOW_ALIAS.to_string(), info.clone());
+        table.insert(SHOW_METHOD.to_string(), info);
         vec![(SHOW_METHOD.to_string(), scheme)]
     } else {
-        env.methods.remove(SHOW_METHOD);
-        env.methods.remove(SHOW_ALIAS);
+        let table = Rc::make_mut(&mut env.methods);
+        table.remove(SHOW_METHOD);
+        table.remove(SHOW_ALIAS);
         Vec::new()
     };
-    if let Some(class) = env.classes.get_mut(SHOW_CLASS) {
+    if let Some(class) = Rc::make_mut(&mut env.classes).get_mut(SHOW_CLASS) {
         class.methods = methods;
     }
 }
@@ -795,14 +809,17 @@ fn refresh_show_list_instance(env: &mut TypeEnv, owner: Option<String>) {
         return;
     }
     let previous = env.show_list.take().map(|name| show_list_head(&name));
-    if let (Some(head), Some(instances)) = (previous, env.instances.get_mut(SHOW_CLASS)) {
+    let shown = Rc::make_mut(&mut env.instances).get_mut(SHOW_CLASS);
+    if let (Some(head), Some(instances)) = (previous, shown) {
         instances.retain(|instance| instance.head != head);
     }
     let Some(owner) = owner else {
         return;
     };
     let head = show_list_head(&owner);
-    let instances = env.instances.entry(SHOW_CLASS.to_string()).or_default();
+    let instances = Rc::make_mut(&mut env.instances)
+        .entry(SHOW_CLASS.to_string())
+        .or_default();
     let overlaps = instances.iter().any(|other| {
         match_instance_head(&other.head, &head).is_some()
             || match_instance_head(&head, &other.head).is_some()
@@ -1410,7 +1427,7 @@ fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError> {
             let r1_subst = apply_subst(&s1, r1);
             let r2_subst = apply_subst(&s1, r2);
             let s2 = unify(&r1_subst, &r2_subst)?;
-            Ok(compose_subst(&s2, &s1))
+            Ok(compose_owned(s2, s1))
         }
 
         (Type::Record(fields1), Type::Record(fields2)) => {
@@ -1427,7 +1444,7 @@ fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError> {
                         let ty1 = apply_subst(&subst, ty1);
                         let ty2 = apply_subst(&subst, ty2);
                         let s = unify(&ty1, &ty2)?;
-                        subst = compose_subst(&s, &subst);
+                        compose_subst_into(s, &mut subst);
                     }
                     None => {
                         return Err(TypeError::RecordFieldMismatch);
@@ -1465,7 +1482,7 @@ fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError> {
                 let left_elem = apply_subst(&subst, left_elem);
                 let right_elem = apply_subst(&subst, right_elem);
                 let s = unify(&left_elem, &right_elem)?;
-                subst = compose_subst(&s, &subst);
+                compose_subst_into(s, &mut subst);
             }
             Ok(subst)
         }
@@ -1485,7 +1502,7 @@ fn unify_pairwise(left: &[Type], right: &[Type]) -> Result<Substitution, TypeErr
             &apply_subst(&subst, left_ty),
             &apply_subst(&subst, right_ty),
         )?;
-        subst = compose_subst(&s, &subst);
+        compose_subst_into(s, &mut subst);
     }
     Ok(subst)
 }
@@ -1525,7 +1542,7 @@ fn unify_var_app(
     let left: Vec<Type> = args.iter().map(|arg| apply_subst(&bound, arg)).collect();
     let right: Vec<Type> = suffix.iter().map(|arg| apply_subst(&bound, arg)).collect();
     let rest = unify_pairwise(&left, &right)?;
-    Ok(compose_subst(&rest, &bound))
+    Ok(compose_owned(rest, bound))
 }
 
 /// Bind a type variable to a type
@@ -1546,10 +1563,12 @@ fn bind_var(var: TypeVar, ty: Type) -> Result<Substitution, TypeError> {
     Ok(subst)
 }
 
-/// Compose `s1` onto `acc` in place, equivalent to `compose_subst(&s1, acc)`
-/// without cloning `acc`. When `acc` is empty, `s1` is moved in without
-/// re-applying it to its own values: `apply_subst` follows variable chains,
-/// so every later lookup resolves identically.
+/// Compose `s1` onto `acc` in place: every binding of `s1`, applied to `s1`,
+/// overrides `acc`, and `acc` is never cloned. When `acc` is empty, `s1` is
+/// moved in without re-applying it to its own values. Invariant: readers
+/// resolve through `apply_subst`, which follows chains, and a key is never
+/// re-bound to a different type within one inference, so every later lookup
+/// resolves identically.
 fn compose_subst_into(s1: Substitution, acc: &mut Substitution) {
     if acc.is_empty() {
         *acc = s1;
@@ -1560,13 +1579,11 @@ fn compose_subst_into(s1: Substitution, acc: &mut Substitution) {
     }
 }
 
-/// Compose two substitutions
-fn compose_subst(s1: &Substitution, s2: &Substitution) -> Substitution {
-    let mut result = s2.clone();
-    for (var, ty) in s1 {
-        result.insert(var.clone(), apply_subst(s1, ty));
-    }
-    result
+/// Compose `later` after `earlier`, consuming both: `earlier` becomes the
+/// accumulator of `compose_subst_into`, so neither map is cloned.
+fn compose_owned(later: Substitution, mut earlier: Substitution) -> Substitution {
+    compose_subst_into(later, &mut earlier);
+    earlier
 }
 
 /// Apply substitution to type environment
@@ -1813,20 +1830,20 @@ fn resolve_annotation_with_vars(
 fn infer_arith_binop(
     left_ty: Type,
     right_ty: &Type,
-    s1: &Substitution,
-    s2: &Substitution,
+    s1: Substitution,
+    s2: Substitution,
 ) -> Result<(Type, Substitution), TypeError> {
     // Arithmetic operations work on Int and Float
     // Check if left type is Int or Float
     match &left_ty {
         Type::Int => {
             let s3 = unify(right_ty, &Type::Int)?;
-            let subst = compose_subst(&s3, &compose_subst(s2, s1));
+            let subst = compose_owned(s3, compose_owned(s2, s1));
             Ok((Type::Int, subst))
         }
         Type::Float => {
             let s3 = unify(right_ty, &Type::Float)?;
-            let subst = compose_subst(&s3, &compose_subst(s2, s1));
+            let subst = compose_owned(s3, compose_owned(s2, s1));
             Ok((Type::Float, subst))
         }
         Type::Var(_) => {
@@ -1837,13 +1854,13 @@ fn infer_arith_binop(
             // Now check if unified type is Int or Float
             match &unified_ty {
                 Type::Int | Type::Float => {
-                    let subst = compose_subst(&s3, &compose_subst(s2, s1));
+                    let subst = compose_owned(s3, compose_owned(s2, s1));
                     Ok((unified_ty, subst))
                 }
                 Type::Var(_) => {
                     // Still a type variable, default to Int for arithmetic operations
                     let s4 = unify(&unified_ty, &Type::Int)?;
-                    let subst = compose_subst(&s4, &compose_subst(&s3, &compose_subst(s2, s1)));
+                    let subst = compose_owned(s4, compose_owned(s3, compose_owned(s2, s1)));
                     Ok((Type::Int, subst))
                 }
                 _ => Err(TypeError::UnificationError(
@@ -1864,14 +1881,13 @@ fn infer_arith_binop(
 /// operand defaults to `Int`, and any other operand type is an error.
 fn infer_neg(operand: &Expr, env: &mut TypeEnv) -> Result<(TypedExpr, Substitution), TypeError> {
     let (operand_typed, s1) = infer_typed(operand, env)?;
-    advance_next_var_from_inference(env, &operand_typed.ty, &s1);
     let operand_ty = apply_subst(&s1, &operand_typed.ty);
     let (result_ty, subst) = match operand_ty {
         Type::Int => (Type::Int, s1),
         Type::Float => (Type::Float, s1),
         Type::Var(_) => {
             let s2 = unify(&operand_ty, &Type::Int)?;
-            (Type::Int, compose_subst(&s2, &s1))
+            (Type::Int, compose_owned(s2, s1))
         }
         other => {
             return Err(TypeError::UnificationError(
@@ -1896,18 +1912,15 @@ fn infer_binop(
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let (left_typed, s1) = infer_typed(left, env)?;
-    advance_next_var_from_inference(env, &left_typed.ty, &s1);
     let mut env1 = env.clone();
     apply_subst_env(&s1, &mut env1);
 
     let (right_typed, s2) = infer_typed(right, &mut env1)?;
-    advance_next_var_from_inference(&mut env1, &right_typed.ty, &s2);
-    env.next_var = env.next_var.max(env1.next_var);
     let left_ty = apply_subst(&s2, &left_typed.ty);
 
     let (result_ty, subst) = match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-            infer_arith_binop(left_ty, &right_typed.ty, &s1, &s2)?
+            infer_arith_binop(left_ty, &right_typed.ty, s1, s2)?
         }
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Neq => {
             // `==` and `!=` need an `Eq` instance and `< <= > >=` an `Ord`
@@ -1918,7 +1931,7 @@ fn infer_binop(
                 "Ord"
             };
             let s3 = unify(&left_ty, &right_typed.ty)?;
-            let subst = compose_subst(&s3, &compose_subst(&s2, &s1));
+            let subst = compose_owned(s3, compose_owned(s2, s1));
             env.want(Constraint {
                 class: class.to_string(),
                 args: vec![apply_subst(&subst, &left_ty)],
@@ -1947,12 +1960,11 @@ fn infer_let(
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let mark = env.wanted_mark();
     let (value_typed, s1) = infer_typed(value, env)?;
-    advance_next_var_from_inference(env, &value_typed.ty, &s1);
 
     if let Some(ty_ann) = ty_ann_opt {
         let annotated_ty = resolve_type_annotation(ty_ann, env)?;
         let s_ann = unify(&value_typed.ty, &annotated_ty)?;
-        let s1 = compose_subst(&s_ann, &s1);
+        let s1 = compose_owned(s_ann, s1);
 
         let mut env1 = env.clone();
         apply_subst_env(&s1, &mut env1);
@@ -1963,10 +1975,7 @@ fn infer_let(
         env1.bind(name.to_string(), scheme.clone());
 
         let (body_typed, s2) = infer_typed(body, &mut env1)?;
-        advance_next_var_from_inference(&mut env1, &body_typed.ty, &s2);
-        env.next_var = env.next_var.max(env1.next_var);
-
-        let subst = compose_subst(&s2, &s1);
+        let subst = compose_owned(s2, s1);
         let ty = body_typed.ty.clone();
         Ok((
             TypedExpr {
@@ -1991,10 +2000,7 @@ fn infer_let(
         env1.bind(name.to_string(), scheme.clone());
 
         let (body_typed, s2) = infer_typed(body, &mut env1)?;
-        advance_next_var_from_inference(&mut env1, &body_typed.ty, &s2);
-        env.next_var = env.next_var.max(env1.next_var);
-
-        let subst = compose_subst(&s2, &s1);
+        let subst = compose_owned(s2, s1);
         let ty = body_typed.ty.clone();
         Ok((
             TypedExpr {
@@ -2076,8 +2082,8 @@ fn infer_tuple_proj(
 
 /// Whether a constructor argument can be inferred directly in the caller's
 /// environment without a clone: integer and character literals are pure
-/// leaves, and a nested constructor application leaves `next_var` past
-/// every variable in its result, so no counter resync scan is needed.
+/// leaves, and a nested constructor application applies the same rule to
+/// its own arguments; fresh variables come from the shared counter.
 fn is_direct_constructor_arg(arg: &Expr) -> bool {
     matches!(arg, Expr::Constructor(..) | Expr::Char(_) | Expr::Int(_))
 }
@@ -2113,10 +2119,7 @@ fn infer_constructor(
             } else {
                 let mut cloned_env = env.clone();
                 apply_subst_env(&subst, &mut cloned_env);
-                let (typed_arg, s) = infer_typed(arg, &mut cloned_env)?;
-                advance_next_var_from_inference(&mut cloned_env, &typed_arg.ty, &s);
-                env.next_var = env.next_var.max(cloned_env.next_var);
-                (typed_arg, s)
+                infer_typed(arg, &mut cloned_env)?
             };
             compose_subst_into(s, &mut subst);
             arg_types.push(typed_arg.ty.clone());
@@ -2137,7 +2140,7 @@ fn infer_constructor(
         for (arg_ty, expected_annotation) in arg_types.iter().zip(&info.payload_types) {
             let expected_ty = type_annotation_to_type(expected_annotation, &type_param_map, env);
             // Resolve both sides under the running substitution first: a bare
-            // template would let `compose_subst` overwrite an earlier binding
+            // template would let `compose_subst_into` overwrite an earlier binding
             // of the same type parameter variable, which is unsound.
             let s = unify(
                 &apply_subst(&subst, arg_ty),
@@ -2190,7 +2193,7 @@ fn infer_pattern_record(
                 };
                 let field_ty = apply_subst(&subst, field_ty);
                 let (typed_sub, s) = infer_pattern(sub_pattern, &field_ty, env, bindings)?;
-                subst = compose_subst(&s, &subst);
+                compose_subst_into(s, &mut subst);
                 typed_fields.push((field_name.clone(), typed_sub));
             }
             Ok((
@@ -2239,7 +2242,7 @@ fn infer_pattern_constructor(
             let payload = type_annotation_to_type(annotation, &type_param_map, env);
             let payload = apply_subst(&subst, &payload);
             let (typed_sub, s) = infer_pattern(sub_pattern, &payload, env, bindings)?;
-            subst = compose_subst(&s, &subst);
+            compose_subst_into(s, &mut subst);
             items.push(typed_sub);
         }
         let kind = TypedPatternKind::Constructor(name.to_string(), items);
@@ -2325,7 +2328,7 @@ fn infer_pattern(
             for (sub_pattern, fresh_ty) in patterns.iter().zip(&fresh) {
                 let fresh_ty = apply_subst(&subst, fresh_ty);
                 let (typed_sub, s) = infer_pattern(sub_pattern, &fresh_ty, env, bindings)?;
-                subst = compose_subst(&s, &subst);
+                compose_subst_into(s, &mut subst);
                 items.push(typed_sub);
             }
             let kind = TypedPatternKind::Tuple(items);
@@ -2369,7 +2372,6 @@ fn infer_match(
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let (scrut_typed, s0) = infer_typed(scrutinee, env)?;
-    advance_next_var_from_inference(env, &scrut_typed.ty, &s0);
 
     let result_ty = env.fresh_var();
     let mut subst = s0;
@@ -2379,24 +2381,22 @@ fn infer_match(
         let expected = apply_subst(&subst, &scrut_typed.ty);
         let mut bindings: Vec<(String, Type)> = Vec::new();
         let (arm_pattern, pattern_subst) = infer_pattern(pattern, &expected, env, &mut bindings)?;
-        subst = compose_subst(&pattern_subst, &subst);
+        compose_subst_into(pattern_subst, &mut subst);
 
         let mut arm_env = env.clone();
         apply_subst_env(&subst, &mut arm_env);
         for (name, ty) in &bindings {
-            arm_env = arm_env.extend(name.clone(), apply_subst(&subst, ty));
+            arm_env.bind(name.clone(), TypeScheme::mono(apply_subst(&subst, ty)));
         }
 
         let (body_typed, body_subst) = infer_typed(body, &mut arm_env)?;
-        advance_next_var_from_inference(&mut arm_env, &body_typed.ty, &body_subst);
-        env.next_var = env.next_var.max(arm_env.next_var);
-        subst = compose_subst(&body_subst, &subst);
+        compose_subst_into(body_subst, &mut subst);
 
         let arm_subst = unify(
             &apply_subst(&subst, &result_ty),
             &apply_subst(&subst, &body_typed.ty),
         )?;
-        subst = compose_subst(&arm_subst, &subst);
+        compose_subst_into(arm_subst, &mut subst);
 
         typed_arms.push(TypedMatchArm {
             pattern: arm_pattern,
@@ -2440,9 +2440,7 @@ fn infer_tuple(
         let mut element_env = env.clone();
         apply_subst_env(&subst, &mut element_env);
         let (element_typed, element_subst) = infer_typed(element, &mut element_env)?;
-        advance_next_var_from_inference(&mut element_env, &element_typed.ty, &element_subst);
-        env.next_var = env.next_var.max(element_env.next_var);
-        subst = compose_subst(&element_subst, &subst);
+        compose_subst_into(element_subst, &mut subst);
         typed_elems.push(element_typed);
     }
 
@@ -2470,29 +2468,23 @@ fn infer_if(
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let (cond_typed, s1) = infer_typed(cond, env)?;
     let s2 = unify(&cond_typed.ty, &Type::Bool)?;
-    advance_next_var_from_inference(env, &cond_typed.ty, &s1);
 
     let mut env1 = env.clone();
-    apply_subst_env(&compose_subst(&s2, &s1), &mut env1);
+    let cond_subst = compose_owned(s2, s1);
+    apply_subst_env(&cond_subst, &mut env1);
 
     let (then_typed, s3) = infer_typed(then_br, &mut env1)?;
-    advance_next_var_from_inference(&mut env1, &then_typed.ty, &s3);
 
     let mut env2 = env1.clone();
     apply_subst_env(&s3, &mut env2);
 
     let (else_typed, s4) = infer_typed(else_br, &mut env2)?;
-    advance_next_var_from_inference(&mut env2, &else_typed.ty, &s4);
-    env.next_var = env.next_var.max(env2.next_var);
 
     let then_ty = apply_subst(&s4, &then_typed.ty);
     let s5 = unify(&then_ty, &else_typed.ty)?;
 
     let result_ty = apply_subst(&s5, &then_ty);
-    let subst = compose_subst(
-        &s5,
-        &compose_subst(&s4, &compose_subst(&s3, &compose_subst(&s2, &s1))),
-    );
+    let subst = compose_owned(s5, compose_owned(s4, compose_owned(s3, cond_subst)));
 
     Ok((
         TypedExpr {
@@ -2515,18 +2507,14 @@ fn infer_app(
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let (func_typed, s1) = infer_typed(func, env)?;
-    advance_next_var_from_inference(env, &func_typed.ty, &s1);
 
     let mut env1 = env.clone();
     apply_subst_env(&s1, &mut env1);
 
     let (arg_typed, s2) = infer_typed(arg, &mut env1)?;
-    advance_next_var_from_inference(&mut env1, &arg_typed.ty, &s2);
-    env.next_var = env.next_var.max(env1.next_var);
 
     let func_ty = apply_subst(&s2, &func_typed.ty);
     let result_ty = env1.fresh_var();
-    env.next_var = env.next_var.max(env1.next_var);
 
     let s3 = unify(
         &func_ty,
@@ -2534,7 +2522,7 @@ fn infer_app(
     )?;
 
     let result_ty = apply_subst(&s3, &result_ty);
-    let subst = compose_subst(&s3, &compose_subst(&s2, &s1));
+    let subst = compose_owned(s3, compose_owned(s2, s1));
 
     Ok((
         TypedExpr {
@@ -2562,8 +2550,6 @@ fn infer_rec(
     let mut extended_env = env.extend(name.to_string(), rec_ty.clone());
 
     let (body_typed, subst) = infer_typed(body, &mut extended_env)?;
-    advance_next_var_from_inference(&mut extended_env, &body_typed.ty, &subst);
-    env.next_var = env.next_var.max(extended_env.next_var);
 
     // The body type should be the same as the recursive function type
     // (after applying the substitution from inferring the body)
@@ -2571,7 +2557,7 @@ fn infer_rec(
     let s2 = unify(&rec_ty, &body_typed.ty)?;
 
     let final_ty = apply_subst(&s2, &body_typed.ty);
-    let final_subst = compose_subst(&s2, &subst);
+    let final_subst = compose_owned(s2, subst);
 
     Ok((
         TypedExpr {
@@ -2597,11 +2583,9 @@ fn infer_fun(
     };
 
     let mut env1 = env.clone();
-    env1 = env1.extend(param.to_string(), param_ty.clone());
+    env1.bind(param.to_string(), TypeScheme::mono(param_ty.clone()));
 
     let (body_typed, s1) = infer_typed(body, &mut env1)?;
-    advance_next_var_from_inference(&mut env1, &body_typed.ty, &s1);
-    env.next_var = env.next_var.max(env1.next_var);
     let param_ty = apply_subst(&s1, &param_ty);
 
     let fun_ty = Type::Fun(Box::new(param_ty), Box::new(body_typed.ty.clone()));
@@ -2627,8 +2611,8 @@ fn infer_record(
     for (name, expr) in fields {
         let (expr_typed, s) = infer_typed(expr, env)?;
         let ty = apply_subst(&subst, &expr_typed.ty);
-        subst = compose_subst(&s, &subst);
         apply_subst_env(&s, env);
+        compose_subst_into(s, &mut subst);
         field_types.insert(name.clone(), ty);
         typed_fields.push((name.clone(), expr_typed));
     }
@@ -2708,8 +2692,6 @@ fn infer_type_alias(
     new_env.define_type_alias(name.to_string(), ty);
 
     let (body_typed, subst) = infer_typed(body, &mut new_env)?;
-    advance_next_var_from_inference(&mut new_env, &body_typed.ty, &subst);
-    env.next_var = env.next_var.max(new_env.next_var);
 
     let ty = body_typed.ty.clone();
     Ok((
@@ -3062,23 +3044,6 @@ pub fn typecheck(expr: &Expr) -> Result<Type, TypeError> {
     Ok(typecheck_typed(expr)?.ty)
 }
 
-/// Synchronise a cloned environment's fresh-variable counter with an inference result.
-///
-/// Several inference helpers recurse through cloned `TypeEnv`s. Their fresh variables
-/// must not be re-issued by a sibling inference branch that starts from the original
-/// environment.
-fn advance_next_var_from_inference(env: &mut TypeEnv, ty: &Type, subst: &Substitution) {
-    for var in free_type_vars(ty) {
-        env.advance_past(&var);
-    }
-    for (var, replacement) in subst {
-        env.advance_past(var);
-        for replacement_var in free_type_vars(replacement) {
-            env.advance_past(&replacement_var);
-        }
-    }
-}
-
 /// Infer, annotation-check, generalize, and bind one top-level `let` into
 /// `program_env`, returning the resolved typed value and its scheme.
 fn infer_decl_let(
@@ -3090,11 +3055,10 @@ fn infer_decl_let(
     let mark = program_env.wanted_mark();
     let (typed_value, mut subst) = infer_typed(value, program_env)?;
     let value_ty = typed_value.ty.clone();
-    advance_next_var_from_inference(program_env, &value_ty, &subst);
     if let Some(ty_ann) = ty_ann {
         let annotated_ty = resolve_type_annotation(ty_ann, program_env)?;
         let annotation_subst = unify(&value_ty, &annotated_ty)?;
-        subst = compose_subst(&annotation_subst, &subst);
+        compose_subst_into(annotation_subst, &mut subst);
     }
     apply_subst_env(&subst, program_env);
     let resolved_value = resolve_typed(&subst, &typed_value);
@@ -3140,7 +3104,7 @@ fn check_class_decl(
     }
     let param_kind = crate::kind_check::infer_class_param_kind(program_env, param, methods)?;
     let supers = resolve_superclasses(param, &param_kind, superclasses, program_env)?;
-    let param_var = TypeVar(program_env.next_var);
+    let param_var = TypeVar(program_env.next_var.get());
     program_env.advance_past(&param_var);
     let mut schemes: Vec<(String, TypeScheme)> = Vec::with_capacity(methods.len());
     for (method, sig) in methods {
@@ -3163,7 +3127,7 @@ fn check_class_decl(
             class: name.to_string(),
             scheme: scheme.clone(),
         };
-        program_env.methods.insert(method.clone(), info);
+        Rc::make_mut(&mut program_env.methods).insert(method.clone(), info);
     }
     let class = ClassInfo {
         param: param.to_string(),
@@ -3171,7 +3135,7 @@ fn check_class_decl(
         methods: schemes.clone(),
         superclasses: supers.clone(),
     };
-    program_env.classes.insert(name.to_string(), class);
+    Rc::make_mut(&mut program_env.classes).insert(name.to_string(), class);
     Ok(TypedDecl::Class {
         name: name.to_string(),
         param: param.to_string(),
@@ -3277,7 +3241,7 @@ fn check_instance_head(
         if names.contains_key(var_name) {
             return Err(invalid());
         }
-        let var = TypeVar(env.next_var);
+        let var = TypeVar(env.next_var.get());
         env.advance_past(&var);
         names.insert(var_name.clone(), Type::Var(var.clone()));
         vars.push(var);
@@ -3452,7 +3416,7 @@ fn check_instance_method(
     if let Some((param, others)) = scheme.vars.split_first() {
         signature.insert(param.clone(), instance.head.clone());
         for var in others {
-            let fresh = TypeVar(env.next_var);
+            let fresh = TypeVar(env.next_var.get());
             env.advance_past(&fresh);
             signature.insert(var.clone(), Type::Var(fresh.clone()));
             rigid.push(fresh);
@@ -3461,10 +3425,9 @@ fn check_instance_method(
     let expected = apply_subst(&signature, &scheme.ty);
     let mark = env.wanted_mark();
     let (typed, body_subst) = infer_typed(body, env)?;
-    advance_next_var_from_inference(env, &typed.ty, &body_subst);
     let inferred = apply_subst(&body_subst, &typed.ty);
     let expected_subst = unify(&inferred, &expected)?;
-    let solution = compose_subst(&expected_subst, &body_subst);
+    let solution = compose_owned(expected_subst, body_subst);
     let free_in_env = env.free_vars();
     let images = check_rigid_images(instance, method, &rigid, &solution, &free_in_env)?;
     let givens: Vec<Constraint> = instance
@@ -3549,8 +3512,7 @@ fn check_instance_decl(
         head: head_ty.clone(),
         context: constraints.clone(),
     };
-    program_env
-        .instances
+    Rc::make_mut(&mut program_env.instances)
         .entry(class.to_string())
         .or_default()
         .push(registered);
@@ -3765,7 +3727,8 @@ pub fn typecheck_program_typed(program: &Program) -> Result<TypedProgram, TypeEr
 /// # Errors
 ///
 /// Returns a `TypeError` if a declaration or the trailing body fails to type-check.
-/// The supplied environment is unchanged on error.
+/// On error the bindings and tables of the supplied environment are
+/// unchanged; only its shared fresh-variable counter may have advanced.
 pub fn typecheck_program_with_env(program: &Program, env: &mut TypeEnv) -> Result<Type, TypeError> {
     Ok(typecheck_program_typed_with_env(program, env)?.ty)
 }
@@ -3817,7 +3780,8 @@ fn define_program_data_kinds(
 /// # Errors
 ///
 /// Returns a `TypeError` if a declaration or the trailing body fails to type-check.
-/// The supplied environment is unchanged on error.
+/// On error the bindings and tables of the supplied environment are
+/// unchanged; only its shared fresh-variable counter may have advanced.
 pub fn typecheck_program_typed_with_env(
     program: &Program,
     env: &mut TypeEnv,
@@ -3842,7 +3806,8 @@ pub fn typecheck_program_typed_with_env(
 /// body type without a `Show` instance (any type mentioning a function),
 /// `NoStringType` when the program has no string type, and
 /// `AmbiguousConstraint` for a residual constraint that blocks defaulting.
-/// The supplied environment is unchanged on error.
+/// On error the bindings and tables of the supplied environment are
+/// unchanged; only its shared fresh-variable counter may have advanced.
 pub fn typecheck_program_output_with_env(
     program: &Program,
     env: &mut TypeEnv,
@@ -4445,9 +4410,10 @@ mod tests {
     #[test]
     fn test_typed_hidden_let_var_not_reissued() {
         // `(fun z -> 1 + (let f = fun x -> 2 in 3)) true`
-        // Without the infer_binop next_var sync, the hidden `fun x -> 2` param var
-        // is reissued as the app's result var and then bound to Int by the root
-        // subst, corrupting the inner let-value function's parameter type.
+        // Without a fresh-variable counter shared by every env clone, the hidden
+        // `fun x -> 2` param var is reissued as the app's result var and then bound
+        // to Int by the root subst, corrupting the inner let-value function's
+        // parameter type.
         use crate::typed_ast::TypedExprKind as K;
         let typed = check_typed("(fun z -> 1 + (let f = fun x -> 2 in 3)) true").unwrap();
         let K::App(func, _arg) = &typed.kind else {
@@ -5094,7 +5060,7 @@ mod tests {
             head: list_of(Type::Var(elem.clone())),
             context: vec![eq_of(Type::Var(elem))],
         };
-        env.instances
+        std::rc::Rc::make_mut(&mut env.instances)
             .entry("Eq".to_string())
             .or_default()
             .push(instance);
