@@ -1410,7 +1410,7 @@ fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError> {
             let r1_subst = apply_subst(&s1, r1);
             let r2_subst = apply_subst(&s1, r2);
             let s2 = unify(&r1_subst, &r2_subst)?;
-            Ok(compose_subst(&s2, &s1))
+            Ok(compose_owned(s2, s1))
         }
 
         (Type::Record(fields1), Type::Record(fields2)) => {
@@ -1427,7 +1427,7 @@ fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError> {
                         let ty1 = apply_subst(&subst, ty1);
                         let ty2 = apply_subst(&subst, ty2);
                         let s = unify(&ty1, &ty2)?;
-                        subst = compose_subst(&s, &subst);
+                        compose_subst_into(s, &mut subst);
                     }
                     None => {
                         return Err(TypeError::RecordFieldMismatch);
@@ -1465,7 +1465,7 @@ fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError> {
                 let left_elem = apply_subst(&subst, left_elem);
                 let right_elem = apply_subst(&subst, right_elem);
                 let s = unify(&left_elem, &right_elem)?;
-                subst = compose_subst(&s, &subst);
+                compose_subst_into(s, &mut subst);
             }
             Ok(subst)
         }
@@ -1485,7 +1485,7 @@ fn unify_pairwise(left: &[Type], right: &[Type]) -> Result<Substitution, TypeErr
             &apply_subst(&subst, left_ty),
             &apply_subst(&subst, right_ty),
         )?;
-        subst = compose_subst(&s, &subst);
+        compose_subst_into(s, &mut subst);
     }
     Ok(subst)
 }
@@ -1525,7 +1525,7 @@ fn unify_var_app(
     let left: Vec<Type> = args.iter().map(|arg| apply_subst(&bound, arg)).collect();
     let right: Vec<Type> = suffix.iter().map(|arg| apply_subst(&bound, arg)).collect();
     let rest = unify_pairwise(&left, &right)?;
-    Ok(compose_subst(&rest, &bound))
+    Ok(compose_owned(rest, bound))
 }
 
 /// Bind a type variable to a type
@@ -1546,10 +1546,12 @@ fn bind_var(var: TypeVar, ty: Type) -> Result<Substitution, TypeError> {
     Ok(subst)
 }
 
-/// Compose `s1` onto `acc` in place, equivalent to `compose_subst(&s1, acc)`
-/// without cloning `acc`. When `acc` is empty, `s1` is moved in without
-/// re-applying it to its own values: `apply_subst` follows variable chains,
-/// so every later lookup resolves identically.
+/// Compose `s1` onto `acc` in place: every binding of `s1`, applied to `s1`,
+/// overrides `acc`, and `acc` is never cloned. When `acc` is empty, `s1` is
+/// moved in without re-applying it to its own values. Invariant: readers
+/// resolve through `apply_subst`, which follows chains, and a key is never
+/// re-bound to a different type within one inference, so every later lookup
+/// resolves identically.
 fn compose_subst_into(s1: Substitution, acc: &mut Substitution) {
     if acc.is_empty() {
         *acc = s1;
@@ -1560,13 +1562,11 @@ fn compose_subst_into(s1: Substitution, acc: &mut Substitution) {
     }
 }
 
-/// Compose two substitutions
-fn compose_subst(s1: &Substitution, s2: &Substitution) -> Substitution {
-    let mut result = s2.clone();
-    for (var, ty) in s1 {
-        result.insert(var.clone(), apply_subst(s1, ty));
-    }
-    result
+/// Compose `later` after `earlier`, consuming both: `earlier` becomes the
+/// accumulator of `compose_subst_into`, so neither map is cloned.
+fn compose_owned(later: Substitution, mut earlier: Substitution) -> Substitution {
+    compose_subst_into(later, &mut earlier);
+    earlier
 }
 
 /// Apply substitution to type environment
@@ -1813,20 +1813,20 @@ fn resolve_annotation_with_vars(
 fn infer_arith_binop(
     left_ty: Type,
     right_ty: &Type,
-    s1: &Substitution,
-    s2: &Substitution,
+    s1: Substitution,
+    s2: Substitution,
 ) -> Result<(Type, Substitution), TypeError> {
     // Arithmetic operations work on Int and Float
     // Check if left type is Int or Float
     match &left_ty {
         Type::Int => {
             let s3 = unify(right_ty, &Type::Int)?;
-            let subst = compose_subst(&s3, &compose_subst(s2, s1));
+            let subst = compose_owned(s3, compose_owned(s2, s1));
             Ok((Type::Int, subst))
         }
         Type::Float => {
             let s3 = unify(right_ty, &Type::Float)?;
-            let subst = compose_subst(&s3, &compose_subst(s2, s1));
+            let subst = compose_owned(s3, compose_owned(s2, s1));
             Ok((Type::Float, subst))
         }
         Type::Var(_) => {
@@ -1837,13 +1837,13 @@ fn infer_arith_binop(
             // Now check if unified type is Int or Float
             match &unified_ty {
                 Type::Int | Type::Float => {
-                    let subst = compose_subst(&s3, &compose_subst(s2, s1));
+                    let subst = compose_owned(s3, compose_owned(s2, s1));
                     Ok((unified_ty, subst))
                 }
                 Type::Var(_) => {
                     // Still a type variable, default to Int for arithmetic operations
                     let s4 = unify(&unified_ty, &Type::Int)?;
-                    let subst = compose_subst(&s4, &compose_subst(&s3, &compose_subst(s2, s1)));
+                    let subst = compose_owned(s4, compose_owned(s3, compose_owned(s2, s1)));
                     Ok((Type::Int, subst))
                 }
                 _ => Err(TypeError::UnificationError(
@@ -1871,7 +1871,7 @@ fn infer_neg(operand: &Expr, env: &mut TypeEnv) -> Result<(TypedExpr, Substituti
         Type::Float => (Type::Float, s1),
         Type::Var(_) => {
             let s2 = unify(&operand_ty, &Type::Int)?;
-            (Type::Int, compose_subst(&s2, &s1))
+            (Type::Int, compose_owned(s2, s1))
         }
         other => {
             return Err(TypeError::UnificationError(
@@ -1907,7 +1907,7 @@ fn infer_binop(
 
     let (result_ty, subst) = match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-            infer_arith_binop(left_ty, &right_typed.ty, &s1, &s2)?
+            infer_arith_binop(left_ty, &right_typed.ty, s1, s2)?
         }
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Neq => {
             // `==` and `!=` need an `Eq` instance and `< <= > >=` an `Ord`
@@ -1918,7 +1918,7 @@ fn infer_binop(
                 "Ord"
             };
             let s3 = unify(&left_ty, &right_typed.ty)?;
-            let subst = compose_subst(&s3, &compose_subst(&s2, &s1));
+            let subst = compose_owned(s3, compose_owned(s2, s1));
             env.want(Constraint {
                 class: class.to_string(),
                 args: vec![apply_subst(&subst, &left_ty)],
@@ -1952,7 +1952,7 @@ fn infer_let(
     if let Some(ty_ann) = ty_ann_opt {
         let annotated_ty = resolve_type_annotation(ty_ann, env)?;
         let s_ann = unify(&value_typed.ty, &annotated_ty)?;
-        let s1 = compose_subst(&s_ann, &s1);
+        let s1 = compose_owned(s_ann, s1);
 
         let mut env1 = env.clone();
         apply_subst_env(&s1, &mut env1);
@@ -1966,7 +1966,7 @@ fn infer_let(
         advance_next_var_from_inference(&mut env1, &body_typed.ty, &s2);
         env.next_var = env.next_var.max(env1.next_var);
 
-        let subst = compose_subst(&s2, &s1);
+        let subst = compose_owned(s2, s1);
         let ty = body_typed.ty.clone();
         Ok((
             TypedExpr {
@@ -1994,7 +1994,7 @@ fn infer_let(
         advance_next_var_from_inference(&mut env1, &body_typed.ty, &s2);
         env.next_var = env.next_var.max(env1.next_var);
 
-        let subst = compose_subst(&s2, &s1);
+        let subst = compose_owned(s2, s1);
         let ty = body_typed.ty.clone();
         Ok((
             TypedExpr {
@@ -2137,7 +2137,7 @@ fn infer_constructor(
         for (arg_ty, expected_annotation) in arg_types.iter().zip(&info.payload_types) {
             let expected_ty = type_annotation_to_type(expected_annotation, &type_param_map, env);
             // Resolve both sides under the running substitution first: a bare
-            // template would let `compose_subst` overwrite an earlier binding
+            // template would let `compose_subst_into` overwrite an earlier binding
             // of the same type parameter variable, which is unsound.
             let s = unify(
                 &apply_subst(&subst, arg_ty),
@@ -2190,7 +2190,7 @@ fn infer_pattern_record(
                 };
                 let field_ty = apply_subst(&subst, field_ty);
                 let (typed_sub, s) = infer_pattern(sub_pattern, &field_ty, env, bindings)?;
-                subst = compose_subst(&s, &subst);
+                compose_subst_into(s, &mut subst);
                 typed_fields.push((field_name.clone(), typed_sub));
             }
             Ok((
@@ -2239,7 +2239,7 @@ fn infer_pattern_constructor(
             let payload = type_annotation_to_type(annotation, &type_param_map, env);
             let payload = apply_subst(&subst, &payload);
             let (typed_sub, s) = infer_pattern(sub_pattern, &payload, env, bindings)?;
-            subst = compose_subst(&s, &subst);
+            compose_subst_into(s, &mut subst);
             items.push(typed_sub);
         }
         let kind = TypedPatternKind::Constructor(name.to_string(), items);
@@ -2325,7 +2325,7 @@ fn infer_pattern(
             for (sub_pattern, fresh_ty) in patterns.iter().zip(&fresh) {
                 let fresh_ty = apply_subst(&subst, fresh_ty);
                 let (typed_sub, s) = infer_pattern(sub_pattern, &fresh_ty, env, bindings)?;
-                subst = compose_subst(&s, &subst);
+                compose_subst_into(s, &mut subst);
                 items.push(typed_sub);
             }
             let kind = TypedPatternKind::Tuple(items);
@@ -2379,7 +2379,7 @@ fn infer_match(
         let expected = apply_subst(&subst, &scrut_typed.ty);
         let mut bindings: Vec<(String, Type)> = Vec::new();
         let (arm_pattern, pattern_subst) = infer_pattern(pattern, &expected, env, &mut bindings)?;
-        subst = compose_subst(&pattern_subst, &subst);
+        compose_subst_into(pattern_subst, &mut subst);
 
         let mut arm_env = env.clone();
         apply_subst_env(&subst, &mut arm_env);
@@ -2390,13 +2390,13 @@ fn infer_match(
         let (body_typed, body_subst) = infer_typed(body, &mut arm_env)?;
         advance_next_var_from_inference(&mut arm_env, &body_typed.ty, &body_subst);
         env.next_var = env.next_var.max(arm_env.next_var);
-        subst = compose_subst(&body_subst, &subst);
+        compose_subst_into(body_subst, &mut subst);
 
         let arm_subst = unify(
             &apply_subst(&subst, &result_ty),
             &apply_subst(&subst, &body_typed.ty),
         )?;
-        subst = compose_subst(&arm_subst, &subst);
+        compose_subst_into(arm_subst, &mut subst);
 
         typed_arms.push(TypedMatchArm {
             pattern: arm_pattern,
@@ -2442,7 +2442,7 @@ fn infer_tuple(
         let (element_typed, element_subst) = infer_typed(element, &mut element_env)?;
         advance_next_var_from_inference(&mut element_env, &element_typed.ty, &element_subst);
         env.next_var = env.next_var.max(element_env.next_var);
-        subst = compose_subst(&element_subst, &subst);
+        compose_subst_into(element_subst, &mut subst);
         typed_elems.push(element_typed);
     }
 
@@ -2473,7 +2473,8 @@ fn infer_if(
     advance_next_var_from_inference(env, &cond_typed.ty, &s1);
 
     let mut env1 = env.clone();
-    apply_subst_env(&compose_subst(&s2, &s1), &mut env1);
+    let cond_subst = compose_owned(s2, s1);
+    apply_subst_env(&cond_subst, &mut env1);
 
     let (then_typed, s3) = infer_typed(then_br, &mut env1)?;
     advance_next_var_from_inference(&mut env1, &then_typed.ty, &s3);
@@ -2489,10 +2490,7 @@ fn infer_if(
     let s5 = unify(&then_ty, &else_typed.ty)?;
 
     let result_ty = apply_subst(&s5, &then_ty);
-    let subst = compose_subst(
-        &s5,
-        &compose_subst(&s4, &compose_subst(&s3, &compose_subst(&s2, &s1))),
-    );
+    let subst = compose_owned(s5, compose_owned(s4, compose_owned(s3, cond_subst)));
 
     Ok((
         TypedExpr {
@@ -2534,7 +2532,7 @@ fn infer_app(
     )?;
 
     let result_ty = apply_subst(&s3, &result_ty);
-    let subst = compose_subst(&s3, &compose_subst(&s2, &s1));
+    let subst = compose_owned(s3, compose_owned(s2, s1));
 
     Ok((
         TypedExpr {
@@ -2571,7 +2569,7 @@ fn infer_rec(
     let s2 = unify(&rec_ty, &body_typed.ty)?;
 
     let final_ty = apply_subst(&s2, &body_typed.ty);
-    let final_subst = compose_subst(&s2, &subst);
+    let final_subst = compose_owned(s2, subst);
 
     Ok((
         TypedExpr {
@@ -2627,8 +2625,8 @@ fn infer_record(
     for (name, expr) in fields {
         let (expr_typed, s) = infer_typed(expr, env)?;
         let ty = apply_subst(&subst, &expr_typed.ty);
-        subst = compose_subst(&s, &subst);
         apply_subst_env(&s, env);
+        compose_subst_into(s, &mut subst);
         field_types.insert(name.clone(), ty);
         typed_fields.push((name.clone(), expr_typed));
     }
@@ -3094,7 +3092,7 @@ fn infer_decl_let(
     if let Some(ty_ann) = ty_ann {
         let annotated_ty = resolve_type_annotation(ty_ann, program_env)?;
         let annotation_subst = unify(&value_ty, &annotated_ty)?;
-        subst = compose_subst(&annotation_subst, &subst);
+        compose_subst_into(annotation_subst, &mut subst);
     }
     apply_subst_env(&subst, program_env);
     let resolved_value = resolve_typed(&subst, &typed_value);
@@ -3464,7 +3462,7 @@ fn check_instance_method(
     advance_next_var_from_inference(env, &typed.ty, &body_subst);
     let inferred = apply_subst(&body_subst, &typed.ty);
     let expected_subst = unify(&inferred, &expected)?;
-    let solution = compose_subst(&expected_subst, &body_subst);
+    let solution = compose_owned(expected_subst, body_subst);
     let free_in_env = env.free_vars();
     let images = check_rigid_images(instance, method, &rigid, &solution, &free_in_env)?;
     let givens: Vec<Constraint> = instance
