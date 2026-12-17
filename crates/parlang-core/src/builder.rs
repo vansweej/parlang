@@ -139,14 +139,14 @@ pub fn alt(con: &str, binders: &[&str], body: Term) -> BuildResult<Alt> {
     Ok(Alt {
         con: con.to_string(),
         binders: binders.iter().map(|b| (*b).to_string()).collect(),
-        body,
+        body: Rc::new(body),
     })
 }
 
 /// A `Case` tag-switch over `scrutinee` with the given alternatives.
 #[must_use]
 pub fn case_(scrutinee: Term, alts: Vec<Alt>) -> Term {
-    Term::Case(Rc::new(scrutinee), alts)
+    Term::Case(Rc::new(scrutinee), alts.into())
 }
 
 /// An integer literal.

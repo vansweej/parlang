@@ -129,7 +129,7 @@ fn subst_alt(alt: &Alt, env: &Environment, shadowed: &mut Vec<String>) -> Alt {
     Alt {
         con: alt.con.clone(),
         binders: alt.binders.clone(),
-        body: subst_under_binders(&alt.body, env, shadowed, &alt.binders),
+        body: Rc::new(subst_under_binders(&alt.body, env, shadowed, &alt.binders)),
     }
 }
 

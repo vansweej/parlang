@@ -56,7 +56,7 @@ fn emit(term: &Term, ids: &mut NodeIdGenerator, out: &mut String) -> String {
         let _ = writeln!(out, "  {id} -> {child_id};");
     }
     if let Term::Case(_, alts) = term {
-        for alt in alts {
+        for alt in alts.iter() {
             emit_alt(alt, id.as_str(), ids, out);
         }
     }
@@ -165,11 +165,11 @@ mod tests {
     fn case_dumps_alt_nodes() {
         let term = Term::Case(
             Rc::new(Term::Var("s".to_string())),
-            vec![Alt {
+            Rc::from([Alt {
                 con: "Nil".to_string(),
                 binders: vec![],
-                body: Term::Lit(Lit::Int(0)),
-            }],
+                body: Rc::new(Term::Lit(Lit::Int(0))),
+            }]),
         );
         let dot = core_to_dot(&term);
         assert!(

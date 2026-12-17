@@ -651,8 +651,9 @@ fn surface_body_size_allocation_ratio_is_flat() -> Result<(), String> {
 /// Core body-size detector: the Core machine copies the body of a recursive
 /// function on every call (`apply_rec_closure`), so `PaddedLarge` over
 /// `PaddedSmall` allocations must exceed `PADDED_MIN_RATIO` hundredths;
-/// this proves the measurement sees the copy. Sharing Core terms flips it
-/// to an upper bound.
+/// this proves the measurement sees the copy. The padding sits inline in
+/// `Con` arguments, so copying the shared `if` node still copies it;
+/// sharing `Con` arguments flips this test to an upper bound.
 #[test]
 fn body_size_allocation_ratio_detects_body_clone() -> Result<(), String> {
     let ratio = body_size_ratio(Evaluator::Core)?;

@@ -29,7 +29,7 @@ pub enum Frame {
     /// Accumulate constructor arguments left to right.
     ConArgs(String, Vec<Value>, Vec<Term>, Environment),
     /// Select an alternative after evaluating a case scrutinee.
-    CaseAlts(Vec<Alt>, Environment),
+    CaseAlts(Rc<[Alt]>, Environment),
 }
 
 /// A complete CEK machine state.
@@ -282,7 +282,7 @@ impl Machine {
             Frame::ConArgs(name, done, rest, env) => {
                 Ok(self.return_con(value, name, done, rest, env))
             }
-            Frame::CaseAlts(alts, env) => self.return_case(value, alts, env),
+            Frame::CaseAlts(alts, env) => self.return_case(value, &alts, env),
         }
     }
 
@@ -422,7 +422,7 @@ impl Machine {
         StepOutcome::Continue(StepKind::Erase)
     }
 
-    fn eval_case(&mut self, scrutinee: Term, alts: Vec<Alt>) -> StepOutcome {
+    fn eval_case(&mut self, scrutinee: Term, alts: Rc<[Alt]>) -> StepOutcome {
         self.state
             .kont
             .push(Frame::CaseAlts(alts, self.state.env.clone()));
@@ -550,7 +550,7 @@ impl Machine {
     fn return_case(
         &mut self,
         value: Value,
-        alts: Vec<Alt>,
+        alts: &[Alt],
         env: Environment,
     ) -> Result<StepOutcome, EvalError> {
         let Value::Con(name, args) = value else {
@@ -559,7 +559,7 @@ impl Machine {
                 found: value_kind(&value).to_string(),
             });
         };
-        let Some(alt) = alts.into_iter().find(|alt| alt.con == name) else {
+        let Some(alt) = alts.iter().find(|alt| alt.con == name) else {
             return Err(EvalError::NoMatchingAlt(name));
         };
         if alt.binders.len() != args.len() {
@@ -573,7 +573,7 @@ impl Machine {
             call_env = call_env.extend(binder, arg);
         }
         self.state.env = call_env;
-        self.state.control = Control::Eval(alt.body);
+        self.state.control = Control::Eval(own(Rc::clone(&alt.body)));
         Ok(StepOutcome::Continue(StepKind::CaseSelect))
     }
 }

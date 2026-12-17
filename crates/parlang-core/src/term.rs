@@ -82,8 +82,9 @@ pub struct Alt {
     pub con: String,
     /// Positional binder names, one per constructor field.
     pub binders: Vec<String>,
-    /// The body evaluated when this alternative is selected.
-    pub body: Term,
+    /// The body evaluated when this alternative is selected, shared so the
+    /// machine enters it without copying it.
+    pub body: Rc<Term>,
 }
 
 /// A Core term.
@@ -126,7 +127,7 @@ pub enum Term {
     /// per constructor of its type (positional, unannotated binders). Rich
     /// patterns and exhaustiveness live in the surface/elaborator; see
     /// `docs/adr/0003-core-case-eliminator.md`.
-    Case(Rc<Term>, Vec<Alt>),
+    Case(Rc<Term>, Rc<[Alt]>),
 }
 
 #[cfg(test)]
