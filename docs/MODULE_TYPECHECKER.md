@@ -96,7 +96,10 @@ It does not re-export `infer` or `typecheck_program_output_with_env`.
 
 | Field | Holds |
 |-------|-------|
-| `bindings` | name -> `TypeScheme` |
+| `bindings` | top-level name -> `TypeScheme` |
+| `locals` | local name -> `TypeScheme` (shadows `bindings`) |
+| `top_level_vars` | superset of the variables in `bindings` |
+| `top_level_free` | superset of the free variables in `bindings` |
 | `next_var` | fresh type variable counter (shared via `Rc` across clones) |
 | `type_aliases` | alias -> resolved type |
 | `constructors` | constructor -> `ConstructorInfo` |
@@ -109,8 +112,20 @@ It does not re-export `infer` or `typecheck_program_output_with_env`.
 | `strings` | string-literal constructor names |
 | `show_list` | owner of the seeded `Show (List a)` instance |
 
-The tables from `type_aliases` to `methods` are `Rc`-shared and copied on
-write (`Rc::make_mut`), so cloning a `TypeEnv` copies only `bindings`.
+The tables from `type_aliases` to `methods`, the two binding tables and
+the two variable sets are all `Rc`-shared and copied on write
+(`Rc::make_mut`), so cloning a `TypeEnv` copies no table. Top-level and
+REPL bindings live in `bindings` (`bind`). Lambda parameters, `let`,
+`rec` and match-arm names live in `locals` (`extend` and the private
+`bind_local`). A local shadows a top-level name, and `bind` drops the
+local it replaces, so the visible scheme is always the one bound last.
+Binding a local copies only the few locals.
+
+`bind` also records the variables of each top-level scheme in
+`top_level_vars` (all of them) and `top_level_free` (the free ones).
+Both are supersets: a replaced binding leaves stale entries, which cost
+only a slower path. They are recomputed exactly whenever a substitution
+rewrites a top-level scheme.
 Because every clone shares `next_var`, a variable issued inside a cloned
 environment is never issued again, and no counter merge-back is needed.
 
@@ -136,6 +151,18 @@ Inference follows Algorithm W in `crates/parlang/src/typechecker.rs`.
 - `infer_rec` binds the recursive name to one fresh variable. It infers the
   body, then unifies. Nothing is generalised inside the body, so `rec` is
   monomorphic in its own body (no polymorphic recursion).
+- `apply_subst_env` skips an empty substitution. It visits the top-level
+  table only when the substitution binds a variable of `top_level_vars`,
+  and copies a table only when one of its schemes changes. `free_vars`
+  scans the top-level table only when `top_level_free` is non-empty,
+  which needs an open top-level scheme. `generalize_constrained` builds
+  the free variables once. `apply_subst` returns a clone for an empty
+  substitution, and `unify` skips it in the function case. Checking many
+  closed top-level declarations is therefore linear in time and space.
+- A curried application spine of `n` arguments stays quadratic. Every
+  typed node stores its full `Type`, and the types along the spine grow
+  with `n`, so the output alone is quadratic. Sharing types through `Rc`
+  (a `Type::Fun` with `Rc` children) is post-freeze work.
 
 ## Operators and Defaulting
 
@@ -350,6 +377,8 @@ linked by the module loader before type checking, so it should not occur.
 - Classes take exactly one type parameter. Multi-parameter classes are not
   supported.
 - The REPL has no `:type` command. Use `--dump --stage typed` instead.
+- Long application spines check in quadratic time and space; `Rc`-shared
+  types are post-freeze work (see Inference).
 
 ## Testing
 
