@@ -97,7 +97,7 @@ It does not re-export `infer` or `typecheck_program_output_with_env`.
 | Field | Holds |
 |-------|-------|
 | `bindings` | name -> `TypeScheme` |
-| `next_var` | fresh type variable counter |
+| `next_var` | fresh type variable counter (shared via `Rc` across clones) |
 | `type_aliases` | alias -> resolved type |
 | `constructors` | constructor -> `ConstructorInfo` |
 | `data_kinds` | data type -> parameter kinds |
@@ -109,14 +109,20 @@ It does not re-export `infer` or `typecheck_program_output_with_env`.
 | `strings` | string-literal constructor names |
 | `show_list` | owner of the seeded `Show (List a)` instance |
 
+The tables from `type_aliases` to `methods` are `Rc`-shared and copied on
+write (`Rc::make_mut`), so cloning a `TypeEnv` copies only `bindings`.
+Because every clone shares `next_var`, a variable issued inside a cloned
+environment is never issued again, and no counter merge-back is needed.
+
 ## Inference
 
 Inference follows Algorithm W in `crates/parlang/src/typechecker.rs`.
 
 - Each unknown gets a fresh type variable. Solutions are kept in a
-  `Substitution` (`pub(crate)`). `apply_subst` applies a substitution and
-  `compose_subst` composes two of them. `infer_constructor` threads its
-  substitution in place with `compose_subst_into` and infers literal and
+  `Substitution` (`pub(crate)`). `apply_subst` applies a substitution.
+  Accumulators are composed in place with `compose_subst_into`, and two
+  owned substitutions with `compose_owned`, so no substitution is cloned.
+  `infer_constructor` also infers literal and
   nested-constructor arguments without cloning the environment, so long
   constructor chains such as desugared string literals check in linear time.
 - `unify` solves equations between two types and runs the occurs check, so
