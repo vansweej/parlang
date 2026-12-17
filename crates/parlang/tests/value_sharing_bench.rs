@@ -39,23 +39,18 @@ const PAD_SMALL: usize = 1;
 /// `+` chain stays far below the parser nesting limit.
 const PAD_LARGE: usize = 128;
 
-/// Upper bound, in hundredths, on the `PaddedLarge` over `PaddedSmall`
-/// allocation ratio at the same `n`, on both evaluators. Both share function
-/// bodies across calls: Core terms share their children through `Rc`, and
-/// the surface evaluator copies a `rec` body once, when it builds the
-/// recursive closure, and shares it on every saturated call. The padding
-/// therefore adds a constant, not a per-call cost (Core near 100, surface
-/// near 105 hundredths at `n = 200`; Core was near 860 while it copied the
-/// body on every call). Only surface partial application still copies a
-/// residual body per call, and this workload never does it.
+/// Upper bound, in hundredths, on the large over small allocation ratio of
+/// each padded workload pair at the same `n`, on both evaluators. Core terms
+/// share their children through `Rc`. The surface evaluator copies a `rec`
+/// body once, when it builds the recursive closure, and shares it on every
+/// saturated call. Surface partial application and curried calls return a
+/// `PeeledClosure` that shares the root body instead of copying it. The
+/// `Partial*` and `Curried*` pairs were far above this bound while they
+/// copied. The padding therefore adds a constant, not a per-call cost (Core
+/// near 100, surface near 105 hundredths at `n = 200`; Core was near 860
+/// while it copied the body on every call). A red bound is a finding: stop
+/// and report, never loosen it.
 const PADDED_MAX_RATIO: usize = 120;
-
-/// Lower bound, in hundredths, on the `PartialLarge` over `PartialSmall`
-/// and `CurriedLarge` over `CurriedSmall` surface allocation ratios at
-/// `n = 200`. It proves the surface evaluator still copies a function body
-/// per call on these workloads (predicted near 500 to 1000 hundredths). A
-/// red lower bound is a finding: stop and report, never loosen it.
-const COPY_MIN_RATIO: usize = 150;
 
 /// Curried two-parameter recursion whose result is `n`. The inner `fun`
 /// holds an inert `if false` branch of `pad` `1` terms: it is never
@@ -703,39 +698,39 @@ fn core_body_size_allocation_ratio_is_flat() -> Result<(), String> {
     Ok(())
 }
 
-/// Surface partial-application copy detector: `p d` under-applies the
-/// recursive closure once per call, and the surface evaluator copies the
-/// residual body each time, so `PartialLarge` over `PartialSmall`
-/// allocations must exceed `COPY_MIN_RATIO` hundredths. A red lower bound is
-/// a finding: stop and report, never loosen it.
+/// Surface partial-application bound: `p d` under-applies the recursive
+/// closure once per call and returns a `PeeledClosure` that shares the
+/// `rec` body, so `PartialLarge` over `PartialSmall` allocations must stay
+/// below `PADDED_MAX_RATIO` hundredths. A red bound is a finding: stop and
+/// report, never loosen it.
 #[test]
-fn surface_partial_application_ratio_detects_copy() -> Result<(), String> {
+fn surface_partial_application_ratio_is_flat() -> Result<(), String> {
     let ratio = pair_ratio(
         Evaluator::Surface,
         Workload::PartialSmall,
         Workload::PartialLarge,
     )?;
     assert!(
-        ratio > COPY_MIN_RATIO,
+        ratio < PADDED_MAX_RATIO,
         "Surface partial application ratio {ratio} hundredths"
     );
     Ok(())
 }
 
-/// Surface curried-call copy detector: each full call of the curried
-/// `padfun` evaluates its inner `fun` and copies that body, so
-/// `CurriedLarge` over `CurriedSmall` allocations must exceed
-/// `COPY_MIN_RATIO` hundredths. A red lower bound is a finding: stop and
-/// report, never loosen it.
+/// Surface curried-call bound: applying the curried `padfun` to its first
+/// argument returns a `PeeledClosure` that shares the outer body instead of
+/// copying the inner `fun`, so `CurriedLarge` over `CurriedSmall`
+/// allocations must stay below `PADDED_MAX_RATIO` hundredths. A red bound
+/// is a finding: stop and report, never loosen it.
 #[test]
-fn surface_curried_call_ratio_detects_copy() -> Result<(), String> {
+fn surface_curried_call_ratio_is_flat() -> Result<(), String> {
     let ratio = pair_ratio(
         Evaluator::Surface,
         Workload::CurriedSmall,
         Workload::CurriedLarge,
     )?;
     assert!(
-        ratio > COPY_MIN_RATIO,
+        ratio < PADDED_MAX_RATIO,
         "Surface curried call ratio {ratio} hundredths"
     );
     Ok(())
