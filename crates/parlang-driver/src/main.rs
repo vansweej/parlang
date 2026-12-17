@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -152,6 +153,27 @@ fn load_program(path: &std::path::Path) -> Result<Loaded, String> {
     parlang::parse_program(&source).map(Loaded::Plain)
 }
 
+/// Streams the trace of `loaded` to a locked, buffered stdout: step entries
+/// demangled, the `result:` line verbatim. A failing trace writes nothing.
+/// Returns an empty string, so `print_outcome` adds nothing on success.
+fn stream_trace(loaded: &Loaded, fuel: usize, raw: bool) -> Result<String, String> {
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let mut failure: Option<std::io::Error> = None;
+    let result = parlang::pipeline::trace_core_to(loaded.program(), fuel, raw, &mut |entry| {
+        if failure.is_none() {
+            failure = out.write_all(loaded.demangle(entry).as_bytes()).err();
+        }
+    })?;
+    if let Some(error) = failure {
+        return Err(format!("error: failed to write trace: {error}"));
+    }
+    out.write_all(result.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|error| format!("error: failed to write trace: {error}"))?;
+    Ok(String::new())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // Every front-end pass recurses on the input's nesting depth, so the
@@ -171,9 +193,7 @@ fn main() -> ExitCode {
 fn run_cli(cli: &Cli) -> ExitCode {
     if let Some(Commands::Trace { path, fuel, raw }) = &cli.command {
         return print_outcome(load_program(path).and_then(|loaded| {
-            parlang::pipeline::trace_core_parts(loaded.program(), *fuel, *raw)
-                .map(|(steps, result)| loaded.demangle(&steps) + &result)
-                .map_err(|text| loaded.demangle(&text))
+            stream_trace(&loaded, *fuel, *raw).map_err(|text| loaded.demangle(&text))
         }));
     }
 
