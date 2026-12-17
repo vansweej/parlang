@@ -47,6 +47,10 @@ recursive re-binding in `apply_rec_closure` are reference-count bumps.
 Applying a closure clones only its body term (none when the closure is
 uniquely held). The non-ignored `value_sharing_is_linear` test in
 `crates/parlang/tests/value_sharing_bench.rs` guards linear peak memory.
+Its `body_size_allocation_ratio_detects_body_clone` test is today a
+lower-bound detector: allocations must grow with function body size, the
+cost of the per-call body clone. RT-3 (Core) and RT-4 (Surface) tighten it
+to an upper bound near 1x once the clone is gone.
 
 The machine moves the argument terms of constructors, primitives and `if`
 into its frames instead of cloning them. Evaluating a long string literal

@@ -32,6 +32,27 @@ const GO_DECL: &str =
 /// Builds a list of `k` chars at runtime, without a string literal.
 const MK_DECL: &str = "let mk = rec r -> fun k -> (if k == 0 then Nil else Cons 'a' (r (k - 1)));";
 
+/// Number of `1` terms in the inert branch of `PaddedSmall`.
+const PAD_SMALL: usize = 1;
+
+/// Number of `1` terms in the inert branch of `PaddedLarge`; the left-nested
+/// `+` chain stays far below the parser nesting limit.
+const PAD_LARGE: usize = 4096;
+
+/// Lower bound, in hundredths, on `PaddedLarge` over `PaddedSmall`
+/// allocations at the same `n`. It proves the measurement sees the per-call
+/// body clone; RT-3 (Core) and RT-4 (Surface) replace it with a tight upper
+/// bound near 100.
+const PADDED_MIN_RATIO: usize = 150;
+
+/// Curried two-parameter recursion whose result is `n`. The inner `fun`
+/// holds an inert `if false` branch of `pad` `1` terms: it is never
+/// evaluated, but every call clones it with the function body.
+fn padded_source(pad: usize, n: usize) -> String {
+    let padding = vec!["1"; pad].join(" + ");
+    format!("let padrec = rec p -> fun d -> fun k -> (if k == 0 then d else (if false then {padding} else 1 + p d (k - 1)));\npadrec 0 {n}")
+}
+
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
@@ -156,11 +177,16 @@ enum Workload {
     /// Prelude `length` of a list built at runtime by the recursive `mk`
     /// function; no string literal is involved.
     GeneratedLength,
+    /// `padded_source` with `PAD_SMALL` padding terms.
+    PaddedSmall,
+    /// `padded_source` with `PAD_LARGE` padding terms.
+    PaddedLarge,
 }
 
 impl Workload {
-    /// The program source for an input string of `n` `a` characters; its
-    /// result is the `Int` `n`.
+    /// The program source at size `n`: a string of `n` `a` characters, a
+    /// list of `n` elements built at runtime, or an `n`-step `padded_source`
+    /// recursion; its result is the `Int` `n`.
     fn source(self, n: usize) -> String {
         let text = "a".repeat(n);
         match self {
@@ -170,6 +196,8 @@ impl Workload {
             }
             Workload::TwoParamRecursion => format!("{GO_DECL}\ngo 0 \"{text}\""),
             Workload::GeneratedLength => format!("{MK_DECL}\nlength (mk {n})"),
+            Workload::PaddedSmall => padded_source(PAD_SMALL, n),
+            Workload::PaddedLarge => padded_source(PAD_LARGE, n),
         }
     }
 }
@@ -563,6 +591,37 @@ fn trace_memory_is_linear() -> Result<(), String> {
     Ok(())
 }
 
+/// Body-size detector: at `n = 200`, `PaddedLarge` over `PaddedSmall`
+/// allocations must exceed `PADDED_MIN_RATIO` hundredths on both
+/// evaluators. Each call clones the recursive function's body
+/// (`apply_rec_closure` on Core, the inner `fun` expression on the surface),
+/// so the ratio grows with the padding; this proves the measurement sees
+/// the clone. RT-3 (Core) and RT-4 (Surface) flip it to a tight upper bound
+/// near 100. Prints the measured ratios for the record.
+#[test]
+fn body_size_allocation_ratio_detects_body_clone() -> Result<(), String> {
+    for evaluator in [Evaluator::Surface, Evaluator::Core] {
+        let small = measure(evaluator, Workload::PaddedSmall, 200)?;
+        let large = measure(evaluator, Workload::PaddedLarge, 200)?;
+        assert_eq!(small.result_text, "200");
+        assert_eq!(large.result_text, "200");
+        let ratio = growth_ratio_percent(small.allocations, large.allocations);
+        eprintln!(
+            "{evaluator:?} body-size allocations {} -> {} (ratio {})",
+            small.allocations,
+            large.allocations,
+            ratio_text(small.allocations, large.allocations)
+        );
+        assert!(
+            matches!(ratio, Some(percent) if percent > PADDED_MIN_RATIO),
+            "{evaluator:?} body size: allocations {} -> {} (ratio {ratio:?} hundredths)",
+            small.allocations,
+            large.allocations
+        );
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "measurement report: run with --ignored --nocapture --test-threads=1 inside the memory-contained wrapper"]
 fn value_sharing_report() {
@@ -574,6 +633,8 @@ fn value_sharing_report() {
             Workload::MapThenLength,
             Workload::TwoParamRecursion,
             Workload::GeneratedLength,
+            Workload::PaddedSmall,
+            Workload::PaddedLarge,
         ] {
             let mut previous: Option<usize> = None;
             let mut previous_allocs: Option<usize> = None;
