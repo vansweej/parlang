@@ -168,6 +168,14 @@ pub enum Value {
     Closure(String, Rc<Expr>, Environment),
     /// Recursive closure: function name, parameter name, body, environment
     RecClosure(String, String, Rc<Expr>, Environment),
+    /// Closure sharing a function body with the closure it was peeled from:
+    /// parameter name, shared root body, number of `Expr::Fun` layers to
+    /// descend from the root to reach this closure's body, and captured
+    /// environment. `Closure(p, body, env)` behaves like
+    /// `PeeledClosure(p, body, 0, env)`.
+    /// The derived `PartialEq` compares the root body and layer count, so a
+    /// `PeeledClosure` never equals a `Closure` with the same meaning.
+    PeeledClosure(String, Rc<Expr>, usize, Environment),
     /// Tuple of values
     Tuple(Fields),
     /// Record value: field name -> value
@@ -320,7 +328,9 @@ fn detach_value(value: &mut Value, values: &mut Vec<Value>, envs: &mut Vec<Envir
                 );
             }
         }
-        Value::Closure(_, _, env) | Value::RecClosure(_, _, _, env) => {
+        Value::Closure(_, _, env)
+        | Value::RecClosure(_, _, _, env)
+        | Value::PeeledClosure(_, _, _, env) => {
             detach_frame(env, values, envs);
         }
         Value::Int(_) | Value::Bool(_) | Value::Char(_) | Value::Float(_) => {}
@@ -372,7 +382,9 @@ impl fmt::Display for Value {
                 }
                 write!(f, "'")
             }
-            Value::Closure(param, _, _) => write!(f, "<function {param}>"),
+            Value::Closure(param, _, _) | Value::PeeledClosure(param, _, _, _) => {
+                write!(f, "<function {param}>")
+            }
             Value::RecClosure(name, _, _, _) => write!(f, "<recursive function {name}>"),
             Value::Tuple(values) => {
                 write!(f, "(")?;
@@ -1046,11 +1058,11 @@ fn apply_value_spine(
         function = match function {
             Value::Closure(param, body, closure_env) => {
                 let bound_env = closure_env.extend(param, arg);
-                eval_inner(
-                    &body,
-                    &bound_env,
-                    depth.checked_add(1).ok_or(EvalError::RecursionLimit)?,
-                )?
+                apply_closure_body(&body, 0, bound_env, depth)?
+            }
+            Value::PeeledClosure(param, root, layers, closure_env) => {
+                let bound_env = closure_env.extend(param, arg);
+                apply_closure_body(&root, layers, bound_env, depth)?
             }
             Value::RecClosure(rec_name, rec_param, body, closure_env) => {
                 let mut rec_args = vec![arg];
@@ -1072,6 +1084,50 @@ fn apply_value_spine(
         };
     }
     Ok(function)
+}
+
+/// Descends `layers` nested `Expr::Fun` bodies from `root` by reference.
+///
+/// Returns `EvalError::TypeError` when `root` has fewer than `layers`
+/// leading `Expr::Fun` layers.
+fn descend_fun_layers(root: &Expr, layers: usize) -> Result<&Expr, EvalError> {
+    let mut current = root;
+    for _ in 0..layers {
+        let Expr::Fun(_, _, next_body) = current else {
+            return Err(EvalError::TypeError(
+                "Closure parameter arity is inconsistent".to_string(),
+            ));
+        };
+        current = next_body;
+    }
+    Ok(current)
+}
+
+/// Evaluates a closure body whose parameter is already bound in `bound_env`.
+///
+/// The body is `root` descended `layers` `Expr::Fun` layers. A body that is
+/// itself a `fun` becomes a `Value::PeeledClosure` that shares `root`
+/// instead of copying the inner body. That `fun` node is charged through
+/// `charge_eval_entry` exactly as `eval_inner` would charge it.
+fn apply_closure_body(
+    root: &Rc<Expr>,
+    layers: usize,
+    bound_env: Environment,
+    depth: usize,
+) -> Result<Value, EvalError> {
+    let body_depth = depth.checked_add(1).ok_or(EvalError::RecursionLimit)?;
+    let body = descend_fun_layers(root, layers)?;
+    if let Expr::Fun(next_param, _, _) = body {
+        charge_eval_entry(body_depth)?;
+        let next_layers = layers.checked_add(1).ok_or(EvalError::RecursionLimit)?;
+        return Ok(Value::PeeledClosure(
+            next_param.clone(),
+            Rc::clone(root),
+            next_layers,
+            bound_env,
+        ));
+    }
+    eval_inner(body, &bound_env, body_depth)
 }
 
 fn apply_rec_closure(
@@ -1105,14 +1161,15 @@ fn apply_rec_closure(
     );
 
     if args.len() < available {
-        let Expr::Fun(param, _, residual_body) = remaining_body else {
+        let Expr::Fun(param, _, _) = remaining_body else {
             return Err(EvalError::TypeError(
                 "Recursive function parameter arity is inconsistent".to_string(),
             ));
         };
-        return Ok(Value::Closure(
+        return Ok(Value::PeeledClosure(
             param.clone(),
-            Rc::new((**residual_body).clone()),
+            Rc::clone(body),
+            consumed,
             bound_env,
         ));
     }
@@ -1501,9 +1558,10 @@ pub fn eval(expr: &Expr, env: &Environment) -> Result<Value, EvalError> {
     eval_inner(expr, env, 0)
 }
 
-// `extract_bindings` and `extend_env_with_program` re-enter through public `eval`
-// at depth zero; deeply nested top-level lets remain out of scope.
-fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, EvalError> {
+/// Charges one evaluation node at `depth`, exactly as `eval_inner` does on
+/// entry: the recursion-limit check, one step of fuel, and the test-only
+/// maximum-depth and entry counters.
+fn charge_eval_entry(depth: usize) -> Result<(), EvalError> {
     #[cfg(test)]
     let max_depth = EVAL_DEPTH_LIMIT_OVERRIDE
         .with(Cell::get)
@@ -1519,7 +1577,16 @@ fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, Eva
     {
         MAX_EVAL_DEPTH.with(|max_depth| max_depth.set(max_depth.get().max(depth)));
         COUNT_EVAL_INNER.with(|count| count.set(count.get() + 1));
+    }
+    Ok(())
+}
 
+// `extract_bindings` and `extend_env_with_program` re-enter through public `eval`
+// at depth zero; deeply nested top-level lets remain out of scope.
+fn eval_inner(expr: &Expr, env: &Environment, depth: usize) -> Result<Value, EvalError> {
+    charge_eval_entry(depth)?;
+    #[cfg(test)]
+    {
         // This is the sole stack-pointer probe site. Debug/test measurements use it to avoid
         // comparing distinct evaluator-frame layouts.
         let stack_probe = depth;
@@ -3654,5 +3721,65 @@ mod tests {
             Value::Int(3),
         ]);
         assert_eq!(format!("{val}"), "((1, 2), 3)");
+    }
+
+    /// Under-applying a `rec` closure returns a `Value::PeeledClosure` that
+    /// shares the recursive body instead of copying the residual body.
+    #[test]
+    fn rec_partial_application_shares_rec_body() -> Result<(), String> {
+        let expr = crate::parser::parse_expr(
+            "let sum = rec f -> fun acc -> fun n -> (if n == 0 then acc else f (acc + n) (n - 1)) in (sum 0, sum 1)",
+        )?;
+        let value = eval(&expr, &Environment::new()).map_err(|err| err.to_string())?;
+        let Value::Tuple(fields) = &value else {
+            return Err(format!("expected a tuple, got {value}"));
+        };
+        assert!(matches!(
+            (&fields[0], &fields[1]),
+            (Value::PeeledClosure(_, left, 1, _), Value::PeeledClosure(_, right, 1, _))
+                if Rc::ptr_eq(left, right)
+        ));
+        assert_eq!(fields[0].to_string(), "<function n>");
+        Ok(())
+    }
+
+    /// Applying a curried non-recursive function to fewer arguments than it
+    /// has parameters returns a `Value::PeeledClosure` that shares the body
+    /// of the outermost closure.
+    #[test]
+    fn curried_partial_application_shares_function_body() -> Result<(), String> {
+        let expr = crate::parser::parse_expr(
+            "let add = fun a -> fun b -> fun c -> a + b + c in (add 1 2, add 3 4)",
+        )?;
+        let value = eval(&expr, &Environment::new()).map_err(|err| err.to_string())?;
+        let Value::Tuple(fields) = &value else {
+            return Err(format!("expected a tuple, got {value}"));
+        };
+        assert!(matches!(
+            (&fields[0], &fields[1]),
+            (Value::PeeledClosure(_, left, 2, _), Value::PeeledClosure(_, right, 2, _))
+                if Rc::ptr_eq(left, right)
+        ));
+        assert_eq!(fields[0].to_string(), "<function c>");
+        Ok(())
+    }
+
+    /// Fully applying shared `Value::PeeledClosure` values still computes
+    /// the right results, one argument at a time or all at once.
+    #[test]
+    fn peeled_closures_apply_to_completion() -> Result<(), String> {
+        let curried = crate::parser::parse_expr(
+            "let add = fun a -> fun b -> fun c -> a + b + c in add 1 2 3",
+        )?;
+        assert_eq!(eval(&curried, &Environment::new()), Ok(Value::Int(6)));
+        let staged = crate::parser::parse_expr(
+            "let add = fun a -> fun b -> fun c -> a + b + c in let step = add 1 in let last = step 2 in last 3",
+        )?;
+        assert_eq!(eval(&staged, &Environment::new()), Ok(Value::Int(6)));
+        let partial = crate::parser::parse_expr(
+            "let sum = rec f -> fun acc -> fun n -> (if n == 0 then acc else f (acc + n) (n - 1)) in let partial = sum 0 in partial 10",
+        )?;
+        assert_eq!(eval(&partial, &Environment::new()), Ok(Value::Int(55)));
+        Ok(())
     }
 }

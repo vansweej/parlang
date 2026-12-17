@@ -765,7 +765,7 @@ fn values_agree(surface: &Value, core: &CoreValue) -> bool {
             tag == name && all_agree(&refs, fields)
         }
         (
-            Value::Closure(..) | Value::RecClosure(..),
+            Value::Closure(..) | Value::RecClosure(..) | Value::PeeledClosure(..),
             CoreValue::Closure(_) | CoreValue::RecClosure(_),
         ) => true,
         _ => false,

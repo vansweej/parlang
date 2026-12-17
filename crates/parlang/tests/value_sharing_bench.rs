@@ -39,15 +39,17 @@ const PAD_SMALL: usize = 1;
 /// `+` chain stays far below the parser nesting limit.
 const PAD_LARGE: usize = 128;
 
-/// Upper bound, in hundredths, on the `PaddedLarge` over `PaddedSmall`
-/// allocation ratio at the same `n`, on both evaluators. Both share function
-/// bodies across calls: Core terms share their children through `Rc`, and
-/// the surface evaluator copies a `rec` body once, when it builds the
-/// recursive closure, and shares it on every saturated call. The padding
-/// therefore adds a constant, not a per-call cost (Core near 100, surface
-/// near 105 hundredths at `n = 200`; Core was near 860 while it copied the
-/// body on every call). Only surface partial application still copies a
-/// residual body per call, and this workload never does it.
+/// Upper bound, in hundredths, on the large over small allocation ratio of
+/// each padded workload pair at the same `n`, on both evaluators. Core terms
+/// share their children through `Rc`. The surface evaluator copies a `rec`
+/// body once, when it builds the recursive closure, and shares it on every
+/// saturated call. Surface partial application and curried calls return a
+/// `PeeledClosure` that shares the root body instead of copying it. The
+/// `Partial*` and `Curried*` pairs were far above this bound while they
+/// copied. The padding therefore adds a constant, not a per-call cost (Core
+/// near 100, surface near 105 hundredths at `n = 200`; Core was near 860
+/// while it copied the body on every call). A red bound is a finding: stop
+/// and report, never loosen it.
 const PADDED_MAX_RATIO: usize = 120;
 
 /// Curried two-parameter recursion whose result is `n`. The inner `fun`
@@ -57,6 +59,25 @@ const PADDED_MAX_RATIO: usize = 120;
 fn padded_source(pad: usize, n: usize) -> String {
     let padding = vec!["1"; pad].join(" + ");
     format!("let padrec = rec p -> fun d -> fun k -> (if k == 0 then d else (if false then {padding} else 1 + p d (k - 1)));\npadrec 0 {n}")
+}
+
+/// Curried recursion whose result is `n` and which partially applies itself
+/// once per call: `let g = p d in g (k - 1)` keeps `p d` from being
+/// flattened into a saturated call. The inert `if false` branch holds `pad`
+/// `1` terms, so allocations grow with `pad` only through copies of the
+/// residual body that partial application builds.
+fn partial_source(pad: usize, n: usize) -> String {
+    let padding = vec!["1"; pad].join(" + ");
+    format!("let padpart = rec p -> fun d -> fun k -> (if k == 0 then d else (if false then {padding} else 1 + (let g = p d in g (k - 1))));\npadpart 0 {n}")
+}
+
+/// A non-recursive curried `padfun`, applied to both of its arguments once
+/// per step of an `n`-step recursion whose result is `n`. The inert
+/// `if false` branch holds `pad` `1` terms, so allocations grow with `pad`
+/// only through copies of the inner `fun` body on each call.
+fn curried_source(pad: usize, n: usize) -> String {
+    let padding = vec!["1"; pad].join(" + ");
+    format!("let padfun = fun d -> fun k -> (if false then {padding} else d + k);\nlet padcount = rec c -> fun k -> if k == 0 then 0 else padfun 1 (c (k - 1));\npadcount {n}")
 }
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -187,6 +208,14 @@ enum Workload {
     PaddedSmall,
     /// `padded_source` with `PAD_LARGE` padding terms.
     PaddedLarge,
+    /// `partial_source` with `PAD_SMALL` padding terms.
+    PartialSmall,
+    /// `partial_source` with `PAD_LARGE` padding terms.
+    PartialLarge,
+    /// `curried_source` with `PAD_SMALL` padding terms.
+    CurriedSmall,
+    /// `curried_source` with `PAD_LARGE` padding terms.
+    CurriedLarge,
 }
 
 impl Workload {
@@ -204,6 +233,10 @@ impl Workload {
             Workload::GeneratedLength => format!("{MK_DECL}\nlength (mk {n})"),
             Workload::PaddedSmall => padded_source(PAD_SMALL, n),
             Workload::PaddedLarge => padded_source(PAD_LARGE, n),
+            Workload::PartialSmall => partial_source(PAD_SMALL, n),
+            Workload::PartialLarge => partial_source(PAD_LARGE, n),
+            Workload::CurriedSmall => curried_source(PAD_SMALL, n),
+            Workload::CurriedLarge => curried_source(PAD_LARGE, n),
         }
     }
 }
@@ -616,18 +649,26 @@ fn trace_memory_is_linear() -> Result<(), String> {
 /// the ratio in hundredths. Locking and the evaluator stack are handled
 /// inside `measure`.
 fn body_size_ratio(evaluator: Evaluator) -> Result<usize, String> {
-    let small = measure(evaluator, Workload::PaddedSmall, 200)?;
-    let large = measure(evaluator, Workload::PaddedLarge, 200)?;
-    assert_eq!(small.result_text, "200");
-    assert_eq!(large.result_text, "200");
+    pair_ratio(evaluator, Workload::PaddedSmall, Workload::PaddedLarge)
+}
+
+/// Measures the `small` and `large` workloads at `n = 200` on `evaluator`.
+/// Both must evaluate to `200`. Prints both allocation counts and their
+/// ratio for the record, then returns the ratio in hundredths. Locking and
+/// the evaluator stack are handled inside `measure`.
+fn pair_ratio(evaluator: Evaluator, small: Workload, large: Workload) -> Result<usize, String> {
+    let small_run = measure(evaluator, small, 200)?;
+    let large_run = measure(evaluator, large, 200)?;
+    assert_eq!(small_run.result_text, "200");
+    assert_eq!(large_run.result_text, "200");
     eprintln!(
-        "{evaluator:?} body-size allocations {} -> {} (ratio {})",
-        small.allocations,
-        large.allocations,
-        ratio_text(small.allocations, large.allocations)
+        "{evaluator:?} {small:?} -> {large:?} allocations {} -> {} (ratio {})",
+        small_run.allocations,
+        large_run.allocations,
+        ratio_text(small_run.allocations, large_run.allocations)
     );
-    growth_ratio_percent(small.allocations, large.allocations)
-        .ok_or_else(|| format!("{evaluator:?} body size: no allocations to compare"))
+    growth_ratio_percent(small_run.allocations, large_run.allocations)
+        .ok_or_else(|| format!("{evaluator:?} {small:?} -> {large:?}: no allocations"))
 }
 
 /// Surface body-size bound: the surface evaluator shares a `rec` body on
@@ -657,6 +698,80 @@ fn core_body_size_allocation_ratio_is_flat() -> Result<(), String> {
     Ok(())
 }
 
+/// Surface partial-application bound: `p d` under-applies the recursive
+/// closure once per call and returns a `PeeledClosure` that shares the
+/// `rec` body, so `PartialLarge` over `PartialSmall` allocations must stay
+/// below `PADDED_MAX_RATIO` hundredths. A red bound is a finding: stop and
+/// report, never loosen it.
+#[test]
+fn surface_partial_application_ratio_is_flat() -> Result<(), String> {
+    let ratio = pair_ratio(
+        Evaluator::Surface,
+        Workload::PartialSmall,
+        Workload::PartialLarge,
+    )?;
+    assert!(
+        ratio < PADDED_MAX_RATIO,
+        "Surface partial application ratio {ratio} hundredths"
+    );
+    Ok(())
+}
+
+/// Surface curried-call bound: applying the curried `padfun` to its first
+/// argument returns a `PeeledClosure` that shares the outer body instead of
+/// copying the inner `fun`, so `CurriedLarge` over `CurriedSmall`
+/// allocations must stay below `PADDED_MAX_RATIO` hundredths. A red bound
+/// is a finding: stop and report, never loosen it.
+#[test]
+fn surface_curried_call_ratio_is_flat() -> Result<(), String> {
+    let ratio = pair_ratio(
+        Evaluator::Surface,
+        Workload::CurriedSmall,
+        Workload::CurriedLarge,
+    )?;
+    assert!(
+        ratio < PADDED_MAX_RATIO,
+        "Surface curried call ratio {ratio} hundredths"
+    );
+    Ok(())
+}
+
+/// Core control for partial application: Core terms share their children,
+/// so `PartialLarge` over `PartialSmall` allocations must stay below
+/// `PADDED_MAX_RATIO` hundredths. A red bound is a finding: stop and
+/// report, never loosen it.
+#[test]
+fn core_partial_application_ratio_is_flat() -> Result<(), String> {
+    let ratio = pair_ratio(
+        Evaluator::Core,
+        Workload::PartialSmall,
+        Workload::PartialLarge,
+    )?;
+    assert!(
+        ratio < PADDED_MAX_RATIO,
+        "Core partial application ratio {ratio} hundredths"
+    );
+    Ok(())
+}
+
+/// Core control for curried calls: Core terms share their children, so
+/// `CurriedLarge` over `CurriedSmall` allocations must stay below
+/// `PADDED_MAX_RATIO` hundredths. A red bound is a finding: stop and
+/// report, never loosen it.
+#[test]
+fn core_curried_call_ratio_is_flat() -> Result<(), String> {
+    let ratio = pair_ratio(
+        Evaluator::Core,
+        Workload::CurriedSmall,
+        Workload::CurriedLarge,
+    )?;
+    assert!(
+        ratio < PADDED_MAX_RATIO,
+        "Core curried call ratio {ratio} hundredths"
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "measurement report: run with --ignored --nocapture --test-threads=1 inside the memory-contained wrapper"]
 fn value_sharing_report() {
@@ -670,6 +785,10 @@ fn value_sharing_report() {
             Workload::GeneratedLength,
             Workload::PaddedSmall,
             Workload::PaddedLarge,
+            Workload::PartialSmall,
+            Workload::PartialLarge,
+            Workload::CurriedSmall,
+            Workload::CurriedLarge,
         ] {
             let mut previous: Option<usize> = None;
             let mut previous_allocs: Option<usize> = None;
