@@ -388,7 +388,7 @@ impl Machine {
         let first = args.remove(0);
         self.state.kont.push(Frame::PrimArgs(
             op,
-            Vec::new(),
+            Vec::with_capacity(expected),
             args,
             self.state.env.clone(),
         ));
@@ -406,7 +406,7 @@ impl Machine {
         let first = args.remove(0);
         self.state.kont.push(Frame::ConArgs(
             name,
-            Vec::new(),
+            Vec::with_capacity(args.len() + 1),
             args,
             self.state.env.clone(),
         ));
