@@ -24,13 +24,29 @@ pub struct ConstructorInfo {
 /// Type environment (Γ) mapping variables to type schemes
 #[derive(Debug, Clone)]
 pub struct TypeEnv {
-    bindings: HashMap<String, TypeScheme>,
+    /// Top-level and REPL-persisted bindings, `Rc`-shared and copied on
+    /// write with `Rc::make_mut`, so cloning an environment never copies them.
+    bindings: Rc<HashMap<String, TypeScheme>>,
+    /// Bindings local to the expression being inferred (lambda parameters,
+    /// `let` and `rec` names, match-arm variables), copied on write like
+    /// `bindings`. A local shadows a top-level binding of the same name and
+    /// `bind` drops the local it replaces, so the visible scheme of a name is
+    /// always the one bound last.
+    locals: Rc<HashMap<String, TypeScheme>>,
+    /// A superset of every type variable mentioned in `bindings` (types and
+    /// constraint arguments, quantified variables included): a substitution
+    /// binding none of them leaves `bindings` unchanged. Copied on write.
+    top_level_vars: Rc<HashSet<TypeVar>>,
+    /// A superset of the free (unquantified) type variables of the schemes
+    /// in `bindings`, ignoring shadowing: when empty, `bindings` adds nothing
+    /// to `free_vars`. Copied on write.
+    top_level_free: Rc<HashSet<TypeVar>>,
     /// Fresh type-variable counter, shared by every clone like `wanted`, so
     /// a variable issued inside a cloned environment is never issued again.
     next_var: Rc<Cell<usize>>,
     /// The six tables from here to `methods` change rarely: they are
     /// `Rc`-shared and copied on write with `Rc::make_mut`, so cloning an
-    /// environment copies only `bindings`.
+    /// environment copies none of them (nor the binding tables above).
     type_aliases: Rc<HashMap<String, Type>>,
     /// Constructor information: maps constructor name to its type info
     constructors: Rc<HashMap<String, ConstructorInfo>>,
@@ -106,7 +122,10 @@ impl TypeEnv {
     pub fn new() -> Self {
         let (classes, methods) = builtin_classes();
         TypeEnv {
-            bindings: HashMap::new(),
+            bindings: Rc::default(),
+            locals: Rc::default(),
+            top_level_vars: Rc::default(),
+            top_level_free: Rc::default(),
             next_var: Rc::default(),
             type_aliases: Rc::new(HashMap::from([(ORDERING.to_string(), ordering_type())])),
             constructors: Rc::new(builtin_constructors()),
@@ -137,7 +156,7 @@ impl TypeEnv {
 
     /// Look up a variable and instantiate its type scheme
     pub fn lookup(&mut self, name: &str) -> Option<Type> {
-        let scheme = self.bindings.get(name)?.clone();
+        let scheme = self.binding_scheme(name)?.clone();
         Some(self.instantiate(&scheme))
     }
 
@@ -145,13 +164,14 @@ impl TypeEnv {
     /// fresh instantiation types, one per quantified variable in
     /// `TypeScheme::vars` order (empty for a monomorphic binding).
     pub fn lookup_instantiated(&mut self, name: &str) -> Option<(Type, Vec<Type>)> {
-        let scheme = self.bindings.get(name)?.clone();
+        let scheme = self.binding_scheme(name)?.clone();
         Some(self.instantiate_with_args(&scheme))
     }
 
     /// Instantiate the scheme of the class method `name` like
     /// `lookup_instantiated` (its class constraint becomes wanted) and record
-    /// the use. Callers try `bindings` first, so any binding shadows a method.
+    /// the use. Callers try `binding_scheme` first (locals, then top-level
+    /// bindings), so any binding shadows a method.
     fn lookup_method(&mut self, name: &str) -> Option<(Type, Vec<Type>)> {
         let scheme = self.methods.get(name)?.scheme.clone();
         self.record_method_use(name);
@@ -216,18 +236,28 @@ impl TypeEnv {
         TypeError::UnboundVariable(name.to_string())
     }
 
-    /// The scheme bound to `name`, if any: a top-level or REPL-persisted
-    /// binding with its class constraints. Class methods live in
-    /// `method_info` instead.
+    /// The scheme bound to `name`, if any: a local binding, else a
+    /// top-level or REPL-persisted one, with its class constraints. Class
+    /// methods live in `method_info` instead.
     pub fn binding_scheme(&self, name: &str) -> Option<&TypeScheme> {
-        self.bindings.get(name)
+        self.locals.get(name).or_else(|| self.bindings.get(name))
+    }
+
+    /// Every visible binding scheme: each local, then each top-level
+    /// binding that no local shadows.
+    fn visible_schemes(&self) -> impl Iterator<Item = &TypeScheme> {
+        let top_level = self
+            .bindings
+            .iter()
+            .filter(move |(name, _)| !self.locals.contains_key(*name))
+            .map(|(_, scheme)| scheme);
+        self.locals.values().chain(top_level)
     }
 
     /// Whether any binding's scheme carries class constraints, so that the
     /// binding takes dictionaries after dictionary insertion (M2.3).
     pub fn has_constrained_bindings(&self) -> bool {
-        self.bindings
-            .values()
+        self.visible_schemes()
             .any(|scheme| !scheme.constraints.is_empty())
     }
 
@@ -266,21 +296,68 @@ impl TypeEnv {
         })
     }
 
-    /// Bind a variable to a type scheme
+    /// Bind a top-level (or REPL-persisted) variable to a type scheme,
+    /// replacing any local binding of the same name.
     pub fn bind(&mut self, name: String, scheme: TypeScheme) {
-        // A scheme built by another environment may mention variables this
-        // counter has not issued yet; never issue them afresh.
+        self.advance_past_scheme(&scheme);
+        if self.locals.contains_key(&name) {
+            Rc::make_mut(&mut self.locals).remove(&name);
+        }
+        self.note_top_level_vars(&scheme);
+        Rc::make_mut(&mut self.bindings).insert(name, scheme);
+    }
+
+    /// Add every type variable of `scheme` to `top_level_vars` and its free
+    /// ones to `top_level_free`, copying a shared set only when it gains a
+    /// variable. A replaced binding leaves stale entries, which keep both
+    /// sets supersets.
+    fn note_top_level_vars(&mut self, scheme: &TypeScheme) {
+        visit_scheme_vars(scheme, &mut |var: &TypeVar| {
+            if !self.top_level_vars.contains(var) {
+                Rc::make_mut(&mut self.top_level_vars).insert(var.clone());
+            }
+            if !scheme.vars.contains(var) && !self.top_level_free.contains(var) {
+                Rc::make_mut(&mut self.top_level_free).insert(var.clone());
+            }
+        });
+    }
+
+    /// Recompute `top_level_vars` and `top_level_free` exactly from
+    /// `bindings`, after a substitution rewrote some top-level scheme.
+    fn recompute_top_level_vars(&mut self) {
+        let mut vars = HashSet::new();
+        let mut free = HashSet::new();
+        for scheme in self.bindings.values() {
+            visit_scheme_vars(scheme, &mut |var: &TypeVar| {
+                vars.insert(var.clone());
+            });
+            add_free_vars(scheme, &mut free);
+        }
+        self.top_level_vars = Rc::new(vars);
+        self.top_level_free = Rc::new(free);
+    }
+
+    /// Bind a variable local to the expression being inferred. Only
+    /// `locals` is copied when shared, never the top-level `bindings`.
+    fn bind_local(&mut self, name: String, scheme: TypeScheme) {
+        self.advance_past_scheme(&scheme);
+        Rc::make_mut(&mut self.locals).insert(name, scheme);
+    }
+
+    /// Advance the counter past every type variable of the type of
+    /// `scheme`: a scheme built by another environment may mention
+    /// variables this counter has not issued yet; never issue them afresh.
+    fn advance_past_scheme(&mut self, scheme: &TypeScheme) {
         for var in free_type_vars(&scheme.ty) {
             self.advance_past(&var);
         }
-        self.bindings.insert(name, scheme);
     }
 
-    /// Extend environment with a monomorphic binding
+    /// Extend environment with a monomorphic local binding
     #[must_use]
     pub fn extend(&self, name: String, ty: Type) -> Self {
         let mut new_env = self.clone();
-        new_env.bind(name, TypeScheme::mono(ty));
+        new_env.bind_local(name, TypeScheme::mono(ty));
         new_env
     }
 
@@ -309,13 +386,7 @@ impl TypeEnv {
 
     /// Generalize a type by quantifying free type variables
     pub fn generalize(&self, ty: &Type) -> TypeScheme {
-        let free_in_env = self.free_vars();
-        let free_in_type = free_type_vars(ty);
-
-        let mut quantified: Vec<TypeVar> = free_in_type.difference(&free_in_env).cloned().collect();
-        quantified.sort();
-
-        TypeScheme::poly(quantified, ty.clone())
+        generalize_with(ty, &self.free_vars())
     }
 
     /// Generalize `ty` at a `let`, together with the constraints `wanted`
@@ -331,8 +402,10 @@ impl TypeEnv {
         wanted: Vec<Constraint>,
         subst: &Substitution,
     ) -> Result<TypeScheme, TypeError> {
-        let mut scheme = self.generalize(ty);
+        // The free variables of the environment are computed once and shared
+        // by the quantification and the constraint split below.
         let free_in_env = self.free_vars();
+        let mut scheme = generalize_with(ty, &free_in_env);
         for constraint in self.reduce_constraints(wanted, subst)? {
             let vars = constraint_vars(&constraint);
             if vars.iter().any(|var| free_in_env.contains(var)) {
@@ -461,21 +534,24 @@ impl TypeEnv {
     }
 
     /// Get free type variables in the environment, including those of scheme
-    /// constraints, minus each scheme's quantified variables.
+    /// constraints, minus each scheme's quantified variables. Builds one set;
+    /// a local shadows its top-level namesake. The top-level table is only
+    /// scanned when `top_level_free` (a superset) says some scheme is open.
     fn free_vars(&self) -> HashSet<TypeVar> {
-        self.bindings
-            .values()
-            .flat_map(|scheme| {
-                let mut free = free_type_vars(&scheme.ty);
-                for constraint in &scheme.constraints {
-                    free.extend(constraint_vars(constraint));
-                }
-                for var in &scheme.vars {
-                    free.remove(var);
-                }
-                free
-            })
-            .collect()
+        let mut free = HashSet::new();
+        for scheme in self.locals.values() {
+            add_free_vars(scheme, &mut free);
+        }
+        if !self.top_level_free.is_empty() {
+            let unshadowed = self
+                .bindings
+                .iter()
+                .filter(|(name, _)| !self.locals.contains_key(*name));
+            for (_, scheme) in unshadowed {
+                add_free_vars(scheme, &mut free);
+            }
+        }
+        free
     }
 
     /// Define a type alias
@@ -936,6 +1012,9 @@ fn check_no_residual(
 /// # Returns
 /// A new type with all substitutable type variables replaced
 pub(crate) fn apply_subst(subst: &Substitution, ty: &Type) -> Type {
+    if subst.is_empty() {
+        return ty.clone();
+    }
     apply_subst_with_visited(subst, ty, &mut HashSet::new())
 }
 
@@ -1016,6 +1095,87 @@ fn subst_var_app(
             Type::SumType(name, prefix)
         }
         _ => Type::VarApp(var.clone(), new_args),
+    }
+}
+
+/// Generalize `ty` over its free type variables that are not in
+/// `free_in_env`, quantified in sorted order.
+fn generalize_with(ty: &Type, free_in_env: &HashSet<TypeVar>) -> TypeScheme {
+    let free_in_type = free_type_vars(ty);
+    let mut quantified: Vec<TypeVar> = free_in_type.difference(free_in_env).cloned().collect();
+    quantified.sort();
+    TypeScheme::poly(quantified, ty.clone())
+}
+
+/// Call `visit` on every type-variable occurrence in `ty`, the head of each
+/// applied variable included (the variables `free_type_vars` collects),
+/// without allocating.
+fn visit_type_vars(ty: &Type, visit: &mut impl FnMut(&TypeVar)) {
+    match ty {
+        Type::Int | Type::Bool | Type::Char | Type::Float | Type::Unit => {}
+        Type::Var(var) => visit(var),
+        Type::Fun(arg, ret) => {
+            visit_type_vars(arg, visit);
+            visit_type_vars(ret, visit);
+        }
+        Type::Record(fields) => {
+            for field in fields.values() {
+                visit_type_vars(field, visit);
+            }
+        }
+        Type::SumType(_, args) | Type::Tuple(args) => {
+            for arg in args {
+                visit_type_vars(arg, visit);
+            }
+        }
+        Type::VarApp(var, args) => {
+            visit(var);
+            for arg in args {
+                visit_type_vars(arg, visit);
+            }
+        }
+    }
+}
+
+/// Call `visit` on every type-variable occurrence of `scheme`: its type and
+/// its constraint arguments, quantified variables included.
+fn visit_scheme_vars(scheme: &TypeScheme, visit: &mut impl FnMut(&TypeVar)) {
+    visit_type_vars(&scheme.ty, visit);
+    for arg in scheme
+        .constraints
+        .iter()
+        .flat_map(|constraint| &constraint.args)
+    {
+        visit_type_vars(arg, visit);
+    }
+}
+
+/// Add the free type variables of `scheme` (its type and constraint
+/// arguments, minus its quantified variables) to `free`.
+fn add_free_vars(scheme: &TypeScheme, free: &mut HashSet<TypeVar>) {
+    visit_scheme_vars(scheme, &mut |var: &TypeVar| {
+        if !scheme.vars.contains(var) {
+            free.insert(var.clone());
+        }
+    });
+}
+
+/// Whether `scheme` mentions any variable bound by `subst`, quantified ones
+/// included. `apply_subst` rebuilds a scheme that mentions none unchanged.
+fn scheme_mentions_any(scheme: &TypeScheme, subst: &Substitution) -> bool {
+    let mut found = false;
+    visit_scheme_vars(scheme, &mut |var: &TypeVar| {
+        found |= subst.contains_key(var);
+    });
+    found
+}
+
+/// Whether `subst` binds any variable of `vars`, iterating the smaller.
+fn subst_binds_any(subst: &Substitution, vars: &HashSet<TypeVar>) -> bool {
+    if vars.len() < subst.len() {
+        vars.iter().any(|var| subst.contains_key(var))
+    } else {
+        subst.keys().any(|var| vars.contains(var))
     }
 }
 
@@ -1424,9 +1584,11 @@ fn unify(t1: &Type, t2: &Type) -> Result<Substitution, TypeError> {
 
         (Type::Fun(a1, r1), Type::Fun(a2, r2)) => {
             let s1 = unify(a1, a2)?;
-            let r1_subst = apply_subst(&s1, r1);
-            let r2_subst = apply_subst(&s1, r2);
-            let s2 = unify(&r1_subst, &r2_subst)?;
+            let s2 = if s1.is_empty() {
+                unify(r1, r2)?
+            } else {
+                unify(&apply_subst(&s1, r1), &apply_subst(&s1, r2))?
+            };
             Ok(compose_owned(s2, s1))
         }
 
@@ -1586,14 +1748,41 @@ fn compose_owned(later: Substitution, mut earlier: Substitution) -> Substitution
     earlier
 }
 
-/// Apply substitution to type environment
+/// Apply substitution to type environment. An empty substitution, a local
+/// table none of whose schemes mentions a variable of `subst`, and a
+/// top-level table none of whose variables (`top_level_vars`) `subst` binds
+/// are left untouched, so a shared table is never copied or scanned for
+/// nothing.
 fn apply_subst_env(subst: &Substitution, env: &mut TypeEnv) {
-    for scheme in env.bindings.values_mut() {
-        scheme.ty = apply_subst(subst, &scheme.ty);
-        for constraint in &mut scheme.constraints {
-            *constraint = apply_subst_constraint(subst, constraint);
+    if subst.is_empty() {
+        return;
+    }
+    apply_subst_bindings(subst, &mut env.locals);
+    if subst_binds_any(subst, &env.top_level_vars) && apply_subst_bindings(subst, &mut env.bindings)
+    {
+        env.recompute_top_level_vars();
+    }
+}
+
+/// Apply `subst` to every scheme of `table` that mentions one of its
+/// variables; copy-on-write copies a shared `table` only when one does.
+/// Returns whether any scheme was rewritten.
+fn apply_subst_bindings(subst: &Substitution, table: &mut Rc<HashMap<String, TypeScheme>>) -> bool {
+    if !table
+        .values()
+        .any(|scheme| scheme_mentions_any(scheme, subst))
+    {
+        return false;
+    }
+    for scheme in Rc::make_mut(table).values_mut() {
+        if scheme_mentions_any(scheme, subst) {
+            scheme.ty = apply_subst(subst, &scheme.ty);
+            for constraint in &mut scheme.constraints {
+                *constraint = apply_subst_constraint(subst, constraint);
+            }
         }
     }
+    true
 }
 
 /// The payload annotation spelling the resolved alias target `ty`, or
@@ -1972,7 +2161,7 @@ fn infer_let(
         let unified_ty = apply_subst(&s1, &value_typed.ty);
         let wanted = env1.take_wanted_since(mark);
         let scheme = env1.generalize_constrained(&unified_ty, wanted, &s1)?;
-        env1.bind(name.to_string(), scheme.clone());
+        env1.bind_local(name.to_string(), scheme.clone());
 
         let (body_typed, s2) = infer_typed(body, &mut env1)?;
         let subst = compose_owned(s2, s1);
@@ -1997,7 +2186,7 @@ fn infer_let(
         let value_ty = apply_subst(&s1, &value_typed.ty);
         let wanted = env1.take_wanted_since(mark);
         let scheme = env1.generalize_constrained(&value_ty, wanted, &s1)?;
-        env1.bind(name.to_string(), scheme.clone());
+        env1.bind_local(name.to_string(), scheme.clone());
 
         let (body_typed, s2) = infer_typed(body, &mut env1)?;
         let subst = compose_owned(s2, s1);
@@ -2386,7 +2575,7 @@ fn infer_match(
         let mut arm_env = env.clone();
         apply_subst_env(&subst, &mut arm_env);
         for (name, ty) in &bindings {
-            arm_env.bind(name.clone(), TypeScheme::mono(apply_subst(&subst, ty)));
+            arm_env.bind_local(name.clone(), TypeScheme::mono(apply_subst(&subst, ty)));
         }
 
         let (body_typed, body_subst) = infer_typed(body, &mut arm_env)?;
@@ -2583,7 +2772,7 @@ fn infer_fun(
     };
 
     let mut env1 = env.clone();
-    env1.bind(param.to_string(), TypeScheme::mono(param_ty.clone()));
+    env1.bind_local(param.to_string(), TypeScheme::mono(param_ty.clone()));
 
     let (body_typed, s1) = infer_typed(body, &mut env1)?;
     let param_ty = apply_subst(&s1, &param_ty);
@@ -4974,6 +5163,62 @@ mod tests {
         let subst: Substitution = [(TypeVar(2), Type::Char)].into_iter().collect();
         let resolved = vec![eq_constraint(Type::Var(TypeVar(2)))];
         assert_eq!(env.reduce_constraints(resolved, &subst), Ok(vec![]));
+    }
+
+    #[test]
+    fn last_binding_of_a_name_is_visible() {
+        let mut env = TypeEnv::new();
+        env.bind("x".to_string(), TypeScheme::mono(Type::Int));
+        let mut local = env.extend("x".to_string(), Type::Bool);
+        assert_eq!(
+            local.binding_scheme("x"),
+            Some(&TypeScheme::mono(Type::Bool))
+        );
+        assert_eq!(env.binding_scheme("x"), Some(&TypeScheme::mono(Type::Int)));
+        local.bind("x".to_string(), TypeScheme::mono(Type::Char));
+        assert_eq!(local.lookup("x"), Some(Type::Char));
+        assert_eq!(env.lookup("x"), Some(Type::Int));
+    }
+
+    #[test]
+    fn open_top_level_scheme_is_free_unless_shadowed() {
+        let mut env = TypeEnv::new();
+        env.bind("x".to_string(), TypeScheme::mono(Type::Var(TypeVar(0))));
+        assert!(env.top_level_free.contains(&TypeVar(0)));
+        assert!(env.free_vars().contains(&TypeVar(0)));
+        let local = env.extend("x".to_string(), Type::Int);
+        assert!(local.free_vars().is_empty());
+    }
+
+    #[test]
+    fn substitution_on_locals_keeps_top_level_tables_shared() {
+        let mut env = TypeEnv::new();
+        let id_ty = Type::Fun(
+            Box::new(Type::Var(TypeVar(5))),
+            Box::new(Type::Var(TypeVar(5))),
+        );
+        env.bind("id".to_string(), TypeScheme::poly(vec![TypeVar(5)], id_ty));
+        assert!(env.top_level_vars.contains(&TypeVar(5)));
+        assert!(env.top_level_free.is_empty());
+        let mut local = env.extend("open".to_string(), Type::Var(TypeVar(0)));
+        let subst: Substitution = HashMap::from([(TypeVar(0), Type::Bool)]);
+        apply_subst_env(&subst, &mut local);
+        assert!(Rc::ptr_eq(&env.bindings, &local.bindings));
+        assert!(Rc::ptr_eq(&env.top_level_vars, &local.top_level_vars));
+        assert!(Rc::ptr_eq(&env.top_level_free, &local.top_level_free));
+        assert_eq!(local.lookup("open"), Some(Type::Bool));
+    }
+
+    #[test]
+    fn substitution_on_top_level_recomputes_the_caches() {
+        let mut env = TypeEnv::new();
+        env.bind("x".to_string(), TypeScheme::mono(Type::Var(TypeVar(0))));
+        let subst: Substitution = HashMap::from([(TypeVar(0), Type::Int)]);
+        apply_subst_env(&subst, &mut env);
+        assert!(!env.top_level_vars.contains(&TypeVar(0)));
+        assert!(!env.top_level_free.contains(&TypeVar(0)));
+        assert!(env.free_vars().is_empty());
+        assert_eq!(env.lookup("x"), Some(Type::Int));
     }
 
     #[test]
