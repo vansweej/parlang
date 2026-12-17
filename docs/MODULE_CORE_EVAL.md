@@ -98,6 +98,8 @@ stack of `Frame`s. `StepKind` classifies transitions as `Lookup`, `Construct`,
 `Push`, `Beta`, `Unfold`, `Delta`, `Branch`, `CaseSelect`, `LetBind`, `Erase`,
 or terminal `Halt`. `run` evaluates a machine to completion, while `trace`
 produces `TraceStep` snapshots before each transition and a final `Halt` state.
+`trace_with` streams the same sequence through `render`/`emit` callbacks
+without keeping snapshots; `trace` collects through it.
 Both accept optional fuel and report `EvalError::StepLimit` when it is
 exhausted.
 
@@ -110,7 +112,8 @@ machine trace. See ADR 0008 for the machine derivation and transition model.
 Entry points: the `--core` file mode calls `run_core` in
 crates/parlang/src/pipeline.rs. It type checks, inserts dictionaries,
 elaborates and lints, then calls `eval` with an empty `Environment` and
-no fuel. `parlang trace FILE --fuel N` uses `machine::trace` (default
+no fuel. `parlang trace FILE --fuel N` runs `machine::run` as a preflight,
+then streams `machine::trace_with` (default
 fuel 10000) and reports `trace error: step limit of N exceeded` when
 the fuel runs out. The Core REPL (`CoreSession`) keeps a values
 `Environment` across inputs. Type-class dictionaries are ordinary `Con`

@@ -342,11 +342,13 @@ parlang trace f.par --raw        # every machine step
 parlang trace f.par --fuel 500   # step limit (default 10000)
 ```
 
-`pipeline::trace_core` prints numbered reductions as `<i>: <term>` (a single
+`parlang trace` (via `pipeline::trace_core_to`) prints numbered reductions as `<i>: <term>` (a single
 entry may span several lines). With `--raw` it prints every machine step as
 `<i>: [<kind>] <state>`. The last line is `result: <output>`. A result that
-prints natively is read from the traced run's final value; any other result
-comes from a separate run without tracing. The `result:` line is never
+prints natively is read from the final value of an untraced preflight run
+under the same fuel; any other result comes from a further unbounded run.
+Steps are streamed only after the preflight succeeds, so a failing trace
+prints nothing on stdout. The `result:` line is never
 demangled. For `1 + 2`:
 
 ```
@@ -409,7 +411,7 @@ Golden tests are in
 | REPL | `main.rs`: `repl`, `ReplState` |
 | Core run | `pipeline.rs`: `run_core` |
 | Import linking | `pipeline.rs`: `link_file_imports` |
-| Trace | `pipeline.rs`: `trace_core` |
+| Trace | `pipeline.rs`: `trace_core_to` (streaming), `trace_core` |
 | Result printing | `output.rs`: `prints_natively`, `surface_output`, `core_output` |
 | Import search | `modules/source.rs`: `FsSource::from_env` |
 

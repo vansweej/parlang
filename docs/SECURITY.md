@@ -174,8 +174,10 @@ systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 \
 - --fuel counts different units on the two evaluators (tree-walking
   steps on the surface evaluator, CEK machine steps on --core), so a
   fuel value does not transfer exactly between them.
-- The trace subcommand keeps every step in memory; only --fuel bounds
-  its size.
+- The trace subcommand streams its steps, so memory stays bounded by one
+  machine state. An untraced preflight run under the same --fuel comes
+  first, so a failing trace prints nothing on stdout; --fuel bounds
+  both runs.
 - Ctrl+C at the REPL discards the current input but cannot interrupt a
   running evaluation; use --fuel to bound evaluation.
 - Name demangling applies to error messages and dumps, not to program

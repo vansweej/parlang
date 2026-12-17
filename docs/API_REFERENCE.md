@@ -74,6 +74,7 @@ example `type error:` or `lint error:`).
 | `dump_core(program, dot)` | Elaborated Core term as text or DOT, skipping lint |
 | `dump_lint(program, dot)` | Run Core Lint and print `lint ok: <type>`, or output DOT |
 | `trace_core(program, fuel, raw)` | Numbered Core reduction trace, limited by fuel |
+| `trace_core_to(program, fuel, raw, emit)` | Streams the trace entries to `emit` after a preflight; returns the `result:` line |
 | `kernel_check(program, name)` | Kernel eligibility of one top-level function |
 
 `link_imports` and `link_file_imports` return `None` when the program has no
@@ -188,7 +189,7 @@ Lint. See `crates/parlang-core/src/lib.rs`.
 | Terms and types | `Term`, `Type`, `BaseType`, `Kind`, `Alt`, `Lit` |
 | Building | `BuildError`, `BuildResult` |
 | Evaluation | `eval`, `run`, `trace`, `Machine`, `Value`, `Environment`, `EvalError`, `EvalResult` |
-| Tracing | `TraceStep`, `StepKind`, `StepOutcome`, `reduction_terms` |
+| Tracing | `TraceStep`, `StepKind`, `StepOutcome`, `reduction_terms`; streaming `machine::trace_with` |
 | Lint | `lint`, `LintEnv`, `LintError`, `DataCon`, `DataType` |
 | Prelude | `prelude`, `prelude_env`, `PreludeError` |
 | Kernel check | `check_function`, `Report`, `Rule`, `Violation`, `EligibilityError` |

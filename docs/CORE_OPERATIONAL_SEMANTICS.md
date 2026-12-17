@@ -241,8 +241,10 @@ records `Halt` only after returning a final value with an empty continuation.
 `fuel: Option<usize>`. `None` means unbounded. `Some(n)` allows at most `n`
 transitions; when the budget runs out, the run returns `Err(StepLimit)`.
 `parlang trace FILE --fuel N` (default 10000) reports
-`trace error: step limit of N exceeded` when the budget runs out. Its final
-`result:` line comes from a separate untraced run that uses no fuel. The
+`trace error: step limit of N exceeded` when the budget runs out. A preflight
+`machine::run` with the same fuel decides success before any step is
+streamed and supplies a natively printed `result:` value; a non-native
+result comes from a further untraced run that uses no fuel. The
 `--core` file mode also runs with no fuel limit.
 
 ## References

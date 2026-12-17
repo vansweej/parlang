@@ -104,7 +104,7 @@ so the evaluators print values the same way.
 | `--dump --stage core` | `dump_core` |
 | `--dump --stage lint` | `dump_lint` |
 | `--dump` or `--dump-dot`, stage `parsed` | AST text or `program_to_dot` |
-| `trace` | `trace_core` |
+| `trace` | `trace_core_to` (streaming) |
 | `kernel-check` | `kernel_check` |
 | Surface REPL | `typecheck_program_output_with_env`, `surface_program`, `eval_program_with_env`, `surface_output` |
 | Core REPL | `CoreSession::run_input` |
