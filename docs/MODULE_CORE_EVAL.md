@@ -72,15 +72,23 @@ guards the string-literal workloads, and
 `core_allocations_linear_without_literal` is its runtime-built-list
 control.
 
-Two body-size tests in the bench pin the cost of a call. At
-`n = 200`, a recursive function whose body holds 128 inert padding
-terms may allocate at most 1.2 times as much as one with a single
-padding term. One test checks Core, which stays near 1x; it was far
-above that while every call copied the body. The other checks the
-surface evaluator. It copies a `rec` body once, when it builds the
-recursive closure, and shares it on saturated calls. Only its
-partial-application path still copies a residual body per call;
-sharing that body is the remaining surface work.
+Body-size tests in the bench pin the cost of a call. At
+`n = 200`, a function whose body holds 128 inert padding terms
+may allocate at most 1.2 times as much as one with a single
+padding term. Three workload pairs are checked on both
+evaluators: a saturated recursive call, a partial application
+of a recursive function, and a full call of a non-recursive
+curried function. Core stays near 1x on all three; it was far
+above that while every call copied the body. The surface
+evaluator copies a `rec` body once, when it builds the
+recursive closure, and shares it on saturated calls. Partial
+application, and applying a closure whose body is a `fun`,
+return a peeled closure that shares the root body and counts
+the `fun` layers to descend, so they copy nothing. The surface
+evaluator still copies a `fun` evaluated under a `let`, `if`,
+`match` or argument position, and a `rec` expression, once per
+evaluation of that expression; sharing those needs a shared
+AST (post-freeze).
 
 Dropping a long constructor chain or scope chain is iterative: the
 `Fields` payload and `Environment` drop through a worklist, so tearing

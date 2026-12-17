@@ -140,6 +140,7 @@ resulting environment. For a program without a body, it returns `Int(0)`.
 | `Int`, `Bool`, `Char`, `Float` | Primitive values |
 | `Closure` | Function with its captured environment |
 | `RecClosure` | Recursive function that refers to itself |
+| `PeeledClosure` | Partially applied function that shares its body |
 | `Tuple` | Tuple of values |
 | `Record` | Record of named fields |
 | `Variant` | Data constructor applied to its arguments |

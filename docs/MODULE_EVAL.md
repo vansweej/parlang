@@ -31,6 +31,7 @@ entry points are pipeline::prepare_surface and pipeline::surface_program.
 | Float | 64-bit float |
 | Closure | Parameter, Rc-shared body and captured environment |
 | RecClosure | Like Closure, plus its own name for recursion |
+| PeeledClosure | Parameter, Rc-shared root body, fun layers to descend, captured environment |
 | Tuple | Ordered sequence of values, shared as `Rc<[Value]>` |
 | Record | Map from field name to value, shared as `Rc<HashMap<String, Value>>` |
 | Variant | Constructor name plus payload values, shared as `Rc<[Value]>` |
@@ -46,10 +47,16 @@ program output; see Show Primitives and Output.
 
 Runtime values share structure instead of copying it. Environment frames
 are Rc-shared (extend is O(1)), Tuple, Record and Variant payloads are
-Rc-shared, and Closure and RecClosure hold their body as Rc<Expr>. Cloning a
-value, looking up a variable and re-binding a recursive closure are
-reference-count bumps. eval_with_tco walks the body by reference, so tail
-iterations copy no syntax. The non-ignored value_sharing_is_linear test in
+Rc-shared, and Closure, RecClosure and PeeledClosure hold their body as
+Rc<Expr>. Cloning a value, looking up a variable and re-binding a recursive
+closure are reference-count bumps. eval_with_tco walks the body by
+reference, so tail iterations copy no syntax. Partial application of a
+RecClosure, and applying any closure whose body is itself a fun, return a
+PeeledClosure: it shares the root body and records how many fun layers to
+descend, so no body is copied. A fun evaluated under a let, if, match or
+argument position, and a rec expression, still copy their body once per
+evaluation of that expression; sharing those needs a shared AST and is
+post-freeze work. The non-ignored value_sharing_is_linear test in
 crates/parlang/tests/value_sharing_bench.rs guards linear peak memory; the
 ignored value_sharing_report prints the per-workload table. Dropping a long
 runtime value or environment chain is iterative (worklist teardown in the
@@ -100,7 +107,7 @@ eval starts eval_inner at depth 0. eval_inner dispatches on the expression.
 
 | Form | Function |
 |------|----------|
-| Application | eval_app, apply_value_spine, apply_rec_closure |
+| Application | eval_app, apply_value_spine, apply_closure_body, apply_rec_closure |
 | Recursive binding | eval_rec |
 | If | eval_if |
 | Match | eval_match, match_pattern |
@@ -124,6 +131,7 @@ stay in tail position. Helpers:
 - collect_app_spine flattens a nested application into head and arguments.
 - is_tail_call_to checks that a call targets the current rec name.
 - peel_rec_params and rec_arity find the parameter list of a rec function.
+- descend_fun_layers and apply_closure_body apply a PeeledClosure by reference.
 
 ## Pattern Matching
 
@@ -185,19 +193,21 @@ The unreachable variants guard direct library use on unchecked ASTs.
 
 ## Limits
 
-- Depth guard: eval_inner returns RecursionLimit past DEFAULT_MAX_EVAL_DEPTH
-  (4000). Tests can lower it. Tail calls do not add depth, and neither
-  does the last argument of a constructor: eval_constructor walks a
-  right-nested constructor spine (such as the Cons chain of a string
-  literal) iteratively and builds the values bottom-up.
+- Depth guard: charge_eval_entry returns RecursionLimit past
+  DEFAULT_MAX_EVAL_DEPTH (4000). It runs on every eval_inner entry and on
+  each fun layer that apply_closure_body peels into a PeeledClosure. Tests
+  can lower the limit. Tail calls do not add depth, and neither does the
+  last argument of a constructor: eval_constructor walks a right-nested
+  constructor spine (such as the Cons chain of a string literal)
+  iteratively and builds the values bottom-up.
 - Step budget: eval_program_with_fuel and eval_program_with_env_and_fuel
-  install an opt-in thread-local budget; each eval_inner entry and each
-  eval_with_tco iteration spends one step, and StepLimit is returned when
-  it runs out. Without a budget nothing is counted.
+  install an opt-in thread-local budget; each charge_eval_entry call and
+  each eval_with_tco iteration spends one step, and StepLimit is returned
+  when it runs out. Without a budget nothing is counted.
 - Stack: run_on_evaluator_stack runs the evaluator on a worker thread with
   a 256 MiB stack (EVALUATOR_STACK_SIZE). EvaluatorStackError reports a
   spawn failure or a worker panic.
-- There is no step or fuel limit; a non-terminating tail loop runs forever.
+- Without a step budget, a non-terminating tail loop runs forever.
 
 ## Callers
 
