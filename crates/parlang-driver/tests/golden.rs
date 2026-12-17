@@ -443,7 +443,16 @@ fn surface_fuel_stops_a_divergent_program() {
 
 #[test]
 fn trace_step_limit() {
+    let raw = run_driver(&["trace", "--raw", "--fuel", "1"], "arithmetic.par");
+    assert!(!raw.status.success());
+    assert!(raw.stdout.is_empty(), "raw stdout was: {:?}", raw.stdout);
+    let raw_stderr = String::from_utf8(raw.stderr).expect("stderr is valid utf-8");
+    assert!(
+        raw_stderr.contains("step limit"),
+        "stderr was: {raw_stderr}"
+    );
     let output = run_driver(&["trace", "--fuel", "1"], "arithmetic.par");
+    assert!(output.stdout.is_empty(), "stdout was: {:?}", output.stdout);
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).expect("stderr is valid utf-8");
     assert!(stderr.contains("step limit"), "stderr was: {stderr}");
