@@ -2386,7 +2386,7 @@ fn infer_match(
         let mut arm_env = env.clone();
         apply_subst_env(&subst, &mut arm_env);
         for (name, ty) in &bindings {
-            arm_env = arm_env.extend(name.clone(), apply_subst(&subst, ty));
+            arm_env.bind(name.clone(), TypeScheme::mono(apply_subst(&subst, ty)));
         }
 
         let (body_typed, body_subst) = infer_typed(body, &mut arm_env)?;
@@ -2583,7 +2583,7 @@ fn infer_fun(
     };
 
     let mut env1 = env.clone();
-    env1 = env1.extend(param.to_string(), param_ty.clone());
+    env1.bind(param.to_string(), TypeScheme::mono(param_ty.clone()));
 
     let (body_typed, s1) = infer_typed(body, &mut env1)?;
     let param_ty = apply_subst(&s1, &param_ty);
