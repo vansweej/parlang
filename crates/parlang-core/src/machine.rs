@@ -7,8 +7,9 @@ use std::rc::Rc;
 /// The current term being evaluated or value being returned.
 #[derive(Debug, Clone)]
 pub enum Control {
-    /// Evaluate a Core term.
-    Eval(Term),
+    /// Evaluate a Core term. The term is shared with the program or closure
+    /// it came from, so entering it never copies it.
+    Eval(Rc<Term>),
     /// Return a computed value to the continuation.
     Return(Value),
 }
@@ -17,13 +18,13 @@ pub enum Control {
 #[derive(Debug, Clone)]
 pub enum Frame {
     /// Evaluate an application argument after its function.
-    AppArg(Term, Environment),
+    AppArg(Rc<Term>, Environment),
     /// Apply a function value to the returned argument.
     AppCall(Value),
     /// Bind a `let` value before evaluating its body.
-    LetBody(String, Term, Environment),
+    LetBody(String, Rc<Term>, Environment),
     /// Select a conditional branch after evaluating its condition.
-    IfBranch(Term, Term, Environment),
+    IfBranch(Rc<Term>, Rc<Term>, Environment),
     /// Accumulate primitive arguments left to right: the operator, the
     /// values so far, the shared argument terms, and the index of the next
     /// argument to evaluate.
@@ -50,7 +51,7 @@ pub struct State {
 impl State {
     fn new(term: &Term, env: &Environment) -> Self {
         Self {
-            control: Control::Eval(term.clone()),
+            control: Control::Eval(Rc::new(term.clone())),
             env: env.clone(),
             kont: Vec::new(),
         }
@@ -251,27 +252,27 @@ impl Machine {
     pub fn step(&mut self) -> Result<StepOutcome, EvalError> {
         let control = std::mem::replace(&mut self.state.control, Control::Return(Value::Unit));
         match control {
-            Control::Eval(term) => self.step_eval(term),
+            Control::Eval(term) => self.step_eval(&term),
             Control::Return(value) => self.step_return(value),
         }
     }
 
-    fn step_eval(&mut self, term: Term) -> Result<StepOutcome, EvalError> {
+    /// Steps an `Eval` control. The term is borrowed: each transition keeps
+    /// only reference-counted handles to the children it needs.
+    fn step_eval(&mut self, term: &Term) -> Result<StepOutcome, EvalError> {
         match term {
             Term::Var(name) => self.eval_var(name),
             Term::Lit(literal) => {
-                self.state.control = Control::Return(value_from_lit(&literal));
+                self.state.control = Control::Return(value_from_lit(literal));
                 Ok(StepOutcome::Continue(StepKind::Construct))
             }
             Term::Lam(param, param_ty, body) => Ok(self.eval_lam(param, param_ty, body)),
-            Term::App(function, argument) => Ok(self.eval_app(own(function), own(argument))),
-            Term::Let(name, value, body) => Ok(self.eval_let(name, own(value), own(body))),
-            Term::LetRec(name, ann, value, body) => {
-                self.eval_letrec(name, ann, own(value), own(body))
-            }
-            Term::Con(name, _ty_args, args) => self.eval_con(&name, &args),
-            Term::TyLam(_, _, inner) | Term::TyApp(inner, _) => Ok(self.eval_erased(own(inner))),
-            Term::Case(scrutinee, alts) => Ok(self.eval_case(own(scrutinee), alts)),
+            Term::App(function, argument) => Ok(self.eval_app(function, argument)),
+            Term::Let(name, value, body) => Ok(self.eval_let(name, value, body)),
+            Term::LetRec(name, ann, value, body) => self.eval_letrec(name, ann, value, body),
+            Term::Con(name, _ty_args, args) => self.eval_con(name, args),
+            Term::TyLam(_, _, inner) | Term::TyApp(inner, _) => Ok(self.eval_erased(inner)),
+            Term::Case(scrutinee, alts) => Ok(self.eval_case(scrutinee, alts)),
         }
     }
 
@@ -298,54 +299,59 @@ impl Machine {
         }
     }
 
-    fn eval_var(&mut self, name: String) -> Result<StepOutcome, EvalError> {
+    fn eval_var(&mut self, name: &str) -> Result<StepOutcome, EvalError> {
         let value = self
             .state
             .env
-            .lookup(&name)
+            .lookup(name)
             .cloned()
-            .ok_or(EvalError::UnboundVar(name))?;
+            .ok_or_else(|| EvalError::UnboundVar(name.to_string()))?;
         self.state.control = Control::Return(value);
         Ok(StepOutcome::Continue(StepKind::Lookup))
     }
 
+    /// Builds a closure that shares `body` with its `Lam` term.
     fn eval_lam(
         &mut self,
-        param: String,
-        param_ty: crate::ty::Type,
-        body: std::rc::Rc<Term>,
+        param: &str,
+        param_ty: &crate::ty::Type,
+        body: &Rc<Term>,
     ) -> StepOutcome {
-        self.state.control = Control::Return(Value::Closure(std::rc::Rc::new(ClosureData {
-            param,
-            param_ty,
-            body,
+        self.state.control = Control::Return(Value::Closure(Rc::new(ClosureData {
+            param: param.to_string(),
+            param_ty: param_ty.clone(),
+            body: Rc::clone(body),
             env: self.state.env.clone(),
         })));
         StepOutcome::Continue(StepKind::Construct)
     }
 
-    fn eval_app(&mut self, function: Term, argument: Term) -> StepOutcome {
+    fn eval_app(&mut self, function: &Rc<Term>, argument: &Rc<Term>) -> StepOutcome {
         self.state
             .kont
-            .push(Frame::AppArg(argument, self.state.env.clone()));
-        self.state.control = Control::Eval(function);
+            .push(Frame::AppArg(Rc::clone(argument), self.state.env.clone()));
+        self.state.control = Control::Eval(Rc::clone(function));
         StepOutcome::Continue(StepKind::Push)
     }
 
-    fn eval_let(&mut self, name: String, value: Term, body: Term) -> StepOutcome {
-        self.state
-            .kont
-            .push(Frame::LetBody(name, body, self.state.env.clone()));
-        self.state.control = Control::Eval(value);
+    fn eval_let(&mut self, name: &str, value: &Rc<Term>, body: &Rc<Term>) -> StepOutcome {
+        self.state.kont.push(Frame::LetBody(
+            name.to_string(),
+            Rc::clone(body),
+            self.state.env.clone(),
+        ));
+        self.state.control = Control::Eval(Rc::clone(value));
         StepOutcome::Continue(StepKind::Push)
     }
 
+    /// Binds `name` to a recursive closure that shares the body of the `Lam`
+    /// value, then evaluates `body`.
     fn eval_letrec(
         &mut self,
-        name: String,
-        ann: crate::ty::Type,
-        value: Term,
-        body: Term,
+        name: &str,
+        ann: &crate::ty::Type,
+        value: &Term,
+        body: &Rc<Term>,
     ) -> Result<StepOutcome, EvalError> {
         let Term::Lam(param, param_ty, lambda_body) = value else {
             return Err(EvalError::TypeMismatch {
@@ -353,17 +359,16 @@ impl Machine {
                 found: "non-lambda".to_string(),
             });
         };
-        let binding_name = name.clone();
-        let rec = Value::RecClosure(std::rc::Rc::new(RecClosureData {
-            name,
-            param,
-            param_ty,
-            ann,
-            body: lambda_body,
+        let rec = Value::RecClosure(Rc::new(RecClosureData {
+            name: name.to_string(),
+            param: param.clone(),
+            param_ty: param_ty.clone(),
+            ann: ann.clone(),
+            body: Rc::clone(lambda_body),
             env: self.state.env.clone(),
         }));
-        self.state.env = self.state.env.extend(&binding_name, rec);
-        self.state.control = Control::Eval(body);
+        self.state.env = self.state.env.extend(name, rec);
+        self.state.control = Control::Eval(Rc::clone(body));
         Ok(StepOutcome::Continue(StepKind::LetBind))
     }
 
@@ -384,14 +389,14 @@ impl Machine {
         let [condition, then_term, else_term] = args else {
             return Err(arity_error(3, args.len()));
         };
-        let then_branch = then_term.clone();
-        let else_branch = else_term.clone();
+        let then_branch = Rc::new(then_term.clone());
+        let else_branch = Rc::new(else_term.clone());
         self.state.kont.push(Frame::IfBranch(
             then_branch,
             else_branch,
             self.state.env.clone(),
         ));
-        self.state.control = Control::Eval(condition.clone());
+        self.state.control = Control::Eval(Rc::new(condition.clone()));
         Ok(StepOutcome::Continue(StepKind::Push))
     }
 
@@ -405,7 +410,7 @@ impl Machine {
         let Some(operand) = args.first() else {
             return Err(arity_error(expected, 0));
         };
-        self.state.control = Control::Eval(operand.clone());
+        self.state.control = Control::Eval(Rc::new(operand.clone()));
         self.state.kont.push(Frame::PrimArgs(
             op.to_string(),
             Vec::with_capacity(expected),
@@ -423,7 +428,7 @@ impl Machine {
             self.state.control = Control::Return(Value::con(name, Vec::new()));
             return StepOutcome::Continue(StepKind::Construct);
         };
-        self.state.control = Control::Eval(field.clone());
+        self.state.control = Control::Eval(Rc::new(field.clone()));
         self.state.kont.push(Frame::ConArgs(
             name.to_string(),
             Vec::with_capacity(args.len()),
@@ -434,20 +439,25 @@ impl Machine {
         StepOutcome::Continue(StepKind::Push)
     }
 
-    fn eval_erased(&mut self, inner: Term) -> StepOutcome {
-        self.state.control = Control::Eval(inner);
+    fn eval_erased(&mut self, inner: &Rc<Term>) -> StepOutcome {
+        self.state.control = Control::Eval(Rc::clone(inner));
         StepOutcome::Continue(StepKind::Erase)
     }
 
-    fn eval_case(&mut self, scrutinee: Term, alts: Rc<[Alt]>) -> StepOutcome {
+    fn eval_case(&mut self, scrutinee: &Rc<Term>, alts: &Rc<[Alt]>) -> StepOutcome {
         self.state
             .kont
-            .push(Frame::CaseAlts(alts, self.state.env.clone()));
-        self.state.control = Control::Eval(scrutinee);
+            .push(Frame::CaseAlts(Rc::clone(alts), self.state.env.clone()));
+        self.state.control = Control::Eval(Rc::clone(scrutinee));
         StepOutcome::Continue(StepKind::Push)
     }
 
-    fn return_app_arg(&mut self, value: Value, argument: Term, env: Environment) -> StepOutcome {
+    fn return_app_arg(
+        &mut self,
+        value: Value,
+        argument: Rc<Term>,
+        env: Environment,
+    ) -> StepOutcome {
         self.state.kont.push(Frame::AppCall(value));
         self.state.env = env;
         self.state.control = Control::Eval(argument);
@@ -456,33 +466,29 @@ impl Machine {
 
     fn return_app_call(&mut self, value: Value, callee: Value) -> Result<StepOutcome, EvalError> {
         match callee {
-            Value::Closure(closure) => Ok(self.apply_closure(value, closure)),
+            Value::Closure(closure) => Ok(self.apply_closure(value, &closure)),
             Value::RecClosure(closure) => Ok(self.apply_rec_closure(value, &closure)),
             _ => Err(EvalError::NotAFunction),
         }
     }
 
-    fn apply_closure(&mut self, value: Value, closure: std::rc::Rc<ClosureData>) -> StepOutcome {
+    /// Enters the body of `closure`, which it shares with its `Lam` term:
+    /// O(1) in the size of the body.
+    fn apply_closure(&mut self, value: Value, closure: &ClosureData) -> StepOutcome {
         self.state.env = closure.env.extend(&closure.param, value);
-        let body = match std::rc::Rc::try_unwrap(closure) {
-            Ok(owned) => own(owned.body),
-            Err(shared) => Term::clone(&shared.body),
-        };
-        self.state.control = Control::Eval(body);
+        self.state.control = Control::Eval(Rc::clone(&closure.body));
         StepOutcome::Continue(StepKind::Beta)
     }
 
-    fn apply_rec_closure(
-        &mut self,
-        value: Value,
-        closure: &std::rc::Rc<RecClosureData>,
-    ) -> StepOutcome {
-        let recursive = Value::RecClosure(std::rc::Rc::clone(closure));
+    /// Re-binds the recursive name and enters the shared body of `closure`:
+    /// O(1) in the size of the body.
+    fn apply_rec_closure(&mut self, value: Value, closure: &Rc<RecClosureData>) -> StepOutcome {
+        let recursive = Value::RecClosure(Rc::clone(closure));
         self.state.env = closure
             .env
             .extend(&closure.name, recursive)
             .extend(&closure.param, value);
-        self.state.control = Control::Eval(Term::clone(&closure.body));
+        self.state.control = Control::Eval(Rc::clone(&closure.body));
         StepOutcome::Continue(StepKind::Unfold)
     }
 
@@ -490,7 +496,7 @@ impl Machine {
         &mut self,
         value: Value,
         name: &str,
-        body: Term,
+        body: Rc<Term>,
         env: &Environment,
     ) -> StepOutcome {
         self.state.env = env.extend(name, value);
@@ -501,8 +507,8 @@ impl Machine {
     fn return_if(
         &mut self,
         value: Value,
-        then_term: Term,
-        else_term: Term,
+        then_term: Rc<Term>,
+        else_term: Rc<Term>,
         env: Environment,
     ) -> Result<StepOutcome, EvalError> {
         let branch = match value {
@@ -540,7 +546,7 @@ impl Machine {
             .kont
             .push(Frame::PrimArgs(op, done, args, next + 1, env.clone()));
         self.state.env = env;
-        self.state.control = Control::Eval(operand);
+        self.state.control = Control::Eval(Rc::new(operand));
         Ok(StepOutcome::Continue(StepKind::Push))
     }
 
@@ -564,7 +570,7 @@ impl Machine {
             .kont
             .push(Frame::ConArgs(name, done, args, next + 1, env.clone()));
         self.state.env = env;
-        self.state.control = Control::Eval(field);
+        self.state.control = Control::Eval(Rc::new(field));
         StepOutcome::Continue(StepKind::Push)
     }
 
@@ -594,7 +600,7 @@ impl Machine {
             call_env = call_env.extend(binder, arg);
         }
         self.state.env = call_env;
-        self.state.control = Control::Eval(own(Rc::clone(&alt.body)));
+        self.state.control = Control::Eval(Rc::clone(&alt.body));
         Ok(StepOutcome::Continue(StepKind::CaseSelect))
     }
 }
@@ -694,12 +700,6 @@ pub fn reduction_terms(steps: &[TraceStep]) -> Vec<String> {
         .filter(|step| step.is_reduction() || step.kind == StepKind::Halt)
         .map(|step| step.state.readback().to_text())
         .collect()
-}
-
-/// Takes the term out of `shared` when this is its only handle; otherwise
-/// clones the node, whose children stay shared.
-fn own(shared: Rc<Term>) -> Term {
-    Rc::unwrap_or_clone(shared)
 }
 
 fn value_from_lit(literal: &Lit) -> Value {
@@ -1326,6 +1326,27 @@ mod tests {
         assert!(matches!(
             (&closure, &copy),
             (Value::Closure(left), Value::Closure(right)) if std::rc::Rc::ptr_eq(left, right)
+        ));
+        Ok(())
+    }
+
+    /// Applying a closure enters the body it shares with its `Lam` term, so
+    /// no copy of the body is made.
+    #[test]
+    fn applied_closure_shares_the_lambda_body() -> Result<(), Box<dyn std::error::Error>> {
+        let function = lam("x", BaseType::Int, con("+", vec![var("x")?, int(1)])?)?;
+        let Term::Lam(_, _, body) = &function else {
+            return Err("lam builds a Lam".into());
+        };
+        let body = Rc::clone(body);
+        let term = app(function, int(2));
+        let mut machine = Machine::new(&term, &Environment::new());
+        for _ in 0..5 {
+            assert!(matches!(machine.step()?, StepOutcome::Continue(_)));
+        }
+        assert!(matches!(
+            &machine.state().control,
+            Control::Eval(current) if Rc::ptr_eq(current, &body)
         ));
         Ok(())
     }

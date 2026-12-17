@@ -47,7 +47,7 @@ fn if_trace_does_not_evaluate_untaken_branch() -> Result<(), Box<dyn std::error:
     assert!(!steps.iter().any(|step| {
         matches!(
             &step.state.control,
-            Control::Eval(Term::Var(name)) if name == "nope"
+            Control::Eval(term) if matches!(term.as_ref(), Term::Var(name) if name == "nope")
         )
     }));
     Ok(())
