@@ -44,21 +44,44 @@ Core values share structure: environments are `Rc` scope chains,
 constructor payloads are `Rc<[Value]>`, and closure payloads are
 `Rc<ClosureData>` / `Rc<RecClosureData>`. Variable lookup and the
 recursive re-binding in `apply_rec_closure` are reference-count bumps.
-Applying a closure clones only its body term (none when the closure is
-uniquely held). The non-ignored `value_sharing_is_linear` test in
+The non-ignored `value_sharing_is_linear` test in
 `crates/parlang/tests/value_sharing_bench.rs` guards linear peak memory.
-Its `body_size_allocation_ratio_detects_body_clone` test is today a
-lower-bound detector: allocations must grow with function body size, the
-cost of the per-call body clone. RT-3 (Core) and RT-4 (Surface) tighten it
-to an upper bound near 1x once the clone is gone.
 
-The machine moves the argument terms of constructors, primitives and `if`
-into its frames instead of cloning them. Evaluating a long string literal
-(an n-deep `Cons` term) therefore allocates linearly. The non-ignored
-`core_allocation_count_is_linear` test guards the Core allocation count
-of the string-literal workloads, and
+### Term sharing
+
+Core terms share structure too. Every child of a `Term` is an
+`Rc<Term>`, constructor arguments are an `Rc<[Term]>`, and case
+alternatives are an `Rc<[Alt]>` whose bodies are `Rc<Term>`. Cloning a
+term therefore copies only its root node.
+
+The machine's control holds an `Rc<Term>` and its frames hold `Rc`
+handles. A step borrows the current node and keeps handles to the
+children it needs. A closure shares its body with the `Lam` it came
+from, so applying a closure, or unfolding a recursive one, costs O(1)
+in the size of its body. Loading a program into the machine is O(1)
+as well.
+
+Pending arguments of constructors and primitives stay in their shared
+argument slice. A `ConArgs` or `PrimArgs` frame keeps the slice and
+the index of the next argument, so no vector is shifted. Entering one
+argument, or one branch of `if`, copies only that node. Frames print
+the arguments that are still pending, so trace output is unchanged.
+Evaluating a long string literal (an n-deep `Cons` term) allocates
+linearly. The non-ignored `core_allocation_count_is_linear` test
+guards the string-literal workloads, and
 `core_allocations_linear_without_literal` is its runtime-built-list
-control. Per-call closure body clones remain (constant per call).
+control.
+
+Two body-size tests in the bench pin the cost of a call. At
+`n = 200`, a recursive function whose body holds 128 inert padding
+terms may allocate at most 1.2 times as much as one with a single
+padding term. One test checks Core, which stays near 1x; it was far
+above that while every call copied the body. The other checks the
+surface evaluator. It copies a `rec` body once, when it builds the
+recursive closure, and shares it on saturated calls. Only its
+partial-application path still copies a residual body per call;
+sharing that body is the remaining surface work.
+
 Dropping a long constructor chain or scope chain is iterative: the
 `Fields` payload and `Environment` drop through a worklist, so tearing
 down a million-element runtime list never overflows the native stack.

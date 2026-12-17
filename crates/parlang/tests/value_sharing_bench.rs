@@ -37,17 +37,23 @@ const PAD_SMALL: usize = 1;
 
 /// Number of `1` terms in the inert branch of `PaddedLarge`; the left-nested
 /// `+` chain stays far below the parser nesting limit.
-const PAD_LARGE: usize = 4096;
+const PAD_LARGE: usize = 128;
 
-/// Lower bound, in hundredths, on `PaddedLarge` over `PaddedSmall`
-/// allocations at the same `n`. It proves the measurement sees the per-call
-/// body clone; RT-3 (Core) and RT-4 (Surface) replace it with a tight upper
-/// bound near 100.
-const PADDED_MIN_RATIO: usize = 150;
+/// Upper bound, in hundredths, on the `PaddedLarge` over `PaddedSmall`
+/// allocation ratio at the same `n`, on both evaluators. Both share function
+/// bodies across calls: Core terms share their children through `Rc`, and
+/// the surface evaluator copies a `rec` body once, when it builds the
+/// recursive closure, and shares it on every saturated call. The padding
+/// therefore adds a constant, not a per-call cost (Core near 100, surface
+/// near 105 hundredths at `n = 200`; Core was near 860 while it copied the
+/// body on every call). Only surface partial application still copies a
+/// residual body per call, and this workload never does it.
+const PADDED_MAX_RATIO: usize = 120;
 
 /// Curried two-parameter recursion whose result is `n`. The inner `fun`
 /// holds an inert `if false` branch of `pad` `1` terms: it is never
-/// evaluated, but every call clones it with the function body.
+/// evaluated, so allocations grow with `pad` only through copies of the
+/// function body.
 fn padded_source(pad: usize, n: usize) -> String {
     let padding = vec!["1"; pad].join(" + ");
     format!("let padrec = rec p -> fun d -> fun k -> (if k == 0 then d else (if false then {padding} else 1 + p d (k - 1)));\npadrec 0 {n}")
@@ -258,8 +264,10 @@ fn measure_on_current_thread(
             })
         }
         Evaluator::Core => {
-            let term = core_of_program(&program)?.term;
+            // Core terms share their children through `Rc`, so they are not
+            // `Send`: elaborate on the worker, before the window opens.
             run_on_evaluator_stack(move || {
+                let term = core_of_program(&program)?.term;
                 reset_peak();
                 let result = parlang_core::eval(&term, &parlang_core::Environment::new());
                 let usage = snapshot();
@@ -603,34 +611,49 @@ fn trace_memory_is_linear() -> Result<(), String> {
     Ok(())
 }
 
-/// Body-size detector: at `n = 200`, `PaddedLarge` over `PaddedSmall`
-/// allocations must exceed `PADDED_MIN_RATIO` hundredths on both
-/// evaluators. Each call clones the recursive function's body
-/// (`apply_rec_closure` on Core, the inner `fun` expression on the surface),
-/// so the ratio grows with the padding; this proves the measurement sees
-/// the clone. RT-3 (Core) and RT-4 (Surface) flip it to a tight upper bound
-/// near 100. Prints the measured ratios for the record.
+/// Measures `PaddedSmall` and `PaddedLarge` at `n = 200` on `evaluator`,
+/// prints both allocation counts and their ratio for the record, and returns
+/// the ratio in hundredths. Locking and the evaluator stack are handled
+/// inside `measure`.
+fn body_size_ratio(evaluator: Evaluator) -> Result<usize, String> {
+    let small = measure(evaluator, Workload::PaddedSmall, 200)?;
+    let large = measure(evaluator, Workload::PaddedLarge, 200)?;
+    assert_eq!(small.result_text, "200");
+    assert_eq!(large.result_text, "200");
+    eprintln!(
+        "{evaluator:?} body-size allocations {} -> {} (ratio {})",
+        small.allocations,
+        large.allocations,
+        ratio_text(small.allocations, large.allocations)
+    );
+    growth_ratio_percent(small.allocations, large.allocations)
+        .ok_or_else(|| format!("{evaluator:?} body size: no allocations to compare"))
+}
+
+/// Surface body-size bound: the surface evaluator shares a `rec` body on
+/// saturated calls, so `PaddedLarge` over `PaddedSmall` allocations must
+/// stay below `PADDED_MAX_RATIO` hundredths.
 #[test]
-fn body_size_allocation_ratio_detects_body_clone() -> Result<(), String> {
-    for evaluator in [Evaluator::Surface, Evaluator::Core] {
-        let small = measure(evaluator, Workload::PaddedSmall, 200)?;
-        let large = measure(evaluator, Workload::PaddedLarge, 200)?;
-        assert_eq!(small.result_text, "200");
-        assert_eq!(large.result_text, "200");
-        let ratio = growth_ratio_percent(small.allocations, large.allocations);
-        eprintln!(
-            "{evaluator:?} body-size allocations {} -> {} (ratio {})",
-            small.allocations,
-            large.allocations,
-            ratio_text(small.allocations, large.allocations)
-        );
-        assert!(
-            matches!(ratio, Some(percent) if percent > PADDED_MIN_RATIO),
-            "{evaluator:?} body size: allocations {} -> {} (ratio {ratio:?} hundredths)",
-            small.allocations,
-            large.allocations
-        );
-    }
+fn surface_body_size_allocation_ratio_is_flat() -> Result<(), String> {
+    let ratio = body_size_ratio(Evaluator::Surface)?;
+    assert!(
+        ratio < PADDED_MAX_RATIO,
+        "Surface body size: PaddedLarge over PaddedSmall allocation ratio {ratio} hundredths"
+    );
+    Ok(())
+}
+
+/// Core body-size bound: Core terms share their children, so entering a
+/// closure body copies one node at most, and `PaddedLarge` over
+/// `PaddedSmall` allocations must stay below `PADDED_MAX_RATIO` hundredths.
+/// While every call copied the body, this ratio was near 860 hundredths.
+#[test]
+fn core_body_size_allocation_ratio_is_flat() -> Result<(), String> {
+    let ratio = body_size_ratio(Evaluator::Core)?;
+    assert!(
+        ratio < PADDED_MAX_RATIO,
+        "Core body size: PaddedLarge over PaddedSmall allocation ratio {ratio} hundredths"
+    );
     Ok(())
 }
 

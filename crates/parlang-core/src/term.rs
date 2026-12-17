@@ -40,6 +40,7 @@
 //! ch.3-6 and is orthogonal to this binder decision.
 
 use crate::base_type::BaseType;
+use std::rc::Rc;
 
 /// A literal value in a Core term.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,49 +82,52 @@ pub struct Alt {
     pub con: String,
     /// Positional binder names, one per constructor field.
     pub binders: Vec<String>,
-    /// The body evaluated when this alternative is selected.
-    pub body: Term,
+    /// The body evaluated when this alternative is selected, shared so the
+    /// machine enters it without copying it.
+    pub body: Rc<Term>,
 }
 
 /// A Core term.
 ///
 /// Binders are named (`String`); see the module documentation for the ADR
-/// covering that choice.
+/// covering that choice. Every child term is `Rc`-shared, with constructor
+/// arguments and case alternatives as shared slices, so cloning a term
+/// copies only its root node.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Term {
     /// A variable reference by name.
     Var(String),
     /// A lambda abstraction: binder name, binder type, and body.
-    Lam(String, crate::ty::Type, Box<Term>),
+    Lam(String, crate::ty::Type, Rc<Term>),
     /// An application of a function term to an argument term.
-    App(Box<Term>, Box<Term>),
+    App(Rc<Term>, Rc<Term>),
     /// A non-recursive `let`: binder name, bound value, and body.
-    Let(String, Box<Term>, Box<Term>),
+    Let(String, Rc<Term>, Rc<Term>),
     /// A recursive `letrec`: binder name, the recursive binder's declared type,
     /// bound value, and body (explicitly typed Core; see
     /// `docs/adr/0007-core-explicit-typing-and-lint.md`).
-    LetRec(String, crate::ty::Type, Box<Term>, Box<Term>),
+    LetRec(String, crate::ty::Type, Rc<Term>, Rc<Term>),
     /// A literal.
     Lit(Lit),
     /// A constructor application: constructor name, explicit type arguments
     /// (empty for reserved primitives and untyped construction), and ordered
-    /// value arguments.
-    Con(String, Vec<crate::ty::Type>, Vec<Term>),
+    /// value arguments in a shared slice.
+    Con(String, Vec<crate::ty::Type>, Rc<[Term]>),
 
     /// A type abstraction (System-F big lambda): a type binder, the binder's
     /// kind (`Kind::Star` for an ordinary type variable; see
     /// `docs/adr/0011-core-kinds.md`), and a body. Erased at runtime (see
     /// `docs/adr/0006-core-system-f-term-erasure.md`).
-    TyLam(String, crate::kind::Kind, Box<Term>),
+    TyLam(String, crate::kind::Kind, Rc<Term>),
     /// A type application: a term and the type it is applied to. Erased at
     /// runtime (see `docs/adr/0006-core-system-f-term-erasure.md`).
-    TyApp(Box<Term>, crate::ty::Type),
+    TyApp(Rc<Term>, crate::ty::Type),
 
     /// A low-level tag-switch eliminator: a scrutinee and one alternative
     /// per constructor of its type (positional, unannotated binders). Rich
     /// patterns and exhaustiveness live in the surface/elaborator; see
     /// `docs/adr/0003-core-case-eliminator.md`.
-    Case(Box<Term>, Vec<Alt>),
+    Case(Rc<Term>, Rc<[Alt]>),
 }
 
 #[cfg(test)]
@@ -144,12 +148,12 @@ mod tests {
         let a = Term::Lam(
             "x".to_string(),
             crate::ty::Type::Base(BaseType::Int),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         let b = Term::Lam(
             "x".to_string(),
             crate::ty::Type::Base(BaseType::Int),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         let c = Term::Var("y".to_string());
         assert_eq!(a, b);

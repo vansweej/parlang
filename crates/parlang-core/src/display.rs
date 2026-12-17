@@ -96,13 +96,14 @@ mod tests {
     use super::*;
     use crate::base_type::BaseType;
     use crate::term::Alt;
+    use std::rc::Rc;
 
     #[test]
     fn identity_lambda_text() {
         let term = Term::Lam(
             "x".to_string(),
             crate::ty::Type::Base(BaseType::Int),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         assert_eq!(term.to_text(), "(\\x: Int. x)");
     }
@@ -111,12 +112,12 @@ mod tests {
     fn let_and_con_text() {
         let term = Term::Let(
             "p".to_string(),
-            Box::new(Term::Con(
+            Rc::new(Term::Con(
                 "Pair".to_string(),
                 vec![],
-                vec![Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))],
+                Rc::from([Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))]),
             )),
-            Box::new(Term::Var("p".to_string())),
+            Rc::new(Term::Var("p".to_string())),
         );
         assert_eq!(term.to_text(), "(let p = Pair(1, true) in p)");
     }
@@ -129,12 +130,12 @@ mod tests {
                 Box::new(crate::ty::Type::Base(BaseType::Unit)),
                 Box::new(crate::ty::Type::Base(BaseType::Unit)),
             ),
-            Box::new(Term::Lam(
+            Rc::new(Term::Lam(
                 "x".to_string(),
                 crate::ty::Type::Base(BaseType::Unit),
-                Box::new(Term::Var("x".to_string())),
+                Rc::new(Term::Var("x".to_string())),
             )),
-            Box::new(Term::Lit(Lit::Unit)),
+            Rc::new(Term::Lit(Lit::Unit)),
         );
         assert_eq!(
             term.to_text(),
@@ -152,19 +153,19 @@ mod tests {
     #[test]
     fn case_text_renders_alts() {
         let term = Term::Case(
-            Box::new(Term::Var("s".to_string())),
-            vec![
+            Rc::new(Term::Var("s".to_string())),
+            Rc::from([
                 Alt {
                     con: "Cons".to_string(),
                     binders: vec!["x".to_string(), "xs".to_string()],
-                    body: Term::Var("x".to_string()),
+                    body: Rc::new(Term::Var("x".to_string())),
                 },
                 Alt {
                     con: "Nil".to_string(),
                     binders: vec![],
-                    body: Term::Lit(Lit::Int(0)),
+                    body: Rc::new(Term::Lit(Lit::Int(0))),
                 },
-            ],
+            ]),
         );
         assert_eq!(term.to_text(), "(case s of Cons(x, xs) -> x | Nil -> 0)");
     }
@@ -174,17 +175,17 @@ mod tests {
         let tl = Term::TyLam(
             "a".to_string(),
             crate::kind::Kind::Star,
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         assert_eq!(tl.to_text(), "(/\\a. x)");
         let hk = Term::TyLam(
             "f".to_string(),
             crate::kind::Kind::arrow(crate::kind::Kind::Star, crate::kind::Kind::Star),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         assert_eq!(hk.to_text(), "(/\\(f : * -> *). x)");
         let ta = Term::TyApp(
-            Box::new(Term::Var("f".to_string())),
+            Rc::new(Term::Var("f".to_string())),
             crate::ty::Type::Base(BaseType::Int),
         );
         assert_eq!(ta.to_text(), "(f @Int)");
@@ -195,7 +196,7 @@ mod tests {
         let term = Term::Con(
             "Just".to_string(),
             vec![crate::ty::Type::Base(BaseType::Int)],
-            vec![Term::Lit(Lit::Int(1))],
+            Rc::from([Term::Lit(Lit::Int(1))]),
         );
         assert_eq!(term.to_text(), "Just @Int(1)");
     }
@@ -205,7 +206,7 @@ mod tests {
         let term = Term::Con(
             "Pair".to_string(),
             vec![],
-            vec![Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))],
+            Rc::from([Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))]),
         );
         assert_eq!(term.to_text(), "Pair(1, true)");
     }

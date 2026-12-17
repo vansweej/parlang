@@ -30,7 +30,7 @@ use std::rc::Rc;
 pub struct ClosureData {
     pub(crate) param: String,
     pub(crate) param_ty: crate::ty::Type,
-    pub(crate) body: Box<Term>,
+    pub(crate) body: Rc<Term>,
     pub(crate) env: Environment,
 }
 
@@ -40,7 +40,7 @@ pub struct RecClosureData {
     pub(crate) param: String,
     pub(crate) param_ty: crate::ty::Type,
     pub(crate) ann: crate::ty::Type,
-    pub(crate) body: Box<Term>,
+    pub(crate) body: Rc<Term>,
     pub(crate) env: Environment,
 }
 
@@ -502,10 +502,10 @@ mod tests {
         let term = Term::Con(
             "eq".to_string(),
             vec![],
-            vec![
+            Rc::from([
                 Term::Lit(Lit::Float(f64::NAN)),
                 Term::Lit(Lit::Float(f64::NAN)),
-            ],
+            ]),
         );
         assert_eq!(eval(&term, &Environment::new()), Ok(Value::Bool(true)));
     }
