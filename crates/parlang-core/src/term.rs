@@ -40,6 +40,7 @@
 //! ch.3-6 and is orthogonal to this binder decision.
 
 use crate::base_type::BaseType;
+use std::rc::Rc;
 
 /// A literal value in a Core term.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,21 +89,23 @@ pub struct Alt {
 /// A Core term.
 ///
 /// Binders are named (`String`); see the module documentation for the ADR
-/// covering that choice.
+/// covering that choice. The child terms of `Lam`, `App`, `Let`, `LetRec`,
+/// `TyLam`, `TyApp` and the `Case` scrutinee are `Rc`-shared, so cloning one
+/// of those nodes does not copy its children.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Term {
     /// A variable reference by name.
     Var(String),
     /// A lambda abstraction: binder name, binder type, and body.
-    Lam(String, crate::ty::Type, Box<Term>),
+    Lam(String, crate::ty::Type, Rc<Term>),
     /// An application of a function term to an argument term.
-    App(Box<Term>, Box<Term>),
+    App(Rc<Term>, Rc<Term>),
     /// A non-recursive `let`: binder name, bound value, and body.
-    Let(String, Box<Term>, Box<Term>),
+    Let(String, Rc<Term>, Rc<Term>),
     /// A recursive `letrec`: binder name, the recursive binder's declared type,
     /// bound value, and body (explicitly typed Core; see
     /// `docs/adr/0007-core-explicit-typing-and-lint.md`).
-    LetRec(String, crate::ty::Type, Box<Term>, Box<Term>),
+    LetRec(String, crate::ty::Type, Rc<Term>, Rc<Term>),
     /// A literal.
     Lit(Lit),
     /// A constructor application: constructor name, explicit type arguments
@@ -114,16 +117,16 @@ pub enum Term {
     /// kind (`Kind::Star` for an ordinary type variable; see
     /// `docs/adr/0011-core-kinds.md`), and a body. Erased at runtime (see
     /// `docs/adr/0006-core-system-f-term-erasure.md`).
-    TyLam(String, crate::kind::Kind, Box<Term>),
+    TyLam(String, crate::kind::Kind, Rc<Term>),
     /// A type application: a term and the type it is applied to. Erased at
     /// runtime (see `docs/adr/0006-core-system-f-term-erasure.md`).
-    TyApp(Box<Term>, crate::ty::Type),
+    TyApp(Rc<Term>, crate::ty::Type),
 
     /// A low-level tag-switch eliminator: a scrutinee and one alternative
     /// per constructor of its type (positional, unannotated binders). Rich
     /// patterns and exhaustiveness live in the surface/elaborator; see
     /// `docs/adr/0003-core-case-eliminator.md`.
-    Case(Box<Term>, Vec<Alt>),
+    Case(Rc<Term>, Vec<Alt>),
 }
 
 #[cfg(test)]
@@ -144,12 +147,12 @@ mod tests {
         let a = Term::Lam(
             "x".to_string(),
             crate::ty::Type::Base(BaseType::Int),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         let b = Term::Lam(
             "x".to_string(),
             crate::ty::Type::Base(BaseType::Int),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         let c = Term::Var("y".to_string());
         assert_eq!(a, b);

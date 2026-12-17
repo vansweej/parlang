@@ -132,13 +132,14 @@ fn children(term: &Term) -> Vec<&Term> {
 mod tests {
     use super::*;
     use crate::base_type::BaseType;
+    use std::rc::Rc;
 
     #[test]
     fn identity_lambda_dumps_expected_nodes() {
         let term = Term::Lam(
             "x".to_string(),
             crate::ty::Type::Base(BaseType::Int),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         let dot = core_to_dot(&term);
         assert!(dot.starts_with("digraph Core {\n"), "header missing: {dot}");
@@ -163,7 +164,7 @@ mod tests {
     #[test]
     fn case_dumps_alt_nodes() {
         let term = Term::Case(
-            Box::new(Term::Var("s".to_string())),
+            Rc::new(Term::Var("s".to_string())),
             vec![Alt {
                 con: "Nil".to_string(),
                 binders: vec![],
@@ -183,14 +184,14 @@ mod tests {
         let tl = Term::TyLam(
             "a".to_string(),
             crate::kind::Kind::Star,
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         let dot = core_to_dot(&tl);
         assert!(dot.contains("[label=\"TyLam a\"];"), "tylam label: {dot}");
         let hk = Term::TyLam(
             "f".to_string(),
             crate::kind::Kind::arrow(crate::kind::Kind::Star, crate::kind::Kind::Star),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         let hk_dot = core_to_dot(&hk);
         assert!(
@@ -198,7 +199,7 @@ mod tests {
             "hk label: {hk_dot}"
         );
         let ta = Term::TyApp(
-            Box::new(Term::Var("f".to_string())),
+            Rc::new(Term::Var("f".to_string())),
             crate::ty::Type::Base(BaseType::Int),
         );
         let dot2 = core_to_dot(&ta);

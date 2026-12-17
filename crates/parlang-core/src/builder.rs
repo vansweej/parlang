@@ -14,6 +14,7 @@ use crate::error::{BuildError, BuildResult};
 use crate::kind::Kind;
 use crate::term::{Alt, Lit, Term};
 use crate::ty::Type;
+use std::rc::Rc;
 
 /// A term variable.
 ///
@@ -34,13 +35,13 @@ pub fn lam(name: &str, ty: impl Into<Type>, body: Term) -> BuildResult<Term> {
     if name.is_empty() {
         return Err(BuildError::EmptyName);
     }
-    Ok(Term::Lam(name.to_string(), ty.into(), Box::new(body)))
+    Ok(Term::Lam(name.to_string(), ty.into(), Rc::new(body)))
 }
 
 /// A single application `func arg`.
 #[must_use]
 pub fn app(func: Term, arg: Term) -> Term {
-    Term::App(Box::new(func), Box::new(arg))
+    Term::App(Rc::new(func), Rc::new(arg))
 }
 
 /// Left-associative application of `func` to `args`, i.e. `((f a) b) c`.
@@ -57,7 +58,7 @@ pub fn let_(name: &str, value: Term, body: Term) -> BuildResult<Term> {
     if name.is_empty() {
         return Err(BuildError::EmptyName);
     }
-    Ok(Term::Let(name.to_string(), Box::new(value), Box::new(body)))
+    Ok(Term::Let(name.to_string(), Rc::new(value), Rc::new(body)))
 }
 
 /// A recursive `letrec`.
@@ -71,8 +72,8 @@ pub fn letrec(name: &str, ty: impl Into<Type>, value: Term, body: Term) -> Build
     Ok(Term::LetRec(
         name.to_string(),
         ty.into(),
-        Box::new(value),
-        Box::new(body),
+        Rc::new(value),
+        Rc::new(body),
     ))
 }
 
@@ -118,13 +119,13 @@ pub fn tylam_k(binder: &str, kind: Kind, body: Term) -> BuildResult<Term> {
     if binder.is_empty() {
         return Err(BuildError::EmptyName);
     }
-    Ok(Term::TyLam(binder.to_string(), kind, Box::new(body)))
+    Ok(Term::TyLam(binder.to_string(), kind, Rc::new(body)))
 }
 
 /// A type application (erased at runtime): a term applied to a type.
 #[must_use]
 pub fn tyapp(term: Term, ty: Type) -> Term {
-    Term::TyApp(Box::new(term), ty)
+    Term::TyApp(Rc::new(term), ty)
 }
 
 /// A single `Case` alternative: constructor name, positional binders, body.
@@ -145,7 +146,7 @@ pub fn alt(con: &str, binders: &[&str], body: Term) -> BuildResult<Alt> {
 /// A `Case` tag-switch over `scrutinee` with the given alternatives.
 #[must_use]
 pub fn case_(scrutinee: Term, alts: Vec<Alt>) -> Term {
-    Term::Case(Box::new(scrutinee), alts)
+    Term::Case(Rc::new(scrutinee), alts)
 }
 
 /// An integer literal.
@@ -317,7 +318,7 @@ mod tests {
             Term::Lam(
                 "x".to_string(),
                 Type::Base(BaseType::Int),
-                Box::new(Term::Var("x".to_string()))
+                Rc::new(Term::Var("x".to_string()))
             )
         );
         Ok(())

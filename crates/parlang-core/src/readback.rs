@@ -3,6 +3,7 @@
 use crate::eval::{Environment, Value};
 use crate::machine::{Control, Frame};
 use crate::term::{Alt, Lit, Term};
+use std::rc::Rc;
 
 fn value_to_term(value: &Value) -> Term {
     match value {
@@ -19,7 +20,7 @@ fn value_to_term(value: &Value) -> Term {
         Value::Closure(closure) => Term::Lam(
             closure.param.clone(),
             closure.param_ty.clone(),
-            Box::new(subst_env(
+            Rc::new(subst_env(
                 &closure.body,
                 &closure.env,
                 &mut vec![closure.param.clone()],
@@ -28,16 +29,16 @@ fn value_to_term(value: &Value) -> Term {
         Value::RecClosure(closure) => Term::LetRec(
             closure.name.clone(),
             closure.ann.clone(),
-            Box::new(Term::Lam(
+            Rc::new(Term::Lam(
                 closure.param.clone(),
                 closure.param_ty.clone(),
-                Box::new(subst_env(
+                Rc::new(subst_env(
                     &closure.body,
                     &closure.env,
                     &mut vec![closure.name.clone(), closure.param.clone()],
                 )),
             )),
-            Box::new(Term::Var(closure.name.clone())),
+            Rc::new(Term::Var(closure.name.clone())),
         ),
     }
 }
@@ -51,7 +52,7 @@ fn subst_env(term: &Term, env: &Environment, shadowed: &mut Vec<String>) -> Term
         Term::Lam(name, ty, body) => Term::Lam(
             name.clone(),
             ty.clone(),
-            Box::new(subst_under_binders(
+            Rc::new(subst_under_binders(
                 body,
                 env,
                 shadowed,
@@ -59,13 +60,13 @@ fn subst_env(term: &Term, env: &Environment, shadowed: &mut Vec<String>) -> Term
             )),
         ),
         Term::App(function, argument) => Term::App(
-            Box::new(subst_env(function, env, shadowed)),
-            Box::new(subst_env(argument, env, shadowed)),
+            Rc::new(subst_env(function, env, shadowed)),
+            Rc::new(subst_env(argument, env, shadowed)),
         ),
         Term::Let(name, value, body) => Term::Let(
             name.clone(),
-            Box::new(subst_env(value, env, shadowed)),
-            Box::new(subst_under_binders(
+            Rc::new(subst_env(value, env, shadowed)),
+            Rc::new(subst_under_binders(
                 body,
                 env,
                 shadowed,
@@ -75,13 +76,13 @@ fn subst_env(term: &Term, env: &Environment, shadowed: &mut Vec<String>) -> Term
         Term::LetRec(name, ann, value, body) => Term::LetRec(
             name.clone(),
             ann.clone(),
-            Box::new(subst_under_binders(
+            Rc::new(subst_under_binders(
                 value,
                 env,
                 shadowed,
                 std::slice::from_ref(name),
             )),
-            Box::new(subst_under_binders(
+            Rc::new(subst_under_binders(
                 body,
                 env,
                 shadowed,
@@ -99,13 +100,11 @@ fn subst_env(term: &Term, env: &Environment, shadowed: &mut Vec<String>) -> Term
         Term::TyLam(binder, kind, body) => Term::TyLam(
             binder.clone(),
             kind.clone(),
-            Box::new(subst_env(body, env, shadowed)),
+            Rc::new(subst_env(body, env, shadowed)),
         ),
-        Term::TyApp(inner, ty) => {
-            Term::TyApp(Box::new(subst_env(inner, env, shadowed)), ty.clone())
-        }
+        Term::TyApp(inner, ty) => Term::TyApp(Rc::new(subst_env(inner, env, shadowed)), ty.clone()),
         Term::Case(scrutinee, alts) => Term::Case(
-            Box::new(subst_env(scrutinee, env, shadowed)),
+            Rc::new(subst_env(scrutinee, env, shadowed)),
             alts.iter()
                 .map(|alt| subst_alt(alt, env, shadowed))
                 .collect(),
@@ -149,14 +148,14 @@ impl crate::machine::State {
 fn plug(hole: Term, frame: &Frame) -> Term {
     match frame {
         Frame::AppArg(argument, env) => Term::App(
-            Box::new(hole),
-            Box::new(subst_env(argument, env, &mut Vec::new())),
+            Rc::new(hole),
+            Rc::new(subst_env(argument, env, &mut Vec::new())),
         ),
-        Frame::AppCall(callee) => Term::App(Box::new(value_to_term(callee)), Box::new(hole)),
+        Frame::AppCall(callee) => Term::App(Rc::new(value_to_term(callee)), Rc::new(hole)),
         Frame::LetBody(name, body, env) => Term::Let(
             name.clone(),
-            Box::new(hole),
-            Box::new(subst_env(body, env, &mut vec![name.clone()])),
+            Rc::new(hole),
+            Rc::new(subst_env(body, env, &mut vec![name.clone()])),
         ),
         Frame::IfBranch(then_term, else_term, env) => Term::Con(
             "if".to_string(),
@@ -170,7 +169,7 @@ fn plug(hole: Term, frame: &Frame) -> Term {
         Frame::PrimArgs(op, done, rest, env) => plug_args(hole, op, done, rest, env),
         Frame::ConArgs(name, done, rest, env) => plug_args(hole, name, done, rest, env),
         Frame::CaseAlts(alts, env) => Term::Case(
-            Box::new(hole),
+            Rc::new(hole),
             alts.iter()
                 .map(|alt| subst_alt(alt, env, &mut Vec::new()))
                 .collect(),

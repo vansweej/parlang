@@ -269,8 +269,10 @@ fn measure_on_current_thread(
             })
         }
         Evaluator::Core => {
-            let term = core_of_program(&program)?.term;
+            // Core terms share their children through `Rc`, so they are not
+            // `Send`: elaborate on the worker, before the window opens.
             run_on_evaluator_stack(move || {
+                let term = core_of_program(&program)?.term;
                 reset_peak();
                 let result = parlang_core::eval(&term, &parlang_core::Environment::new());
                 let usage = snapshot();

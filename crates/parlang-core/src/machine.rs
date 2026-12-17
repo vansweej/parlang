@@ -2,6 +2,7 @@
 
 use crate::eval::{ClosureData, Environment, EvalError, RecClosureData, Value};
 use crate::term::{Alt, Lit, Term};
+use std::rc::Rc;
 
 /// The current term being evaluated or value being returned.
 #[derive(Debug, Clone)]
@@ -253,12 +254,14 @@ impl Machine {
                 Ok(StepOutcome::Continue(StepKind::Construct))
             }
             Term::Lam(param, param_ty, body) => Ok(self.eval_lam(param, param_ty, body)),
-            Term::App(function, argument) => Ok(self.eval_app(*function, *argument)),
-            Term::Let(name, value, body) => Ok(self.eval_let(name, *value, *body)),
-            Term::LetRec(name, ann, value, body) => self.eval_letrec(name, ann, *value, *body),
+            Term::App(function, argument) => Ok(self.eval_app(own(function), own(argument))),
+            Term::Let(name, value, body) => Ok(self.eval_let(name, own(value), own(body))),
+            Term::LetRec(name, ann, value, body) => {
+                self.eval_letrec(name, ann, own(value), own(body))
+            }
             Term::Con(name, _ty_args, args) => self.eval_con(name, args),
-            Term::TyLam(_, _, inner) | Term::TyApp(inner, _) => Ok(self.eval_erased(*inner)),
-            Term::Case(scrutinee, alts) => Ok(self.eval_case(*scrutinee, alts)),
+            Term::TyLam(_, _, inner) | Term::TyApp(inner, _) => Ok(self.eval_erased(own(inner))),
+            Term::Case(scrutinee, alts) => Ok(self.eval_case(own(scrutinee), alts)),
         }
     }
 
@@ -298,7 +301,7 @@ impl Machine {
         &mut self,
         param: String,
         param_ty: crate::ty::Type,
-        body: Box<Term>,
+        body: std::rc::Rc<Term>,
     ) -> StepOutcome {
         self.state.control = Control::Return(Value::Closure(std::rc::Rc::new(ClosureData {
             param,
@@ -445,7 +448,7 @@ impl Machine {
     fn apply_closure(&mut self, value: Value, closure: std::rc::Rc<ClosureData>) -> StepOutcome {
         self.state.env = closure.env.extend(&closure.param, value);
         let body = match std::rc::Rc::try_unwrap(closure) {
-            Ok(owned) => *owned.body,
+            Ok(owned) => own(owned.body),
             Err(shared) => Term::clone(&shared.body),
         };
         self.state.control = Control::Eval(body);
@@ -670,6 +673,12 @@ pub fn reduction_terms(steps: &[TraceStep]) -> Vec<String> {
         .filter(|step| step.is_reduction() || step.kind == StepKind::Halt)
         .map(|step| step.state.readback().to_text())
         .collect()
+}
+
+/// Takes the term out of `shared` when this is its only handle; otherwise
+/// clones the node, whose children stay shared.
+fn own(shared: Rc<Term>) -> Term {
+    Rc::unwrap_or_clone(shared)
 }
 
 fn value_from_lit(literal: &Lit) -> Value {
@@ -1289,7 +1298,7 @@ mod tests {
         let closure = Value::Closure(std::rc::Rc::new(ClosureData {
             param: "x".to_string(),
             param_ty: base_ty(BaseType::Int),
-            body: Box::new(var("x")?),
+            body: Rc::new(var("x")?),
             env: Environment::new(),
         }));
         let copy = closure.clone();

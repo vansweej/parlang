@@ -96,13 +96,14 @@ mod tests {
     use super::*;
     use crate::base_type::BaseType;
     use crate::term::Alt;
+    use std::rc::Rc;
 
     #[test]
     fn identity_lambda_text() {
         let term = Term::Lam(
             "x".to_string(),
             crate::ty::Type::Base(BaseType::Int),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         assert_eq!(term.to_text(), "(\\x: Int. x)");
     }
@@ -111,12 +112,12 @@ mod tests {
     fn let_and_con_text() {
         let term = Term::Let(
             "p".to_string(),
-            Box::new(Term::Con(
+            Rc::new(Term::Con(
                 "Pair".to_string(),
                 vec![],
                 vec![Term::Lit(Lit::Int(1)), Term::Lit(Lit::Bool(true))],
             )),
-            Box::new(Term::Var("p".to_string())),
+            Rc::new(Term::Var("p".to_string())),
         );
         assert_eq!(term.to_text(), "(let p = Pair(1, true) in p)");
     }
@@ -129,12 +130,12 @@ mod tests {
                 Box::new(crate::ty::Type::Base(BaseType::Unit)),
                 Box::new(crate::ty::Type::Base(BaseType::Unit)),
             ),
-            Box::new(Term::Lam(
+            Rc::new(Term::Lam(
                 "x".to_string(),
                 crate::ty::Type::Base(BaseType::Unit),
-                Box::new(Term::Var("x".to_string())),
+                Rc::new(Term::Var("x".to_string())),
             )),
-            Box::new(Term::Lit(Lit::Unit)),
+            Rc::new(Term::Lit(Lit::Unit)),
         );
         assert_eq!(
             term.to_text(),
@@ -152,7 +153,7 @@ mod tests {
     #[test]
     fn case_text_renders_alts() {
         let term = Term::Case(
-            Box::new(Term::Var("s".to_string())),
+            Rc::new(Term::Var("s".to_string())),
             vec![
                 Alt {
                     con: "Cons".to_string(),
@@ -174,17 +175,17 @@ mod tests {
         let tl = Term::TyLam(
             "a".to_string(),
             crate::kind::Kind::Star,
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         assert_eq!(tl.to_text(), "(/\\a. x)");
         let hk = Term::TyLam(
             "f".to_string(),
             crate::kind::Kind::arrow(crate::kind::Kind::Star, crate::kind::Kind::Star),
-            Box::new(Term::Var("x".to_string())),
+            Rc::new(Term::Var("x".to_string())),
         );
         assert_eq!(hk.to_text(), "(/\\(f : * -> *). x)");
         let ta = Term::TyApp(
-            Box::new(Term::Var("f".to_string())),
+            Rc::new(Term::Var("f".to_string())),
             crate::ty::Type::Base(BaseType::Int),
         );
         assert_eq!(ta.to_text(), "(f @Int)");

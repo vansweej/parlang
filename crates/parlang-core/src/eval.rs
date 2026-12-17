@@ -30,7 +30,7 @@ use std::rc::Rc;
 pub struct ClosureData {
     pub(crate) param: String,
     pub(crate) param_ty: crate::ty::Type,
-    pub(crate) body: Box<Term>,
+    pub(crate) body: Rc<Term>,
     pub(crate) env: Environment,
 }
 
@@ -40,7 +40,7 @@ pub struct RecClosureData {
     pub(crate) param: String,
     pub(crate) param_ty: crate::ty::Type,
     pub(crate) ann: crate::ty::Type,
-    pub(crate) body: Box<Term>,
+    pub(crate) body: Rc<Term>,
     pub(crate) env: Environment,
 }
 
