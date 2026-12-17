@@ -1,7 +1,6 @@
 //! Shared Core pipeline used by the parlang and parlang-driver binaries: elaborate, lint, run, dump and trace on Core.
 
 use std::collections::BTreeSet;
-use std::fmt::Write;
 use std::path::Path;
 
 use crate::dictionary::{erase_program, insert_dictionaries};
@@ -15,8 +14,7 @@ use crate::{
     Program,
 };
 use parlang_core::{
-    check_function, core_to_dot, eval_with_fuel, reduction_terms, trace, Environment, EvalError,
-    Report, Type,
+    check_function, core_to_dot, eval_with_fuel, Environment, EvalError, Report, Type,
 };
 
 /// Elaborates `program` to Core without running Core Lint: type checks it,
@@ -351,45 +349,77 @@ pub fn trace_core_parts(
     fuel: usize,
     raw: bool,
 ) -> Result<(String, String), String> {
-    let elab = core_of_program(program)?;
-    let steps = trace(&elab.term, &Environment::new(), Some(fuel)).map_err(|e| match e {
+    let mut out = String::new();
+    let result = trace_core_to(program, fuel, raw, &mut |entry| out.push_str(entry))?;
+    Ok((out, result))
+}
+
+/// The `trace error: ...` text for a Core trace or preflight failure.
+fn trace_error_text(error: &EvalError, fuel: usize) -> String {
+    match error {
         EvalError::StepLimit => format!("trace error: step limit of {fuel} exceeded"),
         other => format!("trace error: {other}"),
-    })?;
-
-    let mut out = String::new();
-    if raw {
-        for (i, step) in steps.iter().enumerate() {
-            let _ = writeln!(out, "{i}: [{}] {}", step.kind, step.state);
-        }
-    } else {
-        for (i, text) in reduction_terms(&steps).into_iter().enumerate() {
-            let _ = writeln!(out, "{i}: {text}");
-        }
     }
+}
 
-    // The final `Halt` entry must hold `Return(value)`. The result line is the
-    // program output (TM-8d); `show` reductions neither appear in the listing
-    // nor spend `fuel`. A natively printed result is read off that value.
-    let halted = steps.last().map(|step| &step.state.control);
-    let Some(parlang_core::machine::Control::Return(value)) = halted else {
-        return Err("trace error: trace did not halt with a value".to_string());
-    };
+/// Streams the [`trace_core`] listing of `program` to `emit`, one numbered
+/// entry (with its trailing newline) per call, and returns the final
+/// `result: <text>` line.
+///
+/// A preflight runs first, in this order: elaboration and lint, an untraced
+/// run under the same `fuel` accounting (so it fails exactly where the trace
+/// would), the output type check, and the result text. Only when all of them
+/// succeed does any entry reach `emit`, so a failing trace emits nothing.
+/// Each step's state is cloned, rendered and dropped, so memory stays
+/// bounded by one machine state; the machine runs twice.
+///
+/// # Errors
+///
+/// The errors of [`trace_core`], all reported before the first entry.
+pub fn trace_core_to(
+    program: &Program,
+    fuel: usize,
+    raw: bool,
+    emit: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let elab = core_of_program(program)?;
+    let env = Environment::new();
+    let value = parlang_core::machine::run(&elab.term, &env, Some(fuel))
+        .map_err(|e| trace_error_text(&e, fuel))?;
+    // The result line is the program output (TM-8d); `show` reductions
+    // neither appear in the listing nor spend `fuel`. A natively printed
+    // result is read off the preflight value.
     let (_, _, shown) = typecheck_output(program)?;
     let text = if crate::output::prints_natively(&shown) {
-        crate::output::core_output(value, &shown)?
+        crate::output::core_output(&value, &shown)?
     } else {
         // A non-native result prints its `show` string, which the traced term
         // (elaborated without the `show` wrapper) does not compute, so it runs
         // once more, untraced and unbounded. It terminates for the built-in
-        // and derived `show` (the traced run already reached a value within
-        // `fuel`); a divergent user `Show` instance would hang here exactly
-        // as before.
+        // and derived `show` (the preflight reached a value within `fuel`); a
+        // divergent user `Show` instance would hang here exactly as before.
         run_core(program)?.trim_end_matches('\n').to_string()
     };
-    let result = format!("result: {text}\n");
-
-    Ok((out, result))
+    let mut index = 0_usize;
+    parlang_core::machine::trace_with(
+        &elab.term,
+        &env,
+        Some(fuel),
+        parlang_core::machine::State::clone,
+        |kind, state| {
+            let entry = if raw {
+                format!("{index}: [{kind}] {state}\n")
+            } else if kind.is_reduction() || kind == parlang_core::StepKind::Halt {
+                format!("{index}: {}\n", state.readback().to_text())
+            } else {
+                return;
+            };
+            emit(&entry);
+            index += 1;
+        },
+    )
+    .map_err(|e| trace_error_text(&e, fuel))?;
+    Ok(format!("result: {text}\n"))
 }
 
 /// Elaborates and lints `program`, then checks whether the top-level function
@@ -1375,6 +1405,32 @@ mod tests {
             trace_core(&prog("1 + 2"), 5, false),
             Err("trace error: step limit of 5 exceeded".to_string())
         );
+    }
+
+    /// The preflight fails before any entry is streamed, for both views, and
+    /// a successful stream matches `trace_core_parts`.
+    #[test]
+    fn trace_core_to_emits_nothing_on_step_limit() {
+        for raw in [false, true] {
+            let mut entries = Vec::new();
+            let outcome = trace_core_to(&prog("1 + 2"), 5, raw, &mut |entry| {
+                entries.push(entry.to_string());
+            });
+            assert_eq!(
+                outcome,
+                Err("trace error: step limit of 5 exceeded".to_string())
+            );
+            assert!(entries.is_empty(), "entries were: {entries:?}");
+            let mut streamed = String::new();
+            let result = trace_core_to(&prog("1 + 2"), 6, raw, &mut |entry| {
+                streamed.push_str(entry);
+            });
+            assert_eq!(result, Ok("result: 3\n".to_string()));
+            assert_eq!(
+                trace_core_parts(&prog("1 + 2"), 6, raw),
+                Ok((streamed, "result: 3\n".to_string()))
+            );
+        }
     }
 
     #[test]

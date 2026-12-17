@@ -342,6 +342,79 @@ fn core_allocation_count_is_linear() -> Result<(), String> {
     Ok(())
 }
 
+/// Non-tail countdown: `f k` evaluates to `k`, with `k` pending `1 + _`
+/// frames at its deepest point and no list, string or closure environment
+/// in any printed state.
+const COUNTDOWN_DECL: &str = "let f = rec g -> fun k -> if k < 1 then 0 else 1 + g (k - 1);";
+
+/// Measures streaming the raw Core trace of `f n` (`COUNTDOWN_DECL`): each
+/// state is cloned, rendered as a raw line, counted and dropped, as
+/// `pipeline::trace_core_to` does. Returns the measurement and the total
+/// rendered bytes. Serialised by `MEASURE_LOCK`, run on the evaluator stack.
+fn measure_streamed_trace(n: usize) -> Result<(Measurement, usize), String> {
+    let _lock = MEASURE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    run_on_evaluator_stack(move || measure_streamed_trace_on_current_thread(n))
+        .map_err(|e| format!("evaluator stack: {e}"))?
+}
+
+/// `measure_streamed_trace` on the current (evaluator-stack) thread.
+fn measure_streamed_trace_on_current_thread(n: usize) -> Result<(Measurement, usize), String> {
+    let program = parlang::parse_program(&format!("{COUNTDOWN_DECL}\nf {n}"))?;
+    let term = core_of_program(&program)?.term;
+    let env = parlang_core::Environment::new();
+    let mut bytes = 0_usize;
+    reset_peak();
+    let result = parlang_core::machine::trace_with(
+        &term,
+        &env,
+        None,
+        parlang_core::machine::State::clone,
+        |kind, state| {
+            let line = format!("[{kind}] {state}\n");
+            bytes = bytes.saturating_add(line.len());
+        },
+    );
+    let usage = snapshot();
+    let result_text = match result {
+        Ok(parlang_core::Value::Int(value)) => value.to_string(),
+        Ok(_) => return Err("trace result is not an Int".to_string()),
+        Err(e) => return Err(format!("trace error: {e}")),
+    };
+    let measurement = Measurement {
+        peak_eval_bytes: usage.peak_bytes,
+        allocations: usage.allocations,
+        result_text,
+    };
+    Ok((measurement, bytes))
+}
+
+/// A streamed Core trace keeps peak memory linear: doubling `n` from 200 to
+/// 400 must less than triple the peak (one state, its clone and one line are
+/// alive, all linear in the `1 + _` frame depth). The total rendered text is
+/// quadratic and must more than triple: the sum of the states is what the
+/// collecting `trace` kept alive as `TraceStep` clones (about 400
+/// hundredths).
+#[test]
+fn trace_memory_is_linear() -> Result<(), String> {
+    let (small, small_bytes) = measure_streamed_trace(200)?;
+    let (large, large_bytes) = measure_streamed_trace(400)?;
+    assert_eq!(small.result_text, "200");
+    assert_eq!(large.result_text, "400");
+    let text_ratio = growth_ratio_percent(small_bytes, large_bytes);
+    assert!(
+        matches!(text_ratio, Some(percent) if percent > 300),
+        "rendered bytes {small_bytes} -> {large_bytes} (ratio {text_ratio:?} hundredths)"
+    );
+    let ratio = growth_ratio_percent(small.peak_eval_bytes, large.peak_eval_bytes);
+    assert!(
+        matches!(ratio, Some(percent) if percent < 300),
+        "trace peak {} -> {} (ratio {ratio:?} hundredths)",
+        small.peak_eval_bytes,
+        large.peak_eval_bytes
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "measurement report: run with --ignored --nocapture --test-threads=1 inside the memory-contained wrapper"]
 fn value_sharing_report() {

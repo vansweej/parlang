@@ -576,6 +576,33 @@ fn test_cli_trace() {
     );
 }
 
+/// The trace preflight fails before streaming: with one unit of fuel too
+/// few for `1 + 2`, neither view prints a single step on stdout.
+#[test]
+fn test_cli_trace_step_limit_prints_nothing() {
+    let test_file = env::temp_dir().join("test_cli_trace_step_limit_prints_nothing.par");
+    fs::write(&test_file, "1 + 2").unwrap();
+    for raw in [false, true] {
+        let mut args = vec!["run", "--quiet", "--", "trace", test_file.to_str().unwrap()];
+        if raw {
+            args.push("--raw");
+        }
+        args.extend(["--fuel", "5"]);
+        let output = Command::new("cargo")
+            .args(&args)
+            .output()
+            .expect("Failed to execute command");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty(), "stdout was: {:?}", output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("trace error: step limit of 5 exceeded"),
+            "stderr was: {stderr}"
+        );
+    }
+    let _ = fs::remove_file(&test_file);
+}
+
 #[test]
 fn test_cli_trace_step_limit() {
     let test_file = env::temp_dir().join("test_cli_trace_step_limit.par");

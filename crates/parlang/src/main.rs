@@ -18,6 +18,7 @@ use parlang::{
 };
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
+use std::io::Write;
 use std::path::Path;
 use std::process;
 use std::sync::mpsc;
@@ -236,17 +237,29 @@ fn run_kernel_check(file: &str, name: &str) -> Result<String, String> {
     })
 }
 
-/// Trace `file` on the Core machine, returning the trace text or the error line.
-/// The step listing and errors are demangled; the `result:` line is printed
-/// verbatim, because a result value may spell a renamed name in a string.
-fn run_trace(file: &str, fuel: usize, raw: bool) -> Result<String, String> {
-    let mut result_line = String::new();
-    let steps = with_file_program(file, true, |program| {
-        let (steps, result) = parlang::pipeline::trace_core_parts(program, fuel, raw)?;
-        result_line = result;
-        Ok(steps)
-    })?;
-    Ok(steps + &result_line)
+/// Trace `file` on the Core machine, writing each step entry to `out` as it
+/// is produced and returning the `result:` line, or the error line. Entries
+/// and errors are demangled; the `result:` line is returned verbatim, because
+/// a result value may spell a renamed name in a string. A failing trace
+/// writes nothing to `out`.
+fn run_trace(
+    file: &str,
+    fuel: usize,
+    raw: bool,
+    out: &mut dyn FnMut(&str) -> std::io::Result<()>,
+) -> Result<String, String> {
+    with_file_program_demangled(file, |program, demangle| {
+        let mut failure: Option<std::io::Error> = None;
+        let result = parlang::pipeline::trace_core_to(program, fuel, raw, &mut |entry| {
+            if failure.is_none() {
+                failure = out(&demangle(entry)).err();
+            }
+        })?;
+        match failure {
+            Some(error) => Err(format!("Error: failed to write trace: {error}")),
+            None => Ok(result),
+        }
+    })
 }
 
 /// Read `file`, link it with its imports and the implicit prelude (a program
@@ -261,18 +274,31 @@ fn with_file_program(
     demangle_output: bool,
     action: impl FnOnce(&Program) -> Result<String, String>,
 ) -> Result<String, String> {
-    let contents = parlang::modules::read_source_file(Path::new(file))
-        .map_err(|e| format!("Failed to read file '{file}': {e}"))?;
-    if let Some(linked) = parlang::pipeline::link_file_imports(Path::new(file), &contents)? {
-        let output = action(&linked.program).map_err(|text| linked.demangle(&text))?;
+    with_file_program_demangled(file, |program, demangle| {
+        let output = action(program)?;
         if demangle_output {
-            Ok(linked.demangle(&output))
+            Ok(demangle(&output))
         } else {
             Ok(output)
         }
+    })
+}
+
+/// Like [`with_file_program`], but hands `action` the demangler (the
+/// identity for a file without imports) and never demangles its returned
+/// text; error text is always demangled.
+fn with_file_program_demangled(
+    file: &str,
+    action: impl FnOnce(&Program, &dyn Fn(&str) -> String) -> Result<String, String>,
+) -> Result<String, String> {
+    let contents = parlang::modules::read_source_file(Path::new(file))
+        .map_err(|e| format!("Failed to read file '{file}': {e}"))?;
+    if let Some(linked) = parlang::pipeline::link_file_imports(Path::new(file), &contents)? {
+        action(&linked.program, &|text| linked.demangle(text))
+            .map_err(|text| linked.demangle(&text))
     } else {
         let program = parse_program(&contents)?;
-        action(&program)
+        action(&program, &str::to_string)
     }
 }
 
@@ -321,13 +347,39 @@ fn run_program(cli: &Cli, program: &Program) -> Result<String, String> {
     Ok(format!("{text}\n"))
 }
 
+/// Run the non-interactive CLI and collect all stdout text: streamed trace
+/// entries followed by the returned text. Used by the tests.
+#[cfg(test)]
+fn run(cli: &Cli) -> Result<String, String> {
+    let mut streamed = String::new();
+    let tail = run_with(cli, &mut |text| {
+        streamed.push_str(text);
+        Ok(())
+    })?;
+    Ok(streamed + &tail)
+}
+
+/// Run the non-interactive CLI through one locked, buffered stdout writer:
+/// streamed trace entries first, then the final text. Returns an empty
+/// string on success, or the single line for stderr on failure.
+fn run_to_stdout(cli: &Cli) -> Result<String, String> {
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let text = run_with(cli, &mut |entry| out.write_all(entry.as_bytes()))?;
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|error| format!("Error: failed to write output: {error}"))?;
+    Ok(String::new())
+}
+
 /// Run the non-interactive CLI (trace subcommand or file mode).
 ///
-/// Returns the exact text for stdout on success, or the single line for
+/// Trace entries are written to `out` as they are produced. Returns the
+/// remaining exact text for stdout on success, or the single line for
 /// stderr on failure; the caller prints it and exits with status 1 on `Err`.
-fn run(cli: &Cli) -> Result<String, String> {
+fn run_with(cli: &Cli, out: &mut dyn FnMut(&str) -> std::io::Result<()>) -> Result<String, String> {
     if let Some(Commands::Trace { file, fuel, raw }) = &cli.command {
-        return run_trace(file, *fuel, *raw);
+        return run_trace(file, *fuel, *raw, out);
     }
     if let Some(Commands::KernelCheck { file, name }) = &cli.command {
         return run_kernel_check(file, name);
@@ -367,7 +419,7 @@ fn main() {
 
     // Every front-end pass recurses on the input's nesting depth, so the
     // whole run gets the evaluator stack instead of the 8 MiB main thread.
-    match run_on_evaluator_stack(move || run(&cli)) {
+    match run_on_evaluator_stack(move || run_to_stdout(&cli)) {
         Err(error) => {
             eprintln!("Error: {error}");
             process::exit(1);
