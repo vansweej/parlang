@@ -171,6 +171,23 @@ pub enum StepOutcome {
     Done(Value),
 }
 
+impl StepKind {
+    /// Returns `true` when this kind is a textbook reduction.
+    #[must_use]
+    pub fn is_reduction(self) -> bool {
+        matches!(
+            self,
+            StepKind::Beta
+                | StepKind::Unfold
+                | StepKind::Delta
+                | StepKind::Branch
+                | StepKind::CaseSelect
+                | StepKind::LetBind
+                | StepKind::Erase
+        )
+    }
+}
+
 /// A state snapshot and the transition that follows it.
 #[derive(Clone, Debug)]
 pub struct TraceStep {
@@ -184,16 +201,7 @@ impl TraceStep {
     /// Returns `true` when this trace step is a textbook reduction.
     #[must_use]
     pub fn is_reduction(&self) -> bool {
-        matches!(
-            self.kind,
-            StepKind::Beta
-                | StepKind::Unfold
-                | StepKind::Delta
-                | StepKind::Branch
-                | StepKind::CaseSelect
-                | StepKind::LetBind
-                | StepKind::Erase
-        )
+        self.kind.is_reduction()
     }
 }
 
@@ -606,31 +614,49 @@ pub fn trace(
     env: &Environment,
     fuel: Option<usize>,
 ) -> Result<Vec<TraceStep>, EvalError> {
+    let mut steps = Vec::new();
+    trace_with(term, env, fuel, State::clone, |kind, state| {
+        steps.push(TraceStep { kind, state });
+    })?;
+    Ok(steps)
+}
+
+/// Traces evaluation without retaining snapshots.
+///
+/// Before each transition `render` turns the current state into a `T`; after
+/// it, `emit` receives the transition's kind and that `T`, or
+/// [`StepKind::Halt`] with the completed return state (a `Done` step leaves
+/// the state untouched). Only one rendered state is alive at a time. The
+/// `emit` sequence equals the `kind`/`state` sequence of [`trace`], and fuel
+/// is accounted as in [`run`]: the halting step needs one unit present.
+///
+/// # Errors
+/// Propagates an [`EvalError`] from a transition and returns
+/// [`EvalError::StepLimit`] when `fuel` is exhausted.
+pub fn trace_with<T>(
+    term: &Term,
+    env: &Environment,
+    fuel: Option<usize>,
+    mut render: impl FnMut(&State) -> T,
+    mut emit: impl FnMut(StepKind, T),
+) -> Result<Value, EvalError> {
     let mut machine = Machine::new(term, env);
     let mut remaining = fuel;
-    let mut steps = Vec::new();
     loop {
         if matches!(remaining, Some(0)) {
             return Err(EvalError::StepLimit);
         }
-        let before = machine.state().clone();
+        let rendered = render(machine.state());
         match machine.step()? {
             StepOutcome::Continue(kind) => {
-                steps.push(TraceStep {
-                    kind,
-                    state: before,
-                });
-                if let Some(fuel) = &mut remaining {
-                    *fuel -= 1;
+                emit(kind, rendered);
+                if let Some(steps) = &mut remaining {
+                    *steps -= 1;
                 }
             }
-            StepOutcome::Done(_) => {
-                // A `Done` step leaves the state untouched, so `before` is the halted state.
-                steps.push(TraceStep {
-                    kind: StepKind::Halt,
-                    state: before,
-                });
-                return Ok(steps);
+            StepOutcome::Done(value) => {
+                emit(StepKind::Halt, rendered);
+                return Ok(value);
             }
         }
     }
@@ -957,6 +983,42 @@ mod tests {
         assert!(initial.contains("kont: []"));
         assert!(matches!(machine.step(), Ok(StepOutcome::Continue(_))));
         assert!(machine.state().to_string().contains("AppArg(2)"));
+        Ok(())
+    }
+
+    /// `trace_with` emits the `trace` kind/state sequence, and `trace`,
+    /// `trace_with` and `run` share one fuel boundary.
+    #[test]
+    fn trace_with_matches_trace_and_run() -> Result<(), Box<dyn std::error::Error>> {
+        let term = con("+", vec![int(1), int(2)])?;
+        let env = Environment::new();
+        let steps = trace(&term, &env, None)?;
+        let needed = steps.len();
+        let expected: Vec<(StepKind, String)> = steps
+            .iter()
+            .map(|step| (step.kind, step.state.to_string()))
+            .collect();
+        let mut seen = Vec::new();
+        let value = trace_with(
+            &term,
+            &env,
+            Some(needed),
+            ToString::to_string,
+            |kind, text| seen.push((kind, text)),
+        )?;
+        assert!(matches!(value, Value::Int(3)));
+        assert_eq!(seen, expected);
+        let short = Some(needed - 1);
+        assert!(matches!(
+            trace(&term, &env, short),
+            Err(EvalError::StepLimit)
+        ));
+        assert!(matches!(
+            trace_with(&term, &env, short, |_| (), |_kind, ()| {}),
+            Err(EvalError::StepLimit)
+        ));
+        assert!(matches!(run(&term, &env, Some(needed)), Ok(Value::Int(3))));
+        assert!(matches!(run(&term, &env, short), Err(EvalError::StepLimit)));
         Ok(())
     }
 
