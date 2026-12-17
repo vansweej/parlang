@@ -5,7 +5,7 @@ use crate::typed_ast::{
     TypedProgram,
 };
 use crate::types::{Constraint, Type, TypeScheme, TypeVar};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -25,7 +25,9 @@ pub struct ConstructorInfo {
 #[derive(Debug, Clone)]
 pub struct TypeEnv {
     bindings: HashMap<String, TypeScheme>,
-    next_var: usize,
+    /// Fresh type-variable counter, shared by every clone like `wanted`, so
+    /// a variable issued inside a cloned environment is never issued again.
+    next_var: Rc<Cell<usize>>,
     type_aliases: HashMap<String, Type>,
     /// Constructor information: maps constructor name to its type info
     constructors: HashMap<String, ConstructorInfo>,
@@ -102,7 +104,7 @@ impl TypeEnv {
         let (classes, methods) = builtin_classes();
         TypeEnv {
             bindings: HashMap::new(),
-            next_var: 0,
+            next_var: Rc::default(),
             type_aliases: HashMap::from([(ORDERING.to_string(), ordering_type())]),
             constructors: builtin_constructors(),
             data_kinds: HashMap::from([(ORDERING.to_string(), Vec::new())]),
@@ -118,14 +120,16 @@ impl TypeEnv {
 
     /// Generate a fresh type variable
     pub fn fresh_var(&mut self) -> Type {
-        let var = Type::Var(TypeVar(self.next_var));
-        self.next_var += 1;
-        var
+        let index = self.next_var.get();
+        self.next_var.set(index.saturating_add(1));
+        
+        Type::Var(TypeVar(index))
     }
 
     /// Advance the fresh-variable counter past an existing type variable.
     fn advance_past(&mut self, var: &TypeVar) {
-        self.next_var = self.next_var.max(var.0.saturating_add(1));
+        self.next_var
+            .set(self.next_var.get().max(var.0.saturating_add(1)));
     }
 
     /// Look up a variable and instantiate its type scheme
@@ -261,6 +265,11 @@ impl TypeEnv {
 
     /// Bind a variable to a type scheme
     pub fn bind(&mut self, name: String, scheme: TypeScheme) {
+        // A scheme built by another environment may mention variables this
+        // counter has not issued yet; never issue them afresh.
+        for var in free_type_vars(&scheme.ty) {
+            self.advance_past(&var);
+        }
         self.bindings.insert(name, scheme);
     }
 
@@ -1864,7 +1873,6 @@ fn infer_arith_binop(
 /// operand defaults to `Int`, and any other operand type is an error.
 fn infer_neg(operand: &Expr, env: &mut TypeEnv) -> Result<(TypedExpr, Substitution), TypeError> {
     let (operand_typed, s1) = infer_typed(operand, env)?;
-    advance_next_var_from_inference(env, &operand_typed.ty, &s1);
     let operand_ty = apply_subst(&s1, &operand_typed.ty);
     let (result_ty, subst) = match operand_ty {
         Type::Int => (Type::Int, s1),
@@ -1896,13 +1904,10 @@ fn infer_binop(
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let (left_typed, s1) = infer_typed(left, env)?;
-    advance_next_var_from_inference(env, &left_typed.ty, &s1);
     let mut env1 = env.clone();
     apply_subst_env(&s1, &mut env1);
 
     let (right_typed, s2) = infer_typed(right, &mut env1)?;
-    advance_next_var_from_inference(&mut env1, &right_typed.ty, &s2);
-    env.next_var = env.next_var.max(env1.next_var);
     let left_ty = apply_subst(&s2, &left_typed.ty);
 
     let (result_ty, subst) = match op {
@@ -1947,7 +1952,6 @@ fn infer_let(
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let mark = env.wanted_mark();
     let (value_typed, s1) = infer_typed(value, env)?;
-    advance_next_var_from_inference(env, &value_typed.ty, &s1);
 
     if let Some(ty_ann) = ty_ann_opt {
         let annotated_ty = resolve_type_annotation(ty_ann, env)?;
@@ -1963,9 +1967,6 @@ fn infer_let(
         env1.bind(name.to_string(), scheme.clone());
 
         let (body_typed, s2) = infer_typed(body, &mut env1)?;
-        advance_next_var_from_inference(&mut env1, &body_typed.ty, &s2);
-        env.next_var = env.next_var.max(env1.next_var);
-
         let subst = compose_owned(s2, s1);
         let ty = body_typed.ty.clone();
         Ok((
@@ -1991,9 +1992,6 @@ fn infer_let(
         env1.bind(name.to_string(), scheme.clone());
 
         let (body_typed, s2) = infer_typed(body, &mut env1)?;
-        advance_next_var_from_inference(&mut env1, &body_typed.ty, &s2);
-        env.next_var = env.next_var.max(env1.next_var);
-
         let subst = compose_owned(s2, s1);
         let ty = body_typed.ty.clone();
         Ok((
@@ -2076,8 +2074,8 @@ fn infer_tuple_proj(
 
 /// Whether a constructor argument can be inferred directly in the caller's
 /// environment without a clone: integer and character literals are pure
-/// leaves, and a nested constructor application leaves `next_var` past
-/// every variable in its result, so no counter resync scan is needed.
+/// leaves, and a nested constructor application applies the same rule to
+/// its own arguments; fresh variables come from the shared counter.
 fn is_direct_constructor_arg(arg: &Expr) -> bool {
     matches!(arg, Expr::Constructor(..) | Expr::Char(_) | Expr::Int(_))
 }
@@ -2113,10 +2111,7 @@ fn infer_constructor(
             } else {
                 let mut cloned_env = env.clone();
                 apply_subst_env(&subst, &mut cloned_env);
-                let (typed_arg, s) = infer_typed(arg, &mut cloned_env)?;
-                advance_next_var_from_inference(&mut cloned_env, &typed_arg.ty, &s);
-                env.next_var = env.next_var.max(cloned_env.next_var);
-                (typed_arg, s)
+                infer_typed(arg, &mut cloned_env)?
             };
             compose_subst_into(s, &mut subst);
             arg_types.push(typed_arg.ty.clone());
@@ -2369,7 +2364,6 @@ fn infer_match(
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let (scrut_typed, s0) = infer_typed(scrutinee, env)?;
-    advance_next_var_from_inference(env, &scrut_typed.ty, &s0);
 
     let result_ty = env.fresh_var();
     let mut subst = s0;
@@ -2388,8 +2382,6 @@ fn infer_match(
         }
 
         let (body_typed, body_subst) = infer_typed(body, &mut arm_env)?;
-        advance_next_var_from_inference(&mut arm_env, &body_typed.ty, &body_subst);
-        env.next_var = env.next_var.max(arm_env.next_var);
         compose_subst_into(body_subst, &mut subst);
 
         let arm_subst = unify(
@@ -2440,8 +2432,6 @@ fn infer_tuple(
         let mut element_env = env.clone();
         apply_subst_env(&subst, &mut element_env);
         let (element_typed, element_subst) = infer_typed(element, &mut element_env)?;
-        advance_next_var_from_inference(&mut element_env, &element_typed.ty, &element_subst);
-        env.next_var = env.next_var.max(element_env.next_var);
         compose_subst_into(element_subst, &mut subst);
         typed_elems.push(element_typed);
     }
@@ -2470,21 +2460,17 @@ fn infer_if(
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let (cond_typed, s1) = infer_typed(cond, env)?;
     let s2 = unify(&cond_typed.ty, &Type::Bool)?;
-    advance_next_var_from_inference(env, &cond_typed.ty, &s1);
 
     let mut env1 = env.clone();
     let cond_subst = compose_owned(s2, s1);
     apply_subst_env(&cond_subst, &mut env1);
 
     let (then_typed, s3) = infer_typed(then_br, &mut env1)?;
-    advance_next_var_from_inference(&mut env1, &then_typed.ty, &s3);
 
     let mut env2 = env1.clone();
     apply_subst_env(&s3, &mut env2);
 
     let (else_typed, s4) = infer_typed(else_br, &mut env2)?;
-    advance_next_var_from_inference(&mut env2, &else_typed.ty, &s4);
-    env.next_var = env.next_var.max(env2.next_var);
 
     let then_ty = apply_subst(&s4, &then_typed.ty);
     let s5 = unify(&then_ty, &else_typed.ty)?;
@@ -2513,18 +2499,14 @@ fn infer_app(
     env: &mut TypeEnv,
 ) -> Result<(TypedExpr, Substitution), TypeError> {
     let (func_typed, s1) = infer_typed(func, env)?;
-    advance_next_var_from_inference(env, &func_typed.ty, &s1);
 
     let mut env1 = env.clone();
     apply_subst_env(&s1, &mut env1);
 
     let (arg_typed, s2) = infer_typed(arg, &mut env1)?;
-    advance_next_var_from_inference(&mut env1, &arg_typed.ty, &s2);
-    env.next_var = env.next_var.max(env1.next_var);
 
     let func_ty = apply_subst(&s2, &func_typed.ty);
     let result_ty = env1.fresh_var();
-    env.next_var = env.next_var.max(env1.next_var);
 
     let s3 = unify(
         &func_ty,
@@ -2560,8 +2542,6 @@ fn infer_rec(
     let mut extended_env = env.extend(name.to_string(), rec_ty.clone());
 
     let (body_typed, subst) = infer_typed(body, &mut extended_env)?;
-    advance_next_var_from_inference(&mut extended_env, &body_typed.ty, &subst);
-    env.next_var = env.next_var.max(extended_env.next_var);
 
     // The body type should be the same as the recursive function type
     // (after applying the substitution from inferring the body)
@@ -2598,8 +2578,6 @@ fn infer_fun(
     env1 = env1.extend(param.to_string(), param_ty.clone());
 
     let (body_typed, s1) = infer_typed(body, &mut env1)?;
-    advance_next_var_from_inference(&mut env1, &body_typed.ty, &s1);
-    env.next_var = env.next_var.max(env1.next_var);
     let param_ty = apply_subst(&s1, &param_ty);
 
     let fun_ty = Type::Fun(Box::new(param_ty), Box::new(body_typed.ty.clone()));
@@ -2706,8 +2684,6 @@ fn infer_type_alias(
     new_env.define_type_alias(name.to_string(), ty);
 
     let (body_typed, subst) = infer_typed(body, &mut new_env)?;
-    advance_next_var_from_inference(&mut new_env, &body_typed.ty, &subst);
-    env.next_var = env.next_var.max(new_env.next_var);
 
     let ty = body_typed.ty.clone();
     Ok((
@@ -3060,23 +3036,6 @@ pub fn typecheck(expr: &Expr) -> Result<Type, TypeError> {
     Ok(typecheck_typed(expr)?.ty)
 }
 
-/// Synchronise a cloned environment's fresh-variable counter with an inference result.
-///
-/// Several inference helpers recurse through cloned `TypeEnv`s. Their fresh variables
-/// must not be re-issued by a sibling inference branch that starts from the original
-/// environment.
-fn advance_next_var_from_inference(env: &mut TypeEnv, ty: &Type, subst: &Substitution) {
-    for var in free_type_vars(ty) {
-        env.advance_past(&var);
-    }
-    for (var, replacement) in subst {
-        env.advance_past(var);
-        for replacement_var in free_type_vars(replacement) {
-            env.advance_past(&replacement_var);
-        }
-    }
-}
-
 /// Infer, annotation-check, generalize, and bind one top-level `let` into
 /// `program_env`, returning the resolved typed value and its scheme.
 fn infer_decl_let(
@@ -3088,7 +3047,6 @@ fn infer_decl_let(
     let mark = program_env.wanted_mark();
     let (typed_value, mut subst) = infer_typed(value, program_env)?;
     let value_ty = typed_value.ty.clone();
-    advance_next_var_from_inference(program_env, &value_ty, &subst);
     if let Some(ty_ann) = ty_ann {
         let annotated_ty = resolve_type_annotation(ty_ann, program_env)?;
         let annotation_subst = unify(&value_ty, &annotated_ty)?;
@@ -3138,7 +3096,7 @@ fn check_class_decl(
     }
     let param_kind = crate::kind_check::infer_class_param_kind(program_env, param, methods)?;
     let supers = resolve_superclasses(param, &param_kind, superclasses, program_env)?;
-    let param_var = TypeVar(program_env.next_var);
+    let param_var = TypeVar(program_env.next_var.get());
     program_env.advance_past(&param_var);
     let mut schemes: Vec<(String, TypeScheme)> = Vec::with_capacity(methods.len());
     for (method, sig) in methods {
@@ -3275,7 +3233,7 @@ fn check_instance_head(
         if names.contains_key(var_name) {
             return Err(invalid());
         }
-        let var = TypeVar(env.next_var);
+        let var = TypeVar(env.next_var.get());
         env.advance_past(&var);
         names.insert(var_name.clone(), Type::Var(var.clone()));
         vars.push(var);
@@ -3450,7 +3408,7 @@ fn check_instance_method(
     if let Some((param, others)) = scheme.vars.split_first() {
         signature.insert(param.clone(), instance.head.clone());
         for var in others {
-            let fresh = TypeVar(env.next_var);
+            let fresh = TypeVar(env.next_var.get());
             env.advance_past(&fresh);
             signature.insert(var.clone(), Type::Var(fresh.clone()));
             rigid.push(fresh);
@@ -3459,7 +3417,6 @@ fn check_instance_method(
     let expected = apply_subst(&signature, &scheme.ty);
     let mark = env.wanted_mark();
     let (typed, body_subst) = infer_typed(body, env)?;
-    advance_next_var_from_inference(env, &typed.ty, &body_subst);
     let inferred = apply_subst(&body_subst, &typed.ty);
     let expected_subst = unify(&inferred, &expected)?;
     let solution = compose_owned(expected_subst, body_subst);
@@ -3763,7 +3720,8 @@ pub fn typecheck_program_typed(program: &Program) -> Result<TypedProgram, TypeEr
 /// # Errors
 ///
 /// Returns a `TypeError` if a declaration or the trailing body fails to type-check.
-/// The supplied environment is unchanged on error.
+/// On error the bindings and tables of the supplied environment are
+/// unchanged; only its shared fresh-variable counter may have advanced.
 pub fn typecheck_program_with_env(program: &Program, env: &mut TypeEnv) -> Result<Type, TypeError> {
     Ok(typecheck_program_typed_with_env(program, env)?.ty)
 }
@@ -3815,7 +3773,8 @@ fn define_program_data_kinds(
 /// # Errors
 ///
 /// Returns a `TypeError` if a declaration or the trailing body fails to type-check.
-/// The supplied environment is unchanged on error.
+/// On error the bindings and tables of the supplied environment are
+/// unchanged; only its shared fresh-variable counter may have advanced.
 pub fn typecheck_program_typed_with_env(
     program: &Program,
     env: &mut TypeEnv,
@@ -3840,7 +3799,8 @@ pub fn typecheck_program_typed_with_env(
 /// body type without a `Show` instance (any type mentioning a function),
 /// `NoStringType` when the program has no string type, and
 /// `AmbiguousConstraint` for a residual constraint that blocks defaulting.
-/// The supplied environment is unchanged on error.
+/// On error the bindings and tables of the supplied environment are
+/// unchanged; only its shared fresh-variable counter may have advanced.
 pub fn typecheck_program_output_with_env(
     program: &Program,
     env: &mut TypeEnv,
@@ -4443,9 +4403,10 @@ mod tests {
     #[test]
     fn test_typed_hidden_let_var_not_reissued() {
         // `(fun z -> 1 + (let f = fun x -> 2 in 3)) true`
-        // Without the infer_binop next_var sync, the hidden `fun x -> 2` param var
-        // is reissued as the app's result var and then bound to Int by the root
-        // subst, corrupting the inner let-value function's parameter type.
+        // Without a fresh-variable counter shared by every env clone, the hidden
+        // `fun x -> 2` param var is reissued as the app's result var and then bound
+        // to Int by the root subst, corrupting the inner let-value function's
+        // parameter type.
         use crate::typed_ast::TypedExprKind as K;
         let typed = check_typed("(fun z -> 1 + (let f = fun x -> 2 in 3)) true").unwrap();
         let K::App(func, _arg) = &typed.kind else {
