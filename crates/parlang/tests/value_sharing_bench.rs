@@ -384,34 +384,46 @@ fn increment_ratio_percent(small: usize, medium: usize, large: usize) -> Result<
         .ok_or_else(|| "increment ratio overflowed".to_string())
 }
 
+/// Assert that the type-check allocation count of `shape` grows linearly:
+/// over the sizes 200, 400 and 800 the second increment must stay under 270
+/// hundredths of the first. Locking and the evaluator stack are handled
+/// inside `typecheck_allocations`.
+fn assert_typecheck_linear(shape: TypecheckShape) -> Result<(), String> {
+    let small = typecheck_allocations(shape, 200)?;
+    let medium = typecheck_allocations(shape, 400)?;
+    let large = typecheck_allocations(shape, 800)?;
+    let ratio = increment_ratio_percent(small, medium, large)?;
+    assert!(
+        ratio < 270,
+        "{shape:?}: allocations {small} -> {medium} -> {large} (increment ratio {ratio} hundredths)"
+    );
+    Ok(())
+}
+
 /// Type checking composes its substitutions in place and shares one
 /// fresh-variable counter, so the allocation count of a wide tuple and of a
-/// long `+` chain grows linearly: over the sizes 200, 400 and 800 the
-/// second increment must stay under 270 hundredths of the first. Cloning the
-/// accumulated substitution for every item, and rescanning it to
-/// resynchronise the counter, made both quadratic (about 400). Locking and
-/// the evaluator stack are handled inside `typecheck_allocations`.
+/// long `+` chain grows linearly (see `assert_typecheck_linear`). Cloning
+/// the accumulated substitution for every item, and rescanning it to
+/// resynchronise the counter, made both quadratic (about 400). Top-level
+/// declarations are linear too: the binding tables are `Rc`-shared and
+/// copied on write, cached variable sets let a substitution skip a closed
+/// top-level table, and generalisation builds one free-variable set per
+/// declaration. Copying every binding on each environment clone made them
+/// quadratic (about 370).
 #[test]
 fn typecheck_allocation_count_is_linear() -> Result<(), String> {
     for shape in [TypecheckShape::WideTuple, TypecheckShape::BinopChain] {
-        let small = typecheck_allocations(shape, 200)?;
-        let medium = typecheck_allocations(shape, 400)?;
-        let large = typecheck_allocations(shape, 800)?;
-        let ratio = increment_ratio_percent(small, medium, large)?;
-        assert!(
-            ratio < 270,
-            "{shape:?}: allocations {small} -> {medium} -> {large} (increment ratio {ratio} hundredths)"
-        );
+        assert_typecheck_linear(shape)?;
     }
-    Ok(())
+    assert_typecheck_linear(TypecheckShape::TopLevelDecls)
 }
 
 /// Report only: the type-check allocation count of every `TypecheckShape`
 /// with the growth factor from the previous size (`SPINE_SIZES` for
-/// `ApplicationSpine`, `SIZES` otherwise). `ApplicationSpine` and
-/// `TopLevelDecls` stay superlinear until the substitution is shared across
-/// the whole inference, and `ManyArms` also runs the match coverage checker,
-/// so none of them is asserted.
+/// `ApplicationSpine`, `SIZES` otherwise). `ApplicationSpine` stays
+/// quadratic because every typed node stores its full type, whose size
+/// grows with the spine, and `ManyArms` also runs the match coverage
+/// checker, so neither is asserted.
 #[test]
 #[ignore = "type-check allocation report: run with --ignored --nocapture --test-threads=1"]
 fn typecheck_allocation_report() -> Result<(), String> {
