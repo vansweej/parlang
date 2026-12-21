@@ -2329,4 +2329,122 @@ mod tests {
         assert_eq!(lint(&term, &env), Ok(Type::Base(BaseType::Int)));
         Ok(())
     }
+
+    fn prim_count(prim: &str, expected: usize, found: usize) -> LintError {
+        LintError::PrimArgCount {
+            prim: prim.to_string(),
+            expected,
+            found,
+        }
+    }
+
+    fn prim_type(prim: &str, expected: Type, found: Type) -> LintError {
+        LintError::PrimArgMismatch {
+            prim: prim.to_string(),
+            expected,
+            found,
+        }
+    }
+
+    #[test]
+    fn forall_annotation_shadowing_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let inner = Type::Forall("a".to_string(), Kind::Star, Box::new(tvar("a")?));
+        let term = tylam("a", lam("x", inner, var("x")?)?)?;
+        let env = LintEnv::new();
+        let shadowed = LintError::ShadowedTypeVar("a".to_string());
+        assert_eq!(lint(&term, &env), Err(shadowed));
+        Ok(())
+    }
+
+    #[test]
+    fn app_of_non_function_rejected() {
+        let term = app(int(1), int(2));
+        let env = LintEnv::new();
+        assert_eq!(lint(&term, &env), Err(LintError::NotAFunction(int_ty())));
+    }
+
+    #[test]
+    fn prim_arity_errors_report_counts() -> Result<(), Box<dyn std::error::Error>> {
+        let env = LintEnv::new();
+        let if_short = con("if", vec![bool_(true)])?;
+        assert_eq!(lint(&if_short, &env), Err(prim_count("if", 3, 1)));
+        let eq_short = con("eq", vec![int(1)])?;
+        assert_eq!(lint(&eq_short, &env), Err(prim_count("eq", 2, 1)));
+        let lt_short = con("<", vec![int(1)])?;
+        assert_eq!(lint(&lt_short, &env), Err(prim_count("<", 2, 1)));
+        Ok(())
+    }
+
+    #[test]
+    fn prim_operand_types_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let env = LintEnv::new();
+        let bad_index = con("$show_at", vec![int(1), bool_(true)])?;
+        assert_eq!(
+            lint(&bad_index, &env),
+            Err(prim_type("$show_at", int_ty(), bool_ty()))
+        );
+        let bad_sum = con("+", vec![bool_(true), bool_(true)])?;
+        assert_eq!(
+            lint(&bad_sum, &env),
+            Err(prim_type("+", int_ty(), bool_ty()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn eq_with_non_base_second_operand_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let env = prelude_env();
+        let nil = con_at("Nil", vec![int_ty()], vec![])?;
+        let term = con("eq", vec![int(1), nil])?;
+        assert_eq!(
+            lint(&term, &env).map_err(|err| err.to_string()),
+            Err("eq applied to non-base type: List Int".to_string())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn con_wrong_field_count_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let term = con_at("Nil", vec![int_ty()], vec![int(1)])?;
+        assert_eq!(
+            lint(&term, &list_env()),
+            Err(LintError::FieldCountMismatch {
+                ctor: "Nil".to_string(),
+                expected: 0,
+                found: 1,
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn case_on_base_scrutinee_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let term = case_(int(1), vec![alt("Nil", &[], int(0))?]);
+        let env = list_env();
+        assert_eq!(lint(&term, &env), Err(LintError::NotADataType(int_ty())));
+        Ok(())
+    }
+
+    #[test]
+    fn case_duplicate_alt_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let nil = con_at("Nil", vec![int_ty()], vec![])?;
+        let alts = vec![alt("Nil", &[], int(0))?, alt("Nil", &[], int(1))?];
+        let env = list_env();
+        let duplicate = LintError::DuplicateAlt("Nil".to_string());
+        assert_eq!(lint(&case_(nil, alts), &env), Err(duplicate));
+        Ok(())
+    }
+
+    #[test]
+    fn case_branch_type_mismatch_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let term = list_int_case(int(0), bool_(true))?;
+        assert_eq!(
+            lint(&term, &list_env()),
+            Err(LintError::BranchTypeMismatch {
+                expected: bool_ty(),
+                found: int_ty(),
+            })
+        );
+        Ok(())
+    }
 }
