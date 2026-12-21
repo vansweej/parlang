@@ -936,7 +936,8 @@ fn synth_arith(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, Lin
 }
 
 /// Types `<`: both operands `Int`, both `Char`, or both `Float`; the result
-/// is `Bool`.
+/// is `Bool`. On mismatch, `expected` is `Int` when the first operand is not
+/// ordered, else the first operand's type.
 fn synth_lt(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, LintError> {
     if args.len() != 2 {
         return Err(LintError::PrimArgCount {
@@ -955,7 +956,14 @@ fn synth_lt(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, LintEr
                 | crate::base_type::BaseType::Float
         )
     );
-    if !ordered || t1 != t0 {
+    if !ordered {
+        return Err(LintError::PrimArgMismatch {
+            prim: name.to_string(),
+            expected: Type::Base(crate::base_type::BaseType::Int),
+            found: t0,
+        });
+    }
+    if t1 != t0 {
         return Err(LintError::PrimArgMismatch {
             prim: name.to_string(),
             expected: t0,
@@ -1386,6 +1394,19 @@ mod tests {
             lint(&term, &LintEnv::new()),
             Err(LintError::PrimArgMismatch { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn lt_bool_reports_int_expected() -> Result<(), Box<dyn std::error::Error>> {
+        let term = con("<", vec![bool_(true), bool_(false)])?;
+        let Err(err) = lint(&term, &LintEnv::new()) else {
+            return Err("Bool < Bool must not lint".into());
+        };
+        assert_eq!(
+            err.to_string(),
+            "primitive <: argument mismatch: expected Int, found Bool"
+        );
         Ok(())
     }
 
