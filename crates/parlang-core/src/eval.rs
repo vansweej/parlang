@@ -652,4 +652,52 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn fields_debug_renders_like_a_slice() {
+        let value = Value::con("Pair", vec![Value::Int(1)]);
+        assert_eq!(format!("{value:?}"), "Con(\"Pair\", [Int(1)])");
+    }
+
+    /// Environments compare by their visible bindings: a shadowed binding
+    /// does not count.
+    #[test]
+    fn environments_compare_by_visible_bindings() {
+        let shadowed = Environment::new()
+            .extend("x", Value::Int(1))
+            .extend("x", Value::Int(2));
+        let direct = Environment::new().extend("x", Value::Int(2));
+        let stale = Environment::new().extend("x", Value::Int(1));
+        assert_eq!(shadowed, direct);
+        assert_ne!(shadowed, stale);
+    }
+
+    #[test]
+    fn eval_errors_display_their_messages() {
+        let errors = [
+            EvalError::UnboundVar("x".to_string()),
+            EvalError::NotAFunction,
+            EvalError::TypeMismatch {
+                expected: "int".to_string(),
+                found: "bool".to_string(),
+            },
+            EvalError::DivisionByZero,
+            EvalError::ArithmeticOverflow,
+            EvalError::NotComparable("closure".to_string()),
+            EvalError::NoMatchingAlt("Nil".to_string()),
+            EvalError::StepLimit,
+        ];
+        let expected = [
+            "unbound variable: x",
+            "applied a non-function value",
+            "type mismatch: expected int, found bool",
+            "division by zero",
+            "integer arithmetic overflow",
+            "eq: closure values are not comparable",
+            "no matching alternative for constructor Nil",
+            "step limit exceeded",
+        ];
+        let texts: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(texts, expected);
+    }
 }

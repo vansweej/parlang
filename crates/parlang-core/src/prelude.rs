@@ -91,4 +91,18 @@ mod tests {
             PreludeError::Build(BuildError::EmptyName)
         );
     }
+
+    #[test]
+    fn from_eval_error_converts_and_displays() {
+        let error = PreludeError::from(EvalError::StepLimit);
+        assert_eq!(error, PreludeError::Eval(EvalError::StepLimit));
+        let text = error.to_string();
+        assert_eq!(text, "prelude eval error: step limit exceeded");
+    }
+
+    #[test]
+    fn build_error_displays_with_prefix() {
+        let text = PreludeError::Build(BuildError::EmptyName).to_string();
+        assert!(text.starts_with("prelude build error: "), "{text}");
+    }
 }
