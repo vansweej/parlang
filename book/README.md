@@ -13,12 +13,12 @@ from the repository.
   the same files to `book/build/`. Set `PARLANG` to choose the interpreter
   command, for example
   `PARLANG="cargo run --quiet --package parlang --bin parlang --"`.
-- The build script `build-book` has no `.sh` extension on purpose, because
-  the ai-coding pipeline routes `.sh` files to a shfmt/shellcheck toolchain
-  it does not provide. It is linted instead by the flake check `book-lint`
-  (`nix flake check`), which runs shellcheck, `shfmt -i 2 -ci -sr -d` and
-  chktex with `book/.chktexrc` on `preamble.tex`, `glyph-test.tex` and
-  `parlang-book.tex`.
+- The build script `build-book` has no `.sh` extension. It is linted by the
+  flake check `book-lint` (`nix flake check`), which runs shellcheck,
+  `shfmt -i 2 -ci -sr -d` and chktex with `book/.chktexrc` on
+  `preamble.tex`, `glyph-test.tex` and `parlang-book.tex`. The default dev
+  shell also provides shellcheck and shfmt; plain `shfmt -d .` picks up the
+  same `-i 2 -ci -sr` style from the root `.editorconfig`.
 
 ## How it works
 

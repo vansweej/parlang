@@ -1,0 +1,32 @@
+# EditorConfig: https://editorconfig.org
+# Shell scripts follow `shfmt -i 2 -ci -sr`; plain `shfmt -d .` reads these
+# settings, so the ai-coding pipeline's shell gate matches the book-lint check.
+root = true
+
+[*.{sh,bash}]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+space_redirects = true
+
+[book/build-book]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+space_redirects = true
+
+[book/tools/render-diagrams]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+space_redirects = true
+
+# Build outputs that shfmt would otherwise walk (it ignores .gitignore).
+[target/**]
+ignore = true
+
+[book/build/**]
+ignore = true
+
+[result/**]
+ignore = true

@@ -38,9 +38,9 @@ Each editor package produces a small result directory:
   `glyph-test.pdf`.
 
 The default development shell provides the Rust 1.93.1 toolchain
-with cargo, clippy, rustfmt and rust-analyzer, plus tree-sitter, bat,
-node, git, nixpkgs-fmt, cargo-tarpaulin, cargo-deny, cargo-edit,
-cargo-watch, cargo-outdated and cargo-update. The `book` shell
+with cargo, clippy, rustfmt and rust-analyzer, plus shellcheck, shfmt,
+tree-sitter, bat, node, git, nixpkgs-fmt, cargo-tarpaulin, cargo-deny,
+cargo-edit, cargo-watch, cargo-outdated and cargo-update. The `book` shell
 provides TeX Live with LuaLaTeX and latexmk, pandoc and the
 interpreter on `PATH`. It also sets `OSFONTDIR` to the flake's fonts.
 
