@@ -153,12 +153,23 @@ fn load_program(path: &std::path::Path) -> Result<Loaded, String> {
     parlang::parse_program(&source).map(Loaded::Plain)
 }
 
-/// Streams the trace of `loaded` to a locked, buffered stdout: step entries
-/// demangled, the `result:` line verbatim. A failing trace writes nothing.
-/// Returns an empty string, so `print_outcome` adds nothing on success.
+/// Streams the trace of `loaded` to a locked, buffered stdout via `stream_trace_into`.
 fn stream_trace(loaded: &Loaded, fuel: usize, raw: bool) -> Result<String, String> {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
+    stream_trace_into(loaded, fuel, raw, &mut out)
+}
+
+/// Streams the trace of `loaded` to `out`: step entries demangled, the
+/// `result:` line verbatim, then flushes `out`. A failing trace writes
+/// nothing. Any write or flush error becomes `error: failed to write trace`.
+/// Returns an empty string, so `print_outcome` adds nothing on success.
+fn stream_trace_into(
+    loaded: &Loaded,
+    fuel: usize,
+    raw: bool,
+    out: &mut dyn Write,
+) -> Result<String, String> {
     let mut failure: Option<std::io::Error> = None;
     let result = parlang::pipeline::trace_core_to(loaded.program(), fuel, raw, &mut |entry| {
         if failure.is_none() {
@@ -178,7 +189,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     // Every front-end pass recurses on the input's nesting depth, so the
     // whole run gets the evaluator stack instead of the 8 MiB main thread.
-    match parlang::run_on_evaluator_stack(move || run_cli(&cli)) {
+    stack_exit_code(parlang::run_on_evaluator_stack(move || run_cli(&cli)))
+}
+
+/// The process exit code for a driver run on the evaluator stack: the run's
+/// own code, or `error: <e>` on stderr and failure when the evaluator worker
+/// could not be spawned or panicked.
+fn stack_exit_code(result: Result<ExitCode, parlang::EvaluatorStackError>) -> ExitCode {
+    match result {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error}");
@@ -197,8 +215,9 @@ fn run_cli(cli: &Cli) -> ExitCode {
         }));
     }
 
-    // Defensive: clap's `required = true` on `path` (negated only by a subcommand)
-    // makes this branch unreachable when no subcommand is given.
+    // Clap's `required = true` on `path` (negated only by a subcommand) rejects
+    // a missing path at parse time, but a `Cli` built directly can still lack
+    // one, so report it instead of panicking.
     let Some(path) = cli.path.as_deref() else {
         eprintln!("error: missing <PATH>");
         return ExitCode::FAILURE;
@@ -232,13 +251,24 @@ fn run_cli(cli: &Cli) -> ExitCode {
     };
 
     let fuel = cli.fuel;
-    match parlang::run_on_evaluator_stack(move || {
+    let result = parlang::run_on_evaluator_stack(move || {
         let env = parlang::Environment::new();
         let value = parlang::eval_program_with_fuel(&program, &env, fuel)
             .map_err(|error| format!("eval error: {error}"))?;
         parlang::output::surface_output(&value, &shown)
             .map_err(|error| format!("eval error: {error}"))
-    }) {
+    });
+    report_surface(&loaded, result)
+}
+
+/// Prints a surface evaluation `result` for `loaded`: the value text to
+/// stdout, an evaluation error demangled to stderr, or an evaluator-stack
+/// failure as `eval error: <e>`; returns the matching exit code.
+fn report_surface(
+    loaded: &Loaded,
+    result: Result<Result<String, String>, parlang::EvaluatorStackError>,
+) -> ExitCode {
+    match result {
         Ok(Ok(text)) => {
             println!("{text}");
             ExitCode::SUCCESS
