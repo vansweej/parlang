@@ -299,4 +299,51 @@ mod tests {
         let expected = "main.par uses qualifier X, but no import is aliased X";
         assert_eq!(err.to_string(), expected);
     }
+
+    #[test]
+    fn read_parse_export_and_scope_errors_display() {
+        let read = ModuleError::Read {
+            module: "m.par".to_string(),
+            message: "denied".to_string(),
+        };
+        assert_eq!(read.to_string(), "cannot read module m.par: denied");
+        let parse = ModuleError::Parse {
+            module: "m.par".to_string(),
+            message: "bad".to_string(),
+        };
+        assert_eq!(parse.to_string(), "in module m.par: bad");
+        let hidden = ModuleError::NotExported {
+            name: "f".to_string(),
+            module: "a.par".to_string(),
+            importer: "m.par".to_string(),
+        };
+        assert_eq!(
+            hidden.to_string(),
+            "m.par imports f from a.par, which does not export it"
+        );
+        let unexported = ModuleError::UnknownExport {
+            name: "g".to_string(),
+            module: "m.par".to_string(),
+        };
+        assert_eq!(
+            unexported.to_string(),
+            "module m.par exports g, which is not in scope"
+        );
+        let twice = ModuleError::AmbiguousExport {
+            name: "g".to_string(),
+            module: "m.par".to_string(),
+        };
+        assert_eq!(
+            twice.to_string(),
+            "module m.par exports g, which names entities from more than one module"
+        );
+        let clash = ModuleError::AmbiguousName {
+            name: "h".to_string(),
+            module: "m.par".to_string(),
+        };
+        assert_eq!(
+            clash.to_string(),
+            "m.par uses h, which is ambiguous between imports"
+        );
+    }
 }
