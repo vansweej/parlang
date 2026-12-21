@@ -58,4 +58,10 @@ mod tests {
         ));
         Ok(())
     }
+
+    #[test]
+    fn displays_float_and_unit_values() {
+        assert_eq!(Value::Float(1.5).to_string(), "1.5");
+        assert_eq!(Value::Unit.to_string(), "()");
+    }
 }
