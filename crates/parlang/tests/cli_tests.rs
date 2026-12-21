@@ -4,6 +4,11 @@ use std::env;
 use std::fs;
 use std::process::{Command, Stdio};
 
+/// Runs the built `parlang` binary directly instead of going through `cargo run`.
+fn parlang() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_parlang"))
+}
+
 #[test]
 fn test_cli_file_execution() {
     // Create a temporary test file
@@ -11,8 +16,8 @@ fn test_cli_file_execution() {
     fs::write(&test_file, "1 + 2 + 3").unwrap();
 
     // Execute the file with the CLI
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--", test_file.to_str().unwrap()])
+    let output = parlang()
+        .arg(&test_file)
         .output()
         .expect("Failed to execute command");
 
@@ -26,8 +31,7 @@ fn test_cli_file_execution() {
 
 #[test]
 fn test_repl_eof_exits_successfully() {
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--"])
+    let output = parlang()
         .stdin(Stdio::null())
         .output()
         .expect("Failed to execute command");
@@ -44,8 +48,7 @@ fn test_cli_rejects_an_oversized_file() {
         .unwrap()
         .set_len(parlang::modules::MAX_MODULE_BYTES + 1)
         .unwrap();
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--"])
+    let output = parlang()
         .arg(&path)
         .output()
         .expect("Failed to execute command");
@@ -189,8 +192,8 @@ fn calibration_arrow_chain_past_the_nesting_limit_is_a_clean_error() {
 fn test_cli_file_not_found() {
     // Try to execute a non-existent file
     let nonexistent = env::temp_dir().join("nonexistent_file.par");
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--", nonexistent.to_str().unwrap()])
+    let output = parlang()
+        .arg(&nonexistent)
         .output()
         .expect("Failed to execute command");
 
@@ -205,8 +208,8 @@ fn test_cli_parse_error() {
     let test_file = env::temp_dir().join("test_parse_error.par");
     fs::write(&test_file, "let x = in y").unwrap();
 
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--", test_file.to_str().unwrap()])
+    let output = parlang()
+        .arg(&test_file)
         .output()
         .expect("Failed to execute command");
 
@@ -225,8 +228,8 @@ fn test_cli_eval_error() {
     let test_file = env::temp_dir().join("test_eval_error.par");
     fs::write(&test_file, "1 / 0").unwrap();
 
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--", test_file.to_str().unwrap()])
+    let output = parlang()
+        .arg(&test_file)
         .output()
         .expect("Failed to execute command");
 
@@ -243,14 +246,9 @@ fn test_cli_dump_text() {
     let test_file = env::temp_dir().join("test_dump_text.par");
     fs::write(&test_file, "1 + 2").unwrap();
 
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--dump",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .arg("--dump")
         .output()
         .expect("Failed to execute command");
 
@@ -266,14 +264,9 @@ fn test_cli_dump_dot() {
     let test_file = env::temp_dir().join("test_dump_dot.par");
     fs::write(&test_file, "1 + 2").unwrap();
 
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--dump-dot",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .arg("--dump-dot")
         .output()
         .expect("Failed to execute command");
 
@@ -286,8 +279,8 @@ fn test_cli_dump_dot() {
 
 #[test]
 fn test_cli_dump_requires_file() {
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--", "--dump"])
+    let output = parlang()
+        .arg("--dump")
         .output()
         .expect("Failed to execute command");
 
@@ -298,16 +291,9 @@ fn test_cli_dump_requires_file() {
 fn test_cli_dump_stage_typed_text() {
     let test_file = env::temp_dir().join("test_stage_typed_text.par");
     fs::write(&test_file, "(fun x -> x) 100").unwrap();
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--dump",
-            "--stage",
-            "typed",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .args(["--dump", "--stage", "typed"])
         .output()
         .expect("Failed to execute command");
     let _ = fs::remove_file(&test_file);
@@ -323,16 +309,9 @@ fn test_cli_dump_stage_typed_text() {
 fn test_cli_dump_stage_typed_dot() {
     let test_file = env::temp_dir().join("test_stage_typed_dot.par");
     fs::write(&test_file, "1 + 2").unwrap();
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--dump-dot",
-            "--stage",
-            "typed",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .args(["--dump-dot", "--stage", "typed"])
         .output()
         .expect("Failed to execute command");
     let _ = fs::remove_file(&test_file);
@@ -345,16 +324,9 @@ fn test_cli_dump_stage_typed_dot() {
 fn test_cli_dump_stage_parsed_explicit() {
     let test_file = env::temp_dir().join("test_stage_parsed.par");
     fs::write(&test_file, "1 + 2").unwrap();
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--dump",
-            "--stage",
-            "parsed",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .args(["--dump", "--stage", "parsed"])
         .output()
         .expect("Failed to execute command");
     let _ = fs::remove_file(&test_file);
@@ -367,15 +339,9 @@ fn test_cli_dump_stage_parsed_explicit() {
 fn test_cli_stage_requires_dump() {
     let test_file = env::temp_dir().join("test_stage_requires.par");
     fs::write(&test_file, "1 + 2").unwrap();
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--stage",
-            "typed",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .args(["--stage", "typed"])
         .output()
         .expect("Failed to execute command");
     let _ = fs::remove_file(&test_file);
@@ -386,16 +352,9 @@ fn test_cli_stage_requires_dump() {
 fn test_cli_dump_stage_typed_type_error() {
     let test_file = env::temp_dir().join("test_stage_type_error.par");
     fs::write(&test_file, "1 + true").unwrap();
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--dump",
-            "--stage",
-            "typed",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .args(["--dump", "--stage", "typed"])
         .output()
         .expect("Failed to execute command");
     let _ = fs::remove_file(&test_file);
@@ -417,8 +376,8 @@ fn test_cli_complex_program() {
     ";
     fs::write(&test_file, program).unwrap();
 
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--", test_file.to_str().unwrap()])
+    let output = parlang()
+        .arg(&test_file)
         .output()
         .expect("Failed to execute command");
 
@@ -442,8 +401,8 @@ x + y + z
     ";
     fs::write(&test_file, program).unwrap();
 
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--", test_file.to_str().unwrap()])
+    let output = parlang()
+        .arg(&test_file)
         .output()
         .expect("Failed to execute command");
 
@@ -460,14 +419,9 @@ fn test_cli_core_arithmetic() {
     let test_file = env::temp_dir().join("test_core_arith.par");
     fs::write(&test_file, "1 + 2 * 3").unwrap();
 
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--core",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .arg("--core")
         .output()
         .expect("Failed to execute command");
 
@@ -483,14 +437,9 @@ fn test_cli_core_tuple() {
     let test_file = env::temp_dir().join("test_core_tuple.par");
     fs::write(&test_file, "let id = fun x -> x in (id 1, id true)").unwrap();
 
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--core",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .arg("--core")
         .output()
         .expect("Failed to execute command");
 
@@ -506,16 +455,9 @@ fn test_cli_dump_stage_lint() {
     let test_file = env::temp_dir().join("test_dump_stage_lint.par");
     fs::write(&test_file, "1 + 2").unwrap();
 
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--dump",
-            "--stage",
-            "lint",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .args(["--dump", "--stage", "lint"])
         .output()
         .expect("Failed to execute command");
 
@@ -531,15 +473,9 @@ fn test_cli_core_conflicts_with_dump() {
     let test_file = env::temp_dir().join("test_core_conflicts_with_dump.par");
     fs::write(&test_file, "1 + 2").unwrap();
 
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            test_file.to_str().unwrap(),
-            "--core",
-            "--dump",
-        ])
+    let output = parlang()
+        .arg(&test_file)
+        .args(["--core", "--dump"])
         .output()
         .expect("Failed to execute command");
 
@@ -553,8 +489,9 @@ fn test_cli_trace() {
     let test_file = env::temp_dir().join("test_cli_trace.par");
     fs::write(&test_file, "1 + 2 * 3").unwrap();
 
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--", "trace", test_file.to_str().unwrap()])
+    let output = parlang()
+        .arg("trace")
+        .arg(&test_file)
         .output()
         .expect("Failed to execute command");
 
@@ -583,12 +520,12 @@ fn test_cli_trace_step_limit_prints_nothing() {
     let test_file = env::temp_dir().join("test_cli_trace_step_limit_prints_nothing.par");
     fs::write(&test_file, "1 + 2").unwrap();
     for raw in [false, true] {
-        let mut args = vec!["run", "--quiet", "--", "trace", test_file.to_str().unwrap()];
+        let mut args = vec!["trace", test_file.to_str().unwrap()];
         if raw {
             args.push("--raw");
         }
         args.extend(["--fuel", "5"]);
-        let output = Command::new("cargo")
+        let output = parlang()
             .args(&args)
             .output()
             .expect("Failed to execute command");
@@ -608,16 +545,10 @@ fn test_cli_trace_step_limit() {
     let test_file = env::temp_dir().join("test_cli_trace_step_limit.par");
     fs::write(&test_file, "1 + 2 * 3").unwrap();
 
-    let output = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            "trace",
-            test_file.to_str().unwrap(),
-            "--fuel",
-            "1",
-        ])
+    let output = parlang()
+        .arg("trace")
+        .arg(&test_file)
+        .args(["--fuel", "1"])
         .output()
         .expect("Failed to execute command");
 
@@ -658,8 +589,7 @@ fn run_cli_on_source(tag: &str, source: &str, args: &[&str]) -> std::process::Ou
     let name = format!("parlang_cli_{}_{tag}.par", std::process::id());
     let test_file = env::temp_dir().join(name);
     fs::write(&test_file, source).unwrap();
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--"])
+    let output = parlang()
         .args(args)
         .arg(&test_file)
         .output()
@@ -710,8 +640,8 @@ fn test_cli_kernel_check() {
     let test_file = env::temp_dir().join("test_cli_kernel_check.par");
     fs::write(&test_file, "let inc = fun x -> x + 1;\n0").unwrap();
     let path = test_file.to_str().unwrap();
-    let ok = Command::new("cargo")
-        .args(["run", "--quiet", "--", "kernel-check", path, "--fn", "inc"])
+    let ok = parlang()
+        .args(["kernel-check", path, "--fn", "inc"])
         .output()
         .expect("Failed to execute command");
     let _ = fs::remove_file(&test_file);
@@ -720,16 +650,8 @@ fn test_cli_kernel_check() {
     assert_eq!(stdout.trim(), "eligible: inc");
 
     let factorial = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/factorial.par");
-    let bad = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--",
-            "kernel-check",
-            factorial,
-            "--fn",
-            "factorial",
-        ])
+    let bad = parlang()
+        .args(["kernel-check", factorial, "--fn", "factorial"])
         .output()
         .expect("Failed to execute command");
     assert!(!bad.status.success());
