@@ -17,7 +17,7 @@ Thank you for your interest in contributing to ParLang! This document provides g
 ### Prerequisites
 
 - Nix with flakes (required): the dev shell from flake.nix pins the Rust
-  toolchain (edition 2021) and provides clippy, rustfmt and tarpaulin
+  toolchain (edition 2021) and provides clippy, rustfmt and cargo-llvm-cov
 - Run every build command as nix develop . --command <cmd>
 
 ### Development Setup
@@ -252,11 +252,15 @@ systemd-run --user --scope -p MemoryAccounting=1 -p MemoryMax=70% -p MemorySwapM
 ```
 
 Use the same wrapper for clippy, formatting checks, and coverage commands.
-For coverage (cargo tarpaulin), add RUST_MIN_STACK=67108864 to the wrapper's env.
+For coverage (bash scripts/coverage.sh), add RUST_MIN_STACK=67108864 to the wrapper's env.
 
 ### Test Coverage Goals
 
-- **Critical paths**: 100% coverage (parser, type checker, evaluator)
+Coverage floor: at least 90% line coverage for the workspace and for each crate
+(`parlang`, `parlang-core`, `parlang-driver`), measured by `scripts/coverage.sh`
+with cargo-llvm-cov, counting `crates/*/src` only, with no source-file exclusions.
+See README.md, Code Coverage.
+
 - **Error handling**: Test all error variants
 - **Edge cases**: Empty inputs, boundary values, deeply nested structures
 - **Regression tests**: Add tests for any bugs fixed
