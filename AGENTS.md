@@ -9,7 +9,7 @@ the `combine` combinator library; Hindley-Milner (Algorithm W) type inference.
 ## Build & test
 
 A `flake.nix` is present — prefix all commands with the Nix dev shell, which
-pins the Rust toolchain and provides tarpaulin/clippy/etc:
+pins the Rust toolchain and provides cargo-llvm-cov/clippy/etc:
 
 ```bash
 nix develop . --command <cmd>
@@ -32,9 +32,13 @@ systemd-run --user --scope -p MemoryAccounting=1 -p MemoryMax=70% -p MemorySwapM
 | Single test file | `cargo test --test <file_stem>` (e.g. `--test record_tests`) |
 | Lint | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | Format | `cargo fmt` |
-| Coverage | `cargo tarpaulin` (add `RUST_MIN_STACK=67108864` to the wrapper's `env`; see README) |
+| Coverage | `bash scripts/coverage.sh` (use `CARGO_TARGET_DIR=/tmp/parlang-llvmcov` and add `RUST_MIN_STACK=67108864` to the wrapper's `env`; see README) |
 
 Pass `--workspace` to test/clippy: `default-members = ["crates/parlang"]` means bare `cargo` commands only cover the `parlang` crate and silently skip `parlang-core` and `parlang-driver`.
+
+Coverage floor: at least 90% line coverage for the workspace and for each crate
+(`parlang`, `parlang-core`, `parlang-driver`), measured by `scripts/coverage.sh`
+with cargo-llvm-cov, counting `crates/*/src` only, with no source-file exclusions.
 
 **Pre-PR order:** `cargo clippy --workspace --all-targets --all-features -- -D warnings` → `cargo fmt` → `cargo test --workspace`.
 Run each command through the contained invocation above.
