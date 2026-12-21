@@ -254,4 +254,33 @@ mod tests {
         assert_eq!(machine.state().readback().to_text(), "3");
         Ok(())
     }
+
+    #[test]
+    fn float_and_unit_values_read_back_to_literals() {
+        let float_term = value_to_term(&Value::Float(1.5));
+        assert_eq!(float_term, Term::Lit(Lit::Float(1.5)));
+        assert_eq!(value_to_term(&Value::Unit), Term::Lit(Lit::Unit));
+    }
+
+    /// A state paused in an `AppArg` or `ConArgs` frame reads back to the
+    /// whole original term.
+    #[test]
+    fn app_arg_and_con_args_frames_read_back() -> Result<(), Box<dyn std::error::Error>> {
+        let call = app(
+            lam("x", BaseType::Int, con("+", vec![var("x")?, int(1)])?)?,
+            int(2),
+        );
+        let mut machine = Machine::new(&call, &Environment::new());
+        machine.step()?;
+        assert_eq!(
+            machine.state().readback().to_text(),
+            "((\\x: Int. +(x, 1)) 2)"
+        );
+
+        let pair = con("Pair", vec![int(1), int(2)])?;
+        let mut machine = Machine::new(&pair, &Environment::new());
+        machine.step()?;
+        assert_eq!(machine.state().readback().to_text(), "Pair(1, 2)");
+        Ok(())
+    }
 }
