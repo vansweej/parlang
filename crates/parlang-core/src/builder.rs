@@ -275,6 +275,14 @@ mod tests {
     }
 
     #[test]
+    fn empty_binder_and_constructor_names_rejected() {
+        assert_eq!(con_at("", vec![], vec![]), Err(BuildError::EmptyName));
+        assert_eq!(tylam("", unit()), Err(BuildError::EmptyName));
+        assert_eq!(tylam_k("", Kind::Star, unit()), Err(BuildError::EmptyName));
+        assert_eq!(alt("", &[], unit()), Err(BuildError::EmptyName));
+    }
+
+    #[test]
     fn type_builders_compose() -> Result<(), BuildError> {
         // forall a. a -> List a
         let ty = forall("a", fun_ty(tvar("a")?, tapp(tcon("List")?, tvar("a")?)))?;
