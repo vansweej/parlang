@@ -127,6 +127,13 @@ mod tests {
     }
 
     #[test]
+    fn char_text_escapes_tab_return_and_backslash() {
+        assert_eq!(char_text('\t'), "'\\t'");
+        assert_eq!(char_text('\r'), "'\\r'");
+        assert_eq!(char_text('\\'), "'\\\\'");
+    }
+
+    #[test]
     fn string_texts() {
         assert_eq!(SHOW_STRING, "$show_string");
         assert_eq!(prim_shape(SHOW_STRING), None);
