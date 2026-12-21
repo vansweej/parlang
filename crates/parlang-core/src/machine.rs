@@ -813,13 +813,14 @@ fn apply_cmp(values: &[Value]) -> Result<Value, EvalError> {
         (Value::Char(lhs), Value::Char(rhs)) => Ok(Value::Bool(lhs < rhs)),
         (Value::Float(lhs), Value::Float(rhs)) => Ok(Value::Bool(lhs < rhs)),
         _ => {
-            let found = if matches!(lhs, Value::Int(_)) {
-                value_kind(rhs)
-            } else {
-                value_kind(lhs)
+            let (expected, found) = match lhs {
+                Value::Int(_) | Value::Char(_) | Value::Float(_) => {
+                    (value_kind(lhs), value_kind(rhs))
+                }
+                _ => ("int, char or float", value_kind(lhs)),
             };
             Err(EvalError::TypeMismatch {
-                expected: "int".to_string(),
+                expected: expected.to_string(),
                 found: found.to_string(),
             })
         }
@@ -1359,6 +1360,174 @@ mod tests {
             run(&term, &Environment::new(), None),
             Ok(Value::Int(3_628_800))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn step_kind_display_names_case_select_and_erase() {
+        assert_eq!(StepKind::CaseSelect.to_string(), "caseselect");
+        assert_eq!(StepKind::Erase.to_string(), "erase");
+    }
+
+    /// A state paused inside a constructor or a `case` renders its frame.
+    #[test]
+    fn frame_display_renders_con_args_and_case_alts() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::builder::{alt, case_};
+        let pair = con("Pair", vec![int(1), int(2)])?;
+        let mut machine = Machine::new(&pair, &Environment::new());
+        assert!(matches!(machine.step()?, StepOutcome::Continue(_)));
+        let paused_pair = machine.state().to_string();
+        assert!(paused_pair.contains("ConArgs(Pair, [], [2])"));
+
+        let scrutinee = con("Nil", vec![])?;
+        let term = case_(scrutinee, vec![alt("Nil", &[], int(0))?]);
+        let mut machine = Machine::new(&term, &Environment::new());
+        assert!(matches!(machine.step()?, StepOutcome::Continue(_)));
+        let paused_case = machine.state().to_string();
+        assert!(paused_case.contains("CaseAlts(1 alts)"));
+        Ok(())
+    }
+
+    #[test]
+    fn letrec_of_a_non_lambda_is_a_type_mismatch() -> Result<(), crate::error::BuildError> {
+        let term = letrec("f", base_ty(BaseType::Int), int(1), var("f")?)?;
+        assert_eq!(
+            run(&term, &Environment::new(), None),
+            Err(EvalError::TypeMismatch {
+                expected: "lambda".to_string(),
+                found: "non-lambda".to_string()
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn if_on_a_non_bool_condition_is_a_type_mismatch() {
+        assert_eq!(
+            run_prim("if", vec![int(1), int(2), int(3)]),
+            Err(EvalError::TypeMismatch {
+                expected: "bool".to_string(),
+                found: "int".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn case_on_a_non_constructor_is_a_type_mismatch() -> Result<(), crate::error::BuildError> {
+        use crate::builder::{alt, case_};
+        let term = case_(int(1), vec![alt("Nil", &[], int(0))?]);
+        assert_eq!(
+            run(&term, &Environment::new(), None),
+            Err(EvalError::TypeMismatch {
+                expected: "constructor value".to_string(),
+                found: "int".to_string()
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn arithmetic_on_a_non_number_reports_the_left_kind() {
+        use crate::builder::bool_;
+        assert_eq!(
+            run_prim("+", vec![bool_(true), int(1)]),
+            Err(EvalError::TypeMismatch {
+                expected: "int".to_string(),
+                found: "bool".to_string()
+            })
+        );
+    }
+
+    /// `<` mismatches name the ordered left operand kind, or every ordered
+    /// kind when the left operand is not ordered.
+    #[test]
+    fn less_than_mismatch_names_the_ordered_left_kind() {
+        use crate::builder::{bool_, char_, float};
+        let mismatch = |expected: &str, found: &str| -> Result<Value, EvalError> {
+            Err(EvalError::TypeMismatch {
+                expected: expected.to_string(),
+                found: found.to_string(),
+            })
+        };
+        assert_eq!(
+            run_prim("<", vec![float(1.0), char_('a')]),
+            mismatch("float", "char")
+        );
+        assert_eq!(
+            run_prim("<", vec![char_('a'), int(1)]),
+            mismatch("char", "int")
+        );
+        assert_eq!(
+            run_prim("<", vec![int(1), bool_(true)]),
+            mismatch("int", "bool")
+        );
+        assert_eq!(
+            run_prim("<", vec![bool_(true), int(1)]),
+            mismatch("int, char or float", "bool")
+        );
+    }
+
+    #[test]
+    fn eq_on_units_is_true() {
+        use crate::builder::unit;
+        let equal = run_prim("eq", vec![unit(), unit()]);
+        assert_eq!(equal, Ok(Value::Bool(true)));
+    }
+
+    #[test]
+    fn show_primitives_reject_bad_arguments() {
+        use crate::builder::bool_;
+        assert_eq!(
+            run_prim("$show_at", vec![int(7), bool_(true)]),
+            Err(EvalError::TypeMismatch {
+                expected: "$show_at arguments".to_string(),
+                found: "int, bool".to_string()
+            })
+        );
+        assert_eq!(
+            run_prim("$show_len", vec![bool_(true)]),
+            Err(EvalError::TypeMismatch {
+                expected: "showable base value".to_string(),
+                found: "bool".to_string()
+            })
+        );
+    }
+
+    /// `$show_string` rejects a malformed quote string and a list node whose
+    /// fields are not a `Char` head and a tail.
+    #[test]
+    fn show_string_rejects_malformed_shapes() -> Result<(), crate::error::BuildError> {
+        use crate::builder::char_;
+        let quote = con("Cons", vec![char_('"'), con("Nil", vec![])?])?;
+        let bad_quote = con("Q", vec![int(1)])?;
+        let bad_list = con("Cons", vec![int(1), con("Nil", vec![])?])?;
+        assert_eq!(
+            run_prim("$show_string", vec![bad_quote, con("Nil", vec![])?]),
+            Err(EvalError::TypeMismatch {
+                expected: "one-char string".to_string(),
+                found: "con".to_string()
+            })
+        );
+        assert_eq!(
+            run_prim("$show_string", vec![quote, bad_list]),
+            Err(EvalError::TypeMismatch {
+                expected: "char list".to_string(),
+                found: "con".to_string()
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn value_kind_names_every_value() -> Result<(), Box<dyn std::error::Error>> {
+        let int_to_int = fun_ty(base_ty(BaseType::Int), base_ty(BaseType::Int));
+        let function = lam("n", BaseType::Int, var("n")?)?;
+        let term = letrec("f", int_to_int, function, var("f")?)?;
+        let rec = run(&term, &Environment::new(), None)?;
+        assert_eq!(value_kind(&rec), "recclosure");
+        assert_eq!(value_kind(&Value::Unit), "unit");
+        assert_eq!(value_kind(&Value::Char('a')), "char");
+        assert_eq!(value_kind(&Value::con("Nil", Vec::new())), "con");
         Ok(())
     }
 }
