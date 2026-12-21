@@ -1667,6 +1667,148 @@ mod tests {
         );
     }
 
+    struct CaseFmt<'a>(&'a LintError);
+
+    impl Display for CaseFmt<'_> {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            fmt_case_error(self.0, f)
+        }
+    }
+
+    struct DeclFmt<'a>(&'a LintError);
+
+    impl Display for DeclFmt<'_> {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            fmt_decl_error(self.0, f)
+        }
+    }
+
+    fn int_ty() -> Type {
+        Type::Base(BaseType::Int)
+    }
+
+    fn bool_ty() -> Type {
+        Type::Base(BaseType::Bool)
+    }
+
+    #[test]
+    fn simple_errors_display_their_text() {
+        let errors = [
+            LintError::UnboundTermVar("x".to_string()),
+            LintError::UnboundTypeVar("a".to_string()),
+            LintError::ShadowedTypeVar("a".to_string()),
+            LintError::UnknownType("Foo".to_string()),
+            LintError::UnknownConstructor("Foo".to_string()),
+            LintError::NotAFunction(int_ty()),
+            LintError::ReservedPrimWithTypeArgs("if".to_string()),
+            LintError::NotAForall(int_ty()),
+            LintError::NotADataType(int_ty()),
+            LintError::DuplicateAlt("Nil".to_string()),
+            LintError::EmptyCase,
+            LintError::LetRecValueNotLam,
+            LintError::NonBaseEq(bool_ty()),
+        ];
+        let expected = [
+            "unbound term variable: x",
+            "unbound type variable: a",
+            "shadowed type variable: a",
+            "unknown type: Foo",
+            "unknown constructor: Foo",
+            "not a function: Int",
+            "reserved primitive if given explicit type arguments",
+            "not a forall: Int",
+            "not a data type: Int",
+            "duplicate alternative for constructor: Nil",
+            "case expression has no alternatives",
+            "letrec value must be a lambda",
+            "eq applied to non-base type: Bool",
+        ];
+        let rendered: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn struct_errors_display_their_text() {
+        let errors = [
+            LintError::ArgTypeMismatch {
+                expected: int_ty(),
+                found: bool_ty(),
+            },
+            LintError::TypeArgCountMismatch {
+                ctor: "Cons".to_string(),
+                expected: 1,
+                found: 0,
+            },
+            LintError::FieldCountMismatch {
+                ctor: "Cons".to_string(),
+                expected: 2,
+                found: 1,
+            },
+            LintError::ArityMismatch {
+                tycon: "List".to_string(),
+                expected: 1,
+                found: 0,
+            },
+            LintError::PrimArgCount {
+                prim: "+".to_string(),
+                expected: 2,
+                found: 1,
+            },
+            LintError::PrimArgMismatch {
+                prim: "+".to_string(),
+                expected: int_ty(),
+                found: bool_ty(),
+            },
+            LintError::NonExhaustiveCase {
+                missing: vec!["Nil".to_string(), "Cons".to_string()],
+            },
+            LintError::ForeignAlt {
+                ctor: "Foo".to_string(),
+                data_type: "List".to_string(),
+            },
+            LintError::BinderCountMismatch {
+                ctor: "Cons".to_string(),
+                expected: 2,
+                found: 1,
+            },
+            LintError::BranchTypeMismatch {
+                expected: int_ty(),
+                found: bool_ty(),
+            },
+            LintError::LetRecAnnotationMismatch {
+                expected: int_ty(),
+                found: bool_ty(),
+            },
+            LintError::EqTypeMismatch {
+                left: int_ty(),
+                right: bool_ty(),
+            },
+        ];
+        let expected = [
+            "argument type mismatch: expected Int, found Bool",
+            "constructor Cons: expected 1 type arguments, found 0",
+            "constructor Cons: expected 2 fields, found 1",
+            "type constructor List: expected 1 arguments, found 0",
+            "primitive +: expected 2 arguments, found 1",
+            "primitive +: argument mismatch: expected Int, found Bool",
+            "non-exhaustive case, missing: Nil, Cons",
+            "constructor Foo does not belong to type List",
+            "alternative for Cons: expected 2 binders, found 1",
+            "branch type mismatch: expected Int, found Bool",
+            "letrec annotation mismatch: expected Int, found Bool",
+            "eq type mismatch: Int vs Bool",
+        ];
+        let rendered: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn split_formatters_fall_back_to_debug() {
+        let err = LintError::LetRecValueNotLam;
+        assert_eq!(CaseFmt(&err).to_string(), "LetRecValueNotLam");
+        assert_eq!(DeclFmt(&err).to_string(), "LetRecValueNotLam");
+    }
+
     fn list_env() -> LintEnv {
         let list = DataType {
             name: "List".to_string(),
