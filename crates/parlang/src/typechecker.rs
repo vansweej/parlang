@@ -4129,6 +4129,131 @@ mod tests {
         typecheck_program_output_with_env(&parsed(&source), &mut TypeEnv::new())
     }
 
+    /// Asserts that `err` displays as exactly `text`.
+    fn check_display(err: &TypeError, text: &str) {
+        assert_eq!(err.to_string(), text);
+    }
+
+    #[test]
+    fn type_error_display_pins_core_texts() {
+        check_display(
+            &TypeError::FieldNotFound("z".into(), vec!["x".into()]),
+            "Field 'z' not found. Available fields: [\"x\"]",
+        );
+        check_display(
+            &TypeError::RecordExpected("Int".into()),
+            "Expected record type, got Int",
+        );
+        check_display(
+            &TypeError::RecordFieldMismatch,
+            "Record types have different fields",
+        );
+        check_display(
+            &TypeError::ConstructorArityMismatch("Cons".into(), 2, 1),
+            "Constructor 'Cons' expects 2 arguments, but got 1",
+        );
+        check_display(
+            &TypeError::TypeAliasCycle(vec!["A".into(), "B".into(), "A".into()]),
+            "Type alias cycle detected: A -> B -> A",
+        );
+        check_display(
+            &TypeError::TupleIndexOutOfBounds(3, 2),
+            "Tuple index 3 out of bounds for tuple of arity 2",
+        );
+        check_display(
+            &TypeError::TupleExpected("Int".into()),
+            "Expected tuple type, got Int",
+        );
+        check_display(
+            &TypeError::NonExhaustiveMatch {
+                missing: vec!["A".into(), "B".into()],
+            },
+            "Non-exhaustive match: missing A, B",
+        );
+        check_display(
+            &TypeError::TypeConstructorArityMismatch("List".into(), 1, 2),
+            "Type constructor 'List' expects 1 type arguments, but got 2",
+        );
+        check_display(
+            &TypeError::TypeAliasInDataPayload("Name".into()),
+            "Type alias cannot be applied in a data payload: Name",
+        );
+        check_display(
+            &TypeError::KindMismatch("Int".into(), "* -> *".into(), "*".into()),
+            "Kind mismatch for Int: expected kind * -> *, found *",
+        );
+    }
+
+    #[test]
+    fn type_error_display_pins_class_texts() {
+        check_display(
+            &TypeError::DuplicateMethod("mappend".into()),
+            "Duplicate class method: mappend",
+        );
+        check_display(
+            &TypeError::MethodSignatureMissingClassParam {
+                class: "Monoid".into(),
+                method: "mempty".into(),
+            },
+            "Method 'mempty' of class Monoid does not mention the class parameter",
+        );
+        check_display(
+            &TypeError::UnknownClass("Monoid".into()),
+            "Unknown class: Monoid",
+        );
+        check_display(
+            &TypeError::InvalidInstanceHead("Show (List Int)".into()),
+            "Invalid instance head in Show (List Int): expected a type constructor applied to distinct type variables",
+        );
+        check_display(
+            &TypeError::TypeSynonymInstance("Show Name".into()),
+            "Type synonym in instance head: Show Name",
+        );
+        check_display(
+            &TypeError::InvalidInstanceContext("Eq b".into()),
+            "Instance context Eq b must constrain a type variable of the instance head",
+        );
+        check_display(
+            &TypeError::InvalidSuperclassContext("Eq b".into()),
+            "Superclass context Eq b must constrain the class parameter once",
+        );
+        check_display(
+            &TypeError::UnknownInstanceMethod {
+                instance: "Show Int".into(),
+                method: "size".into(),
+            },
+            "Instance Show Int defines 'size', which is not a method of its class",
+        );
+        check_display(
+            &TypeError::DuplicateInstanceMethod {
+                instance: "Show Int".into(),
+                method: "size".into(),
+            },
+            "Instance Show Int defines method 'size' more than once",
+        );
+        check_display(
+            &TypeError::MissingInstanceMethod {
+                instance: "Show Int".into(),
+                method: "size".into(),
+            },
+            "Instance Show Int does not define method 'size'",
+        );
+        check_display(
+            &TypeError::InstanceMethodTooSpecific {
+                instance: "Show Int".into(),
+                method: "size".into(),
+            },
+            "Method 'size' of instance Show Int is less polymorphic than its class signature",
+        );
+        check_display(
+            &TypeError::UndeclaredTypeVariable {
+                var: "b".into(),
+                data: "Box".into(),
+            },
+            "Undeclared type variable b in data declaration Box",
+        );
+    }
+
     #[test]
     fn output_checks_native_bodies_unwrapped() {
         let (typed, shown) = output_of("(1, true)").expect("checks");
