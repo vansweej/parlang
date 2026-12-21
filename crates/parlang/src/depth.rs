@@ -130,7 +130,7 @@ fn take(slot: &mut Expr) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::BinOp;
+    use crate::ast::{BinOp, Pattern, TypeAnnotation, TypeExpr};
 
     /// Run `f` on a thread with a 64 MiB stack; deep test trees drop recursively.
     fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -196,5 +196,100 @@ mod tests {
             depth_error(),
             "Parse error: expression depth limit of 10000 exceeded"
         );
+    }
+
+    /// Wrap `inner` in the expression kind picked by `step`, cycling
+    /// through every kind that `take_children` takes apart.
+    fn wrap(inner: Expr, step: usize) -> Expr {
+        let leaf = || Box::new(Expr::Int(1));
+        match step % 15 {
+            0 => Expr::BinOp(BinOp::Add, Box::new(inner), leaf()),
+            1 => Expr::App(Box::new(inner), leaf()),
+            2 => Expr::Let("x".to_string(), None, Box::new(inner), leaf()),
+            3 => Expr::If(Box::new(inner), leaf(), leaf()),
+            4 => Expr::Fun("x".to_string(), None, Box::new(inner)),
+            5 => Expr::Rec("f".to_string(), Box::new(inner)),
+            6 => Expr::Neg(Box::new(inner)),
+            7 => Expr::TupleProj(Box::new(inner), 0),
+            8 => Expr::TypeAlias("T".to_string(), TypeExpr::Int, Box::new(inner)),
+            9 => Expr::FieldAccess(Box::new(inner), "f".to_string()),
+            10 => Expr::TypeDef {
+                name: "T".to_string(),
+                type_params: vec![],
+                constructors: vec![],
+                body: Box::new(inner),
+            },
+            11 => Expr::Match(Box::new(inner), vec![(Pattern::Wildcard, Expr::Int(1))]),
+            12 => Expr::Match(leaf(), vec![(Pattern::Wildcard, inner)]),
+            13 => Expr::Record(vec![("f".to_string(), inner)]),
+            _ => Expr::Tuple(vec![inner, Expr::Char('c')]),
+        }
+    }
+
+    /// A chain of `levels` `wrap` layers around a leaf; its depth is `levels + 1`.
+    fn mixed_spine(levels: usize) -> Expr {
+        (0..levels).fold(Expr::Int(1), wrap)
+    }
+
+    /// Build a program with `build` on a big stack and return its depth and
+    /// the `check_program_depth` verdict.
+    fn depth_and_check(build: fn() -> Program) -> (usize, Result<(), String>) {
+        on_big_stack(move || {
+            let program = build();
+            let depth = program_depth(&program);
+            (depth, check_program_depth(program).map(|_| ()))
+        })
+    }
+
+    #[test]
+    fn mixed_spine_past_the_limit_is_rejected() {
+        let (depth, result) = depth_and_check(|| {
+            let body = Some(mixed_spine(15_000));
+            Program {
+                body,
+                ..Program::default()
+            }
+        });
+        assert_eq!(depth, 15_001);
+        assert_eq!(result, Err(depth_error()));
+    }
+
+    #[test]
+    fn over_deep_let_declaration_is_rejected() {
+        let (depth, result) = depth_and_check(|| {
+            let deep = Decl::Let {
+                name: "deep".to_string(),
+                ty_ann: None,
+                value: mixed_spine(15_000),
+                doc: None,
+            };
+            let header = Decl::Module { exports: vec![] };
+            Program {
+                decls: vec![header, deep],
+                body: Some(Expr::Int(1)),
+                ..Program::default()
+            }
+        });
+        assert_eq!(depth, 15_001);
+        assert_eq!(result, Err(depth_error()));
+    }
+
+    #[test]
+    fn over_deep_instance_method_is_rejected() {
+        let (depth, result) = depth_and_check(|| {
+            let deep = Decl::Instance {
+                class: "Show".to_string(),
+                context: vec![],
+                head: TypeAnnotation::Concrete("Int".to_string()),
+                methods: vec![("show".to_string(), mixed_spine(15_000))],
+                doc: None,
+            };
+            Program {
+                decls: vec![deep],
+                ..Program::default()
+            }
+        });
+        assert_eq!(depth, 15_001);
+        assert_eq!(result, Err(depth_error()));
     }
 }

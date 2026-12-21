@@ -1953,6 +1953,41 @@ mod tests {
     }
 
     #[test]
+    fn evaluator_stack_error_display_and_source() {
+        let spawn = EvaluatorStackError::Spawn(std::io::Error::other("no threads"));
+        let spawn_text = "failed to spawn evaluator worker: no threads";
+        assert_eq!(spawn.to_string(), spawn_text);
+        assert!(std::error::Error::source(&spawn).is_some());
+        let named = EvaluatorStackError::WorkerPanicked(Some("boom".to_string()));
+        assert_eq!(named.to_string(), "evaluator worker panicked: boom");
+        assert!(std::error::Error::source(&named).is_none());
+        let silent = EvaluatorStackError::WorkerPanicked(None);
+        assert_eq!(silent.to_string(), "evaluator worker panicked");
+    }
+
+    #[test]
+    fn worker_panic_with_str_payload_is_recovered() {
+        let result = run_on_evaluator_stack(|| -> usize { panic!("boom") });
+        let text = result.unwrap_err().to_string();
+        assert_eq!(text, "evaluator worker panicked: boom");
+    }
+
+    #[test]
+    fn worker_panic_with_string_payload_is_recovered() {
+        let reason = "boom";
+        let result = run_on_evaluator_stack(move || -> usize { panic!("{reason}") });
+        let text = result.unwrap_err().to_string();
+        assert_eq!(text, "evaluator worker panicked: boom");
+    }
+
+    #[test]
+    fn worker_panic_with_opaque_payload_has_no_message() {
+        let result = run_on_evaluator_stack(|| -> usize { std::panic::panic_any(42_i32) });
+        let text = result.unwrap_err().to_string();
+        assert_eq!(text, "evaluator worker panicked");
+    }
+
+    #[test]
     fn long_string_literal_evaluates_past_the_depth_limit() {
         let src = format!(
             "data List a = Nil | Cons a (List a);\n\"{}\"",
