@@ -1143,6 +1143,123 @@ mod tests {
     }
 
     #[test]
+    fn program_to_dot_renders_alias_data_and_instance_decls() {
+        let int = TypeAnnotation::Concrete("Int".to_string());
+        let var_a = TypeAnnotation::Var("a".to_string());
+        let program = Program {
+            decls: vec![
+                Decl::Let {
+                    name: "x".to_string(),
+                    ty_ann: Some(int.clone()),
+                    value: Expr::Int(1),
+                    doc: None,
+                },
+                Decl::Data {
+                    name: "Opt".to_string(),
+                    type_params: vec!["a".to_string()],
+                    constructors: vec![
+                        ("Nothing".to_string(), vec![]),
+                        ("Yes".to_string(), vec![var_a]),
+                    ],
+                    deriving: vec![],
+                    doc: None,
+                },
+                Decl::TypeAlias {
+                    name: "N".to_string(),
+                    ty_expr: TypeExpr::Alias("M".to_string()),
+                    doc: None,
+                },
+                Decl::Instance {
+                    class: "Show".to_string(),
+                    context: vec![],
+                    head: int,
+                    methods: vec![],
+                    doc: None,
+                },
+            ],
+            body: None,
+            ..Program::default()
+        };
+        let dot = program_to_dot(&program);
+        assert!(dot.contains("Let\\nx : Int"), "{dot}");
+        assert!(dot.contains("Data\\nOpt\\na"), "{dot}");
+        assert!(dot.contains("Constructor\\nYes"), "{dot}");
+        assert!(dot.contains("TypeAlias\\nN"), "{dot}");
+        assert!(dot.contains("TypeAlias\\nM"), "{dot}");
+        assert!(dot.contains("Instance\\nShow Int"), "{dot}");
+        assert!(dot.contains("[label=\"decl 3\"]"), "{dot}");
+    }
+
+    #[test]
+    fn ast_to_dot_renders_rare_exprs_and_char_escapes() {
+        let escapes = "\n\t\r\\'".chars();
+        let arms: Vec<(Pattern, Expr)> = escapes
+            .clone()
+            .map(|c| (Pattern::Literal(Literal::Char(c)), Expr::Int(0)))
+            .collect();
+        let mut elems: Vec<Expr> = escapes.map(Expr::Char).collect();
+        elems.push(Expr::Neg(Box::new(Expr::Float(1.5))));
+        elems.push(Expr::Match(Box::new(Expr::Char('a')), arms));
+        elems.push(Expr::Constructor("Wrap".to_string(), vec![Expr::Int(7)]));
+        let record = Expr::Record(vec![("f".to_string(), Expr::Tuple(elems))]);
+        let access = Expr::FieldAccess(Box::new(record), "f".to_string());
+        let alias = Expr::TypeAlias("T".to_string(), TypeExpr::Bool, Box::new(access));
+        let int = TypeAnnotation::Concrete("Int".to_string());
+        let fun = Expr::Fun("y".to_string(), Some(int.clone()), Box::new(alias));
+        let body = Expr::Let(
+            "z".to_string(),
+            Some(int),
+            Box::new(Expr::Int(1)),
+            Box::new(fun),
+        );
+        let expr = Expr::TypeDef {
+            name: "Box".to_string(),
+            type_params: vec!["a".to_string()],
+            constructors: vec![("Wrap".to_string(), vec![])],
+            body: Box::new(body),
+        };
+        let dot = ast_to_dot(&expr);
+        assert!(dot.contains("TypeDef\\nBox\\na"), "{dot}");
+        assert!(dot.contains("Constructor\\nWrap"), "{dot}");
+        assert!(dot.contains("[label=\"arg0\"]"), "{dot}");
+        assert!(dot.contains("Let\\nz : Int"), "{dot}");
+        assert!(dot.contains("Fun\\ny : Int"), "{dot}");
+        assert!(dot.contains("TypeAlias\\nT"), "{dot}");
+        assert!(dot.contains("Type\\nBool"), "{dot}");
+        assert!(dot.contains("FieldAccess\\nf"), "{dot}");
+        assert!(dot.contains("[label=\"Record\"]"), "{dot}");
+        assert!(dot.contains("Field\\nf"), "{dot}");
+        assert!(dot.contains("Float\\n1.5"), "{dot}");
+        assert!(dot.contains("[label=\"Neg\"]"), "{dot}");
+        assert!(dot.contains("Char\\n'\\\\n'"), "{dot}");
+        assert!(dot.contains("Char\\n'\\\\\\\\'"), "{dot}");
+        assert!(dot.contains("Literal\\nChar '\\\\t'"), "{dot}");
+        assert!(dot.contains("Literal\\nChar '\\\\''"), "{dot}");
+    }
+
+    #[test]
+    fn typed_dot_renders_alias_decl_float_neg_and_char() {
+        let neg = Expr::Neg(Box::new(Expr::Float(1.5)));
+        let program = Program {
+            decls: vec![Decl::TypeAlias {
+                name: "N".to_string(),
+                ty_expr: TypeExpr::Int,
+                doc: None,
+            }],
+            body: Some(Expr::Tuple(vec![neg, Expr::Char('a')])),
+            ..Program::default()
+        };
+        let typed = crate::typecheck_program_typed(&program).expect("typecheck");
+        let dot = typed_program_to_dot(&typed);
+        assert!(dot.contains("TypeAlias\\nN"), "{dot}");
+        assert!(dot.contains("Type\\nInt"), "{dot}");
+        assert!(dot.contains("Float\\n1.5"), "{dot}");
+        assert!(dot.contains("[label=\"Neg\\n"), "{dot}");
+        assert!(dot.contains("[label=\"operand\"]"), "{dot}");
+        assert!(dot.contains("[label=\"Char\\n"), "{dot}");
+    }
+
+    #[test]
     fn test_int_literal() {
         let expr = Expr::Int(42);
         let dot = ast_to_dot(&expr);

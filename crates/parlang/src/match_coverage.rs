@@ -446,4 +446,46 @@ mod tests {
         let pats = [pat(TypedPatternKind::Tuple(vec![]), &Type::Unit)];
         assert_eq!(run(&Type::Unit, &pats), Ok(()));
     }
+
+    #[test]
+    fn unit_inside_tuple_witness() {
+        let t = Type::Tuple(vec![Type::Unit, Type::Bool]);
+        let unit = pat(TypedPatternKind::Tuple(vec![]), &Type::Unit);
+        let yes = pat(TypedPatternKind::Literal(Literal::Bool(true)), &Type::Bool);
+        assert_eq!(
+            run(&t, &[tup(unit, yes, &t)]),
+            Err(vec!["((), false)".to_string()])
+        );
+    }
+
+    #[test]
+    fn record_witness_names_its_fields() {
+        let mut fields = HashMap::new();
+        fields.insert("x".to_string(), Type::Bool);
+        let t = Type::Record(fields);
+        let only_true = pat(TypedPatternKind::Literal(Literal::Bool(true)), &Type::Bool);
+        let r = pat(
+            TypedPatternKind::Record(vec![("x".to_string(), only_true)]),
+            &t,
+        );
+        assert_eq!(run(&t, &[r]), Err(vec!["{x: false}".to_string()]));
+    }
+
+    #[test]
+    fn nested_constructor_witness_is_parenthesised() {
+        let l = list_ty();
+        let outer = Type::SumType("Option".to_string(), vec![l.clone()]);
+        let some_nil = con("Some", vec![con("Nil", vec![], &l)], &outer);
+        let none = con("None", vec![], &outer);
+        assert_eq!(
+            run(&outer, &[some_nil, none]),
+            Err(vec!["Some (Cons _ _)".to_string()])
+        );
+    }
+
+    #[test]
+    fn sum_type_without_constructors_is_never_covered() {
+        let ghost = Type::SumType("Ghost".to_string(), vec![]);
+        assert_eq!(run(&ghost, &[]), Err(vec!["_".to_string()]));
+    }
 }
