@@ -335,34 +335,27 @@ cargo test -- --test-threads=4
 
 ## Coverage Goals
 
-Measure coverage with `cargo tarpaulin` through the contained wrapper, adding
-`RUST_MIN_STACK=67108864` to its `env` (see `README.md`, Code Coverage).
+Measure coverage with `bash scripts/coverage.sh` (cargo-llvm-cov) through the
+contained wrapper, adding `RUST_MIN_STACK=67108864` to its `env` (see
+`README.md`, Code Coverage).
 
 ### Minimum Coverage Standards
 
-| Component | Target Coverage |
-|-----------|----------------|
-| Parser | 90% |
-| Type Checker | 95% |
-| Evaluator | 90% |
-| Overflow Handling | 100% |
-| Error Paths | 85% |
+Coverage floor: at least 90% line coverage for the workspace and for each crate
+(`parlang`, `parlang-core`, `parlang-driver`), measured by `scripts/coverage.sh`
+with cargo-llvm-cov, counting `crates/*/src` only, with no source-file exclusions.
+
+There are no exclusions: CLI and REPL code and `Display`/`Debug` implementations
+count toward the floor like any other source.
 
 ### Critical Path Coverage
 
-These must have 100% test coverage:
+These paths must be exercised by tests, beyond the 90% floor:
 - ✅ Integer arithmetic overflow detection
 - ✅ Type unification algorithm
 - ✅ Pattern matching evaluation
 - ✅ Variable binding and lookup
 - ✅ Function application and closures
-
-### Acceptable Gaps
-
-It's acceptable to have lower coverage for:
-- CLI parsing and output formatting
-- Debug/display implementations
-- Documentation examples
 
 ## Common Patterns
 
