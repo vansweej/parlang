@@ -936,7 +936,8 @@ fn synth_arith(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, Lin
 }
 
 /// Types `<`: both operands `Int`, both `Char`, or both `Float`; the result
-/// is `Bool`.
+/// is `Bool`. On mismatch, `expected` is `Int` when the first operand is not
+/// ordered, else the first operand's type.
 fn synth_lt(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, LintError> {
     if args.len() != 2 {
         return Err(LintError::PrimArgCount {
@@ -955,7 +956,14 @@ fn synth_lt(env: &mut LintEnv, name: &str, args: &[Term]) -> Result<Type, LintEr
                 | crate::base_type::BaseType::Float
         )
     );
-    if !ordered || t1 != t0 {
+    if !ordered {
+        return Err(LintError::PrimArgMismatch {
+            prim: name.to_string(),
+            expected: Type::Base(crate::base_type::BaseType::Int),
+            found: t0,
+        });
+    }
+    if t1 != t0 {
         return Err(LintError::PrimArgMismatch {
             prim: name.to_string(),
             expected: t0,
@@ -1390,6 +1398,19 @@ mod tests {
     }
 
     #[test]
+    fn lt_bool_reports_int_expected() -> Result<(), Box<dyn std::error::Error>> {
+        let term = con("<", vec![bool_(true), bool_(false)])?;
+        let Err(err) = lint(&term, &LintEnv::new()) else {
+            return Err("Bool < Bool must not lint".into());
+        };
+        assert_eq!(
+            err.to_string(),
+            "primitive <: argument mismatch: expected Int, found Bool"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn lt_char_char_lints_to_bool() -> Result<(), Box<dyn std::error::Error>> {
         let env = LintEnv::new();
         let term = con("<", vec![char_('a'), char_('b')])?;
@@ -1644,6 +1665,148 @@ mod tests {
             err.to_string(),
             "kind mismatch for Int: expected * -> *, found *"
         );
+    }
+
+    struct CaseFmt<'a>(&'a LintError);
+
+    impl Display for CaseFmt<'_> {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            fmt_case_error(self.0, f)
+        }
+    }
+
+    struct DeclFmt<'a>(&'a LintError);
+
+    impl Display for DeclFmt<'_> {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            fmt_decl_error(self.0, f)
+        }
+    }
+
+    fn int_ty() -> Type {
+        Type::Base(BaseType::Int)
+    }
+
+    fn bool_ty() -> Type {
+        Type::Base(BaseType::Bool)
+    }
+
+    #[test]
+    fn simple_errors_display_their_text() {
+        let errors = [
+            LintError::UnboundTermVar("x".to_string()),
+            LintError::UnboundTypeVar("a".to_string()),
+            LintError::ShadowedTypeVar("a".to_string()),
+            LintError::UnknownType("Foo".to_string()),
+            LintError::UnknownConstructor("Foo".to_string()),
+            LintError::NotAFunction(int_ty()),
+            LintError::ReservedPrimWithTypeArgs("if".to_string()),
+            LintError::NotAForall(int_ty()),
+            LintError::NotADataType(int_ty()),
+            LintError::DuplicateAlt("Nil".to_string()),
+            LintError::EmptyCase,
+            LintError::LetRecValueNotLam,
+            LintError::NonBaseEq(bool_ty()),
+        ];
+        let expected = [
+            "unbound term variable: x",
+            "unbound type variable: a",
+            "shadowed type variable: a",
+            "unknown type: Foo",
+            "unknown constructor: Foo",
+            "not a function: Int",
+            "reserved primitive if given explicit type arguments",
+            "not a forall: Int",
+            "not a data type: Int",
+            "duplicate alternative for constructor: Nil",
+            "case expression has no alternatives",
+            "letrec value must be a lambda",
+            "eq applied to non-base type: Bool",
+        ];
+        let rendered: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn struct_errors_display_their_text() {
+        let errors = [
+            LintError::ArgTypeMismatch {
+                expected: int_ty(),
+                found: bool_ty(),
+            },
+            LintError::TypeArgCountMismatch {
+                ctor: "Cons".to_string(),
+                expected: 1,
+                found: 0,
+            },
+            LintError::FieldCountMismatch {
+                ctor: "Cons".to_string(),
+                expected: 2,
+                found: 1,
+            },
+            LintError::ArityMismatch {
+                tycon: "List".to_string(),
+                expected: 1,
+                found: 0,
+            },
+            LintError::PrimArgCount {
+                prim: "+".to_string(),
+                expected: 2,
+                found: 1,
+            },
+            LintError::PrimArgMismatch {
+                prim: "+".to_string(),
+                expected: int_ty(),
+                found: bool_ty(),
+            },
+            LintError::NonExhaustiveCase {
+                missing: vec!["Nil".to_string(), "Cons".to_string()],
+            },
+            LintError::ForeignAlt {
+                ctor: "Foo".to_string(),
+                data_type: "List".to_string(),
+            },
+            LintError::BinderCountMismatch {
+                ctor: "Cons".to_string(),
+                expected: 2,
+                found: 1,
+            },
+            LintError::BranchTypeMismatch {
+                expected: int_ty(),
+                found: bool_ty(),
+            },
+            LintError::LetRecAnnotationMismatch {
+                expected: int_ty(),
+                found: bool_ty(),
+            },
+            LintError::EqTypeMismatch {
+                left: int_ty(),
+                right: bool_ty(),
+            },
+        ];
+        let expected = [
+            "argument type mismatch: expected Int, found Bool",
+            "constructor Cons: expected 1 type arguments, found 0",
+            "constructor Cons: expected 2 fields, found 1",
+            "type constructor List: expected 1 arguments, found 0",
+            "primitive +: expected 2 arguments, found 1",
+            "primitive +: argument mismatch: expected Int, found Bool",
+            "non-exhaustive case, missing: Nil, Cons",
+            "constructor Foo does not belong to type List",
+            "alternative for Cons: expected 2 binders, found 1",
+            "branch type mismatch: expected Int, found Bool",
+            "letrec annotation mismatch: expected Int, found Bool",
+            "eq type mismatch: Int vs Bool",
+        ];
+        let rendered: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn split_formatters_fall_back_to_debug() {
+        let err = LintError::LetRecValueNotLam;
+        assert_eq!(CaseFmt(&err).to_string(), "LetRecValueNotLam");
+        assert_eq!(DeclFmt(&err).to_string(), "LetRecValueNotLam");
     }
 
     fn list_env() -> LintEnv {
@@ -2164,6 +2327,124 @@ mod tests {
         let env = prelude_env();
         let term = list_int_case(int(0), var("h")?)?;
         assert_eq!(lint(&term, &env), Ok(Type::Base(BaseType::Int)));
+        Ok(())
+    }
+
+    fn prim_count(prim: &str, expected: usize, found: usize) -> LintError {
+        LintError::PrimArgCount {
+            prim: prim.to_string(),
+            expected,
+            found,
+        }
+    }
+
+    fn prim_type(prim: &str, expected: Type, found: Type) -> LintError {
+        LintError::PrimArgMismatch {
+            prim: prim.to_string(),
+            expected,
+            found,
+        }
+    }
+
+    #[test]
+    fn forall_annotation_shadowing_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let inner = Type::Forall("a".to_string(), Kind::Star, Box::new(tvar("a")?));
+        let term = tylam("a", lam("x", inner, var("x")?)?)?;
+        let env = LintEnv::new();
+        let shadowed = LintError::ShadowedTypeVar("a".to_string());
+        assert_eq!(lint(&term, &env), Err(shadowed));
+        Ok(())
+    }
+
+    #[test]
+    fn app_of_non_function_rejected() {
+        let term = app(int(1), int(2));
+        let env = LintEnv::new();
+        assert_eq!(lint(&term, &env), Err(LintError::NotAFunction(int_ty())));
+    }
+
+    #[test]
+    fn prim_arity_errors_report_counts() -> Result<(), Box<dyn std::error::Error>> {
+        let env = LintEnv::new();
+        let if_short = con("if", vec![bool_(true)])?;
+        assert_eq!(lint(&if_short, &env), Err(prim_count("if", 3, 1)));
+        let eq_short = con("eq", vec![int(1)])?;
+        assert_eq!(lint(&eq_short, &env), Err(prim_count("eq", 2, 1)));
+        let lt_short = con("<", vec![int(1)])?;
+        assert_eq!(lint(&lt_short, &env), Err(prim_count("<", 2, 1)));
+        Ok(())
+    }
+
+    #[test]
+    fn prim_operand_types_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let env = LintEnv::new();
+        let bad_index = con("$show_at", vec![int(1), bool_(true)])?;
+        assert_eq!(
+            lint(&bad_index, &env),
+            Err(prim_type("$show_at", int_ty(), bool_ty()))
+        );
+        let bad_sum = con("+", vec![bool_(true), bool_(true)])?;
+        assert_eq!(
+            lint(&bad_sum, &env),
+            Err(prim_type("+", int_ty(), bool_ty()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn eq_with_non_base_second_operand_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let env = prelude_env();
+        let nil = con_at("Nil", vec![int_ty()], vec![])?;
+        let term = con("eq", vec![int(1), nil])?;
+        assert_eq!(
+            lint(&term, &env).map_err(|err| err.to_string()),
+            Err("eq applied to non-base type: List Int".to_string())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn con_wrong_field_count_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let term = con_at("Nil", vec![int_ty()], vec![int(1)])?;
+        assert_eq!(
+            lint(&term, &list_env()),
+            Err(LintError::FieldCountMismatch {
+                ctor: "Nil".to_string(),
+                expected: 0,
+                found: 1,
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn case_on_base_scrutinee_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let term = case_(int(1), vec![alt("Nil", &[], int(0))?]);
+        let env = list_env();
+        assert_eq!(lint(&term, &env), Err(LintError::NotADataType(int_ty())));
+        Ok(())
+    }
+
+    #[test]
+    fn case_duplicate_alt_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let nil = con_at("Nil", vec![int_ty()], vec![])?;
+        let alts = vec![alt("Nil", &[], int(0))?, alt("Nil", &[], int(1))?];
+        let env = list_env();
+        let duplicate = LintError::DuplicateAlt("Nil".to_string());
+        assert_eq!(lint(&case_(nil, alts), &env), Err(duplicate));
+        Ok(())
+    }
+
+    #[test]
+    fn case_branch_type_mismatch_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let term = list_int_case(int(0), bool_(true))?;
+        assert_eq!(
+            lint(&term, &list_env()),
+            Err(LintError::BranchTypeMismatch {
+                expected: bool_ty(),
+                found: int_ty(),
+            })
+        );
         Ok(())
     }
 }
