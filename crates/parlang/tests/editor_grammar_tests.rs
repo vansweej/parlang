@@ -595,7 +595,7 @@ fn sublime_bat_corpus_runs() {
 #[test]
 fn corpus_files_all_parse() {
     // The combine parser recurses natively per `let ... in` level; coverage
-    // instrumentation (tarpaulin) inflates frames past the 2 MiB test-thread
+    // instrumentation (cargo llvm-cov) inflates frames past the 2 MiB test-thread
     // stack, so collect, read, and parse on the 256 MiB evaluator worker.
     let root = workspace_root();
     let (file_count, failures) = run_on_evaluator_stack(move || {
