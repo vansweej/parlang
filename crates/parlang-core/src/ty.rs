@@ -546,6 +546,54 @@ mod tests {
     }
 
     #[test]
+    fn arrow_and_forall_application_heads_are_parenthesised() {
+        let arrow = Type::Fun(
+            Box::new(Type::Var("a".to_string())),
+            Box::new(Type::Var("b".to_string())),
+        );
+        let arg_c = Box::new(Type::Var("c".to_string()));
+        let applied_arrow = Type::App(Box::new(arrow), arg_c);
+        assert_eq!(applied_arrow.to_string(), "(a -> b) c");
+        let forall = Type::Forall(
+            "a".to_string(),
+            Kind::Star,
+            Box::new(Type::Var("a".to_string())),
+        );
+        let arg_int = Box::new(Type::Base(BaseType::Int));
+        let applied_forall = Type::App(Box::new(forall), arg_int);
+        assert_eq!(applied_forall.to_string(), "(forall a. a) Int");
+    }
+
+    /// `forall a. b -> a -> a'`, whose body already uses the primed name `a'`.
+    fn primed_body_forall() -> Type {
+        Type::Forall(
+            "a".to_string(),
+            Kind::Star,
+            Box::new(Type::Fun(
+                Box::new(Type::Var("b".to_string())),
+                Box::new(Type::Fun(
+                    Box::new(Type::Var("a".to_string())),
+                    Box::new(Type::Var("a'".to_string())),
+                )),
+            )),
+        )
+    }
+
+    #[test]
+    fn subst_fresh_name_skips_taken_primes() {
+        let replacement = Type::Var("a".to_string());
+        let out = primed_body_forall().subst("b", &replacement);
+        assert_eq!(out.to_string(), "forall a''. a -> a'' -> a'");
+    }
+
+    #[test]
+    fn subst_many_fresh_name_skips_taken_primes() {
+        let replacement = Type::Var("a".to_string());
+        let out = primed_body_forall().subst_many(&[("b", &replacement)]);
+        assert_eq!(out.to_string(), "forall a''. a -> a'' -> a'");
+    }
+
+    #[test]
     fn higher_kinded_binder_renders_its_kind() {
         // forall (f : * -> *). f Int
         let ty = Type::Forall(
