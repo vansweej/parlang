@@ -158,6 +158,8 @@
               pkgs.openssl
               pkgs.pkg-config
               pkgs.rust-analyzer
+              pkgs.shellcheck
+              pkgs.shfmt
               pkgs.tree-sitter
             ];
 
