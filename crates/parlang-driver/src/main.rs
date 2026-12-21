@@ -153,12 +153,23 @@ fn load_program(path: &std::path::Path) -> Result<Loaded, String> {
     parlang::parse_program(&source).map(Loaded::Plain)
 }
 
-/// Streams the trace of `loaded` to a locked, buffered stdout: step entries
-/// demangled, the `result:` line verbatim. A failing trace writes nothing.
-/// Returns an empty string, so `print_outcome` adds nothing on success.
+/// Streams the trace of `loaded` to a locked, buffered stdout via `stream_trace_into`.
 fn stream_trace(loaded: &Loaded, fuel: usize, raw: bool) -> Result<String, String> {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
+    stream_trace_into(loaded, fuel, raw, &mut out)
+}
+
+/// Streams the trace of `loaded` to `out`: step entries demangled, the
+/// `result:` line verbatim, then flushes `out`. A failing trace writes
+/// nothing. Any write or flush error becomes `error: failed to write trace`.
+/// Returns an empty string, so `print_outcome` adds nothing on success.
+fn stream_trace_into(
+    loaded: &Loaded,
+    fuel: usize,
+    raw: bool,
+    out: &mut dyn Write,
+) -> Result<String, String> {
     let mut failure: Option<std::io::Error> = None;
     let result = parlang::pipeline::trace_core_to(loaded.program(), fuel, raw, &mut |entry| {
         if failure.is_none() {
@@ -178,7 +189,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     // Every front-end pass recurses on the input's nesting depth, so the
     // whole run gets the evaluator stack instead of the 8 MiB main thread.
-    match parlang::run_on_evaluator_stack(move || run_cli(&cli)) {
+    stack_exit_code(parlang::run_on_evaluator_stack(move || run_cli(&cli)))
+}
+
+/// The process exit code for a driver run on the evaluator stack: the run's
+/// own code, or `error: <e>` on stderr and failure when the evaluator worker
+/// could not be spawned or panicked.
+fn stack_exit_code(result: Result<ExitCode, parlang::EvaluatorStackError>) -> ExitCode {
+    match result {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error}");
@@ -197,8 +215,9 @@ fn run_cli(cli: &Cli) -> ExitCode {
         }));
     }
 
-    // Defensive: clap's `required = true` on `path` (negated only by a subcommand)
-    // makes this branch unreachable when no subcommand is given.
+    // Clap's `required = true` on `path` (negated only by a subcommand) rejects
+    // a missing path at parse time, but a `Cli` built directly can still lack
+    // one, so report it instead of panicking.
     let Some(path) = cli.path.as_deref() else {
         eprintln!("error: missing <PATH>");
         return ExitCode::FAILURE;
@@ -232,13 +251,24 @@ fn run_cli(cli: &Cli) -> ExitCode {
     };
 
     let fuel = cli.fuel;
-    match parlang::run_on_evaluator_stack(move || {
+    let result = parlang::run_on_evaluator_stack(move || {
         let env = parlang::Environment::new();
         let value = parlang::eval_program_with_fuel(&program, &env, fuel)
             .map_err(|error| format!("eval error: {error}"))?;
         parlang::output::surface_output(&value, &shown)
             .map_err(|error| format!("eval error: {error}"))
-    }) {
+    });
+    report_surface(&loaded, result)
+}
+
+/// Prints a surface evaluation `result` for `loaded`: the value text to
+/// stdout, an evaluation error demangled to stderr, or an evaluator-stack
+/// failure as `eval error: <e>`; returns the matching exit code.
+fn report_surface(
+    loaded: &Loaded,
+    result: Result<Result<String, String>, parlang::EvaluatorStackError>,
+) -> ExitCode {
+    match result {
         Ok(Ok(text)) => {
             println!("{text}");
             ExitCode::SUCCESS
@@ -251,5 +281,182 @@ fn run_cli(cli: &Cli) -> ExitCode {
             eprintln!("eval error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Absolute path of the driver fixture `name`.
+    fn fixture(name: &str) -> String {
+        format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// Whether `code` is `ExitCode::SUCCESS` (`ExitCode` is compared by its debug text).
+    fn is_success(code: ExitCode) -> bool {
+        format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS)
+    }
+
+    /// Parses `args` as driver arguments and runs `run_cli` in-process.
+    fn run_args(args: &[&str]) -> ExitCode {
+        let mut full_args = vec!["parlang-driver"];
+        full_args.extend_from_slice(args);
+        let cli = Cli::try_parse_from(full_args).expect("valid driver arguments");
+        run_cli(&cli)
+    }
+
+    /// Writes `source` to a pid-unique temp file tagged `tag`, runs the driver
+    /// in-process with `flags` followed by that path, then removes the file.
+    fn run_on_source(tag: &str, source: &str, flags: &[&str]) -> ExitCode {
+        let name = format!("parlang_driver_unit_{}_{tag}.par", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, source).expect("write temp program");
+        let path_text = path.to_str().expect("temp path is utf-8").to_string();
+        let mut args: Vec<&str> = flags.to_vec();
+        args.push(path_text.as_str());
+        let code = run_args(&args);
+        let _ = std::fs::remove_file(&path);
+        code
+    }
+
+    /// A writer that rejects every flush, and every write when `reject_writes` is set.
+    struct BrokenSink {
+        reject_writes: bool,
+    }
+
+    impl Write for BrokenSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.reject_writes {
+                Err(std::io::Error::other("sink rejected write"))
+            } else {
+                Ok(buf.len())
+            }
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("sink rejected flush"))
+        }
+    }
+
+    /// The `let_binding.par` fixture, loaded.
+    fn let_binding() -> Loaded {
+        let path = fixture("let_binding.par");
+        let loaded = load_program(std::path::Path::new(&path));
+        loaded.expect("fixture loads")
+    }
+
+    #[test]
+    fn stream_trace_writes_entries_and_result() {
+        let mut sink: Vec<u8> = Vec::new();
+        let outcome = stream_trace_into(&let_binding(), 10_000, false, &mut sink);
+        assert_eq!(outcome, Ok(String::new()));
+        let text = String::from_utf8(sink).expect("trace is utf-8");
+        assert!(text.starts_with("0: "), "trace was: {text}");
+        assert!(text.contains("result: 42"), "trace was: {text}");
+    }
+
+    #[test]
+    fn stream_trace_reports_entry_write_failure() {
+        let mut sink = BrokenSink {
+            reject_writes: true,
+        };
+        let outcome = stream_trace_into(&let_binding(), 10_000, false, &mut sink);
+        let message = outcome.expect_err("write failure is reported");
+        assert!(
+            message.starts_with("error: failed to write trace: sink rejected write"),
+            "message was: {message}"
+        );
+    }
+
+    #[test]
+    fn stream_trace_reports_flush_failure() {
+        let mut sink = BrokenSink {
+            reject_writes: false,
+        };
+        let outcome = stream_trace_into(&let_binding(), 10_000, true, &mut sink);
+        let message = outcome.expect_err("flush failure is reported");
+        assert!(
+            message.starts_with("error: failed to write trace: sink rejected flush"),
+            "message was: {message}"
+        );
+    }
+
+    #[test]
+    fn run_cli_without_path_fails() {
+        let cli = Cli {
+            command: None,
+            path: None,
+            dump: false,
+            dump_dot: false,
+            stage: None,
+            core: false,
+            fuel: None,
+        };
+        assert!(!is_success(run_cli(&cli)));
+    }
+
+    #[test]
+    fn run_cli_evaluates_fixtures() {
+        let arithmetic = fixture("arithmetic.par");
+        let imports = fixture("import_main.par");
+        assert!(is_success(run_args(&[arithmetic.as_str()])));
+        assert!(is_success(run_args(&["--core", arithmetic.as_str()])));
+        assert!(is_success(run_args(&[imports.as_str()])));
+        assert!(is_success(run_args(&["--core", imports.as_str()])));
+    }
+
+    #[test]
+    fn run_cli_dumps_every_stage() {
+        let mvp = fixture("mvp.par");
+        for stage in ["parsed", "typed", "core", "lint"] {
+            let text = run_args(&["--dump", "--stage", stage, mvp.as_str()]);
+            assert!(is_success(text), "{stage}");
+            let dot = run_args(&["--dump-dot", "--stage", stage, mvp.as_str()]);
+            assert!(is_success(dot), "{stage}");
+        }
+        let imports = fixture("import_main.par");
+        assert!(is_success(run_args(&["--dump", imports.as_str()])));
+    }
+
+    #[test]
+    fn run_cli_traces_fixtures() {
+        let bound = fixture("let_binding.par");
+        let arithmetic = fixture("arithmetic.par");
+        assert!(is_success(run_args(&["trace", bound.as_str()])));
+        let limited = run_args(&["trace", "--fuel", "1", arithmetic.as_str()]);
+        assert!(!is_success(limited));
+    }
+
+    #[test]
+    fn run_cli_reports_failures() {
+        let missing = fixture("does_not_exist.par");
+        assert!(!is_success(run_args(&[missing.as_str()])));
+        assert!(!is_success(run_on_source("type_error", "1 + true", &[])));
+        let spin = "let spin = rec f -> fun n -> if n < 0 then 0 else f (n + 1);\nspin 0";
+        let surface = run_on_source("surface_fuel", spin, &["--fuel", "1000"]);
+        assert!(!is_success(surface));
+        let core = run_on_source("core_fuel", spin, &["--core", "--fuel", "1000"]);
+        assert!(!is_success(core));
+    }
+
+    #[test]
+    fn stack_exit_code_maps_worker_failure() {
+        assert!(is_success(stack_exit_code(Ok(ExitCode::SUCCESS))));
+        let io_error = std::io::Error::other("no threads");
+        let spawn = parlang::EvaluatorStackError::Spawn(io_error);
+        assert!(!is_success(stack_exit_code(Err(spawn))));
+    }
+
+    #[test]
+    fn report_surface_maps_every_outcome() {
+        let program = parlang::parse_program("1").expect("program parses");
+        let loaded = Loaded::Plain(program);
+        let shown = report_surface(&loaded, Ok(Ok("1".to_string())));
+        assert!(is_success(shown));
+        let failed = report_surface(&loaded, Ok(Err("eval error: boom".to_string())));
+        assert!(!is_success(failed));
+        let panicked = parlang::EvaluatorStackError::WorkerPanicked(None);
+        assert!(!is_success(report_surface(&loaded, Err(panicked))));
     }
 }
