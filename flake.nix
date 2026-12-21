@@ -22,7 +22,9 @@
           # A Rust bump requires updating the overlay and re-running the memory
           # measurement protocol because compiler memory behavior can change.
           rustVersion = "1.93.1";
-          rustToolchain = pkgs.rust-bin.stable.${rustVersion}.default;
+          rustToolchain = pkgs.rust-bin.stable.${rustVersion}.default.override {
+            extensions = [ "rust-src" "llvm-tools-preview" ];
+          };
 
           rustPlatform = pkgs.makeRustPlatform {
             cargo = rustToolchain;
@@ -148,7 +150,7 @@
               pkgs.bat
               pkgs.cargo-deny
               pkgs.cargo-edit
-              pkgs.cargo-tarpaulin
+              pkgs.cargo-llvm-cov
               pkgs.cargo-watch
               pkgs.cargo-outdated
               pkgs.cargo-update

@@ -565,14 +565,22 @@ the tests.
 
 ### Code Coverage
 
-Run tarpaulin through the same wrapper, with a separate target directory and
+Coverage floor: at least 90% line coverage for the workspace and for each crate
+(`parlang`, `parlang-core`, `parlang-driver`), measured by `scripts/coverage.sh`
+with cargo-llvm-cov, counting `crates/*/src` only, with no source-file exclusions.
+Note: in-file `#[cfg(test)]` modules under `src/` are counted (cargo-llvm-cov has no stable per-function exclusion).
+
+Run the script through the same wrapper, with a separate target directory and
 `RUST_MIN_STACK=67108864`:
 
 ```bash
-systemd-run --user --scope -p MemoryAccounting=1 -p MemoryMax=70% \
-  -p MemorySwapMax=0 env CARGO_TARGET_DIR=/tmp/parlang-tarpaulin \
-  RUST_MIN_STACK=67108864 nix develop . --command cargo tarpaulin
+systemd-run --user --scope -p MemoryAccounting=1 -p MemoryMax=70% -p MemorySwapMax=0 env CARGO_TARGET_DIR=/tmp/parlang-llvmcov RUST_MIN_STACK=67108864 nix develop . --command bash scripts/coverage.sh
 ```
+
+The script writes `lcov.info` and an HTML report (`html/index.html`) to
+`/tmp/parlang-coverage-llvmcov` (override with `COVERAGE_OUT`). It prints
+per-file, per-crate and workspace percentages, and exits 1 when the workspace
+or any crate is below `COVERAGE_MIN` (default 90).
 
 Instrumentation enlarges stack frames, so deep parses and evaluations can
 overflow the default test-thread stack; the variable gives each test thread
