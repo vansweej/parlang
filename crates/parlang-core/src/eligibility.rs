@@ -628,3 +628,232 @@ pub fn check_function(
         Ok(Report::Rejected(violations))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base_type::BaseType;
+    use crate::builder::{app, apps, con_at, fun_ty, int, lam, let_, letrec, tyapp, tylam, var};
+    use crate::error::BuildError;
+    use crate::lint::{DataCon, DataType};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn int_ty() -> Type {
+        Type::Base(BaseType::Int)
+    }
+
+    fn con_ty(name: &str) -> Type {
+        Type::Con(name.to_string())
+    }
+
+    /// Builds the root `Let` spine binding each of `bindings` in order, with
+    /// body `Var main`.
+    fn spine(bindings: Vec<(&str, Term)>, main: &str) -> Result<Term, BuildError> {
+        let mut root = var(main)?;
+        for (name, value) in bindings.into_iter().rev() {
+            root = let_(name, value, root)?;
+        }
+        Ok(root)
+    }
+
+    /// Checks `f = \x : Int. body` as the only spine binding, with an empty
+    /// instantiation.
+    fn check_body(env: &LintEnv, body: Term) -> Result<Report, Box<dyn std::error::Error>> {
+        let value = lam("x", int_ty(), body)?;
+        let root = spine(vec![("f", value)], "f")?;
+        check_function(&root, env, "f", &[]).map_err(Into::into)
+    }
+
+    /// A rejection holding the single violation of `rule` in `f` at `node`.
+    fn rejected(rule: Rule, node: &Term) -> Report {
+        Report::Rejected(vec![violation(rule, "f", node)])
+    }
+
+    /// The self loop `go` over one `Int` parameter `n` with body `body`.
+    fn self_loop(body: Term) -> Result<Term, BuildError> {
+        let inner = lam("n", int_ty(), body)?;
+        let loop_ty = fun_ty(int_ty(), int_ty());
+        letrec("go", loop_ty, inner, var("go")?)
+    }
+
+    /// A parameterless data type `name` with the given constructors.
+    fn data(name: &str, ctors: &[(&str, Vec<Type>)]) -> DataType {
+        DataType {
+            name: name.to_string(),
+            params: Vec::new(),
+            param_kinds: Vec::new(),
+            ctors: ctors
+                .iter()
+                .map(|(ctor, fields)| DataCon {
+                    name: (*ctor).to_string(),
+                    fields: fields.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Registers `Pt` (two `Int` fields), the recursive `IntList`, and `Box`,
+    /// whose only field names the unregistered type `Ghost`.
+    fn data_env() -> LintEnv {
+        let point = data("Pt", &[("MkPt", vec![int_ty(), int_ty()])]);
+        let cons_fields = vec![int_ty(), con_ty("IntList")];
+        let list_ctors = [("Nil", Vec::new()), ("Cons", cons_fields)];
+        let list = data("IntList", &list_ctors);
+        let boxed = data("Box", &[("MkBox", vec![con_ty("Ghost")])]);
+        LintEnv::new()
+            .with_data(point)
+            .with_data(list)
+            .with_data(boxed)
+    }
+
+    #[test]
+    fn error_display_names_the_problem() {
+        let malformed = EligibilityError::Malformed("bad index".to_string());
+        assert_eq!(malformed.to_string(), "malformed Core: bad index");
+        let unknown = EligibilityError::UnknownFunction("g".to_string());
+        assert_eq!(unknown.to_string(), "unknown function: g");
+    }
+
+    #[test]
+    fn inner_lambda_is_a_first_order_violation() -> TestResult {
+        let inner = lam("z", int_ty(), var("z")?)?;
+        let body = let_("y", inner.clone(), var("x")?)?;
+        let report = check_body(&LintEnv::new(), body)?;
+        assert_eq!(report, rejected(Rule::FirstOrder, &inner));
+        Ok(())
+    }
+
+    #[test]
+    fn inner_letrec_is_a_recursion_violation() -> TestResult {
+        let inner = letrec("g", int_ty(), var("x")?, var("x")?)?;
+        let report = check_body(&LintEnv::new(), inner.clone())?;
+        assert_eq!(report, rejected(Rule::Recursion, &inner));
+        Ok(())
+    }
+
+    #[test]
+    fn inner_tylam_is_a_polymorphism_violation() -> TestResult {
+        let inner = tylam("a", var("x")?)?;
+        let report = check_body(&LintEnv::new(), inner.clone())?;
+        assert_eq!(report, rejected(Rule::Polymorphism, &inner));
+        Ok(())
+    }
+
+    #[test]
+    fn type_application_at_non_kernel_type_is_rejected() -> TestResult {
+        let env = LintEnv::new();
+        let kernel = tyapp(var("x")?, int_ty());
+        assert_eq!(check_body(&env, kernel)?, Report::Eligible);
+        let arrow = tyapp(var("x")?, fun_ty(int_ty(), int_ty()));
+        let report = check_body(&env, arrow.clone())?;
+        assert_eq!(report, rejected(Rule::KernelTypes, &arrow));
+        Ok(())
+    }
+
+    #[test]
+    fn type_applied_call_head_is_checked() -> TestResult {
+        let env = LintEnv::new();
+        let callee = lam("y", int_ty(), var("y")?)?;
+        let head = tyapp(var("g")?, fun_ty(int_ty(), int_ty()));
+        let bad_call = app(head.clone(), var("x")?);
+        let bad = lam("x", int_ty(), bad_call)?;
+        let root = spine(vec![("g", callee.clone()), ("f", bad)], "f")?;
+        let report = check_function(&root, &env, "f", &[])?;
+        assert_eq!(report, rejected(Rule::KernelTypes, &head));
+        let kernel_head = tyapp(var("g")?, int_ty());
+        let good_call = app(kernel_head, var("x")?);
+        let good = lam("x", int_ty(), good_call)?;
+        let root = spine(vec![("g", callee), ("f", good)], "f")?;
+        let report = check_function(&root, &env, "f", &[])?;
+        assert_eq!(report, Report::Eligible);
+        Ok(())
+    }
+
+    #[test]
+    fn non_tail_self_call_is_a_recursion_violation() -> TestResult {
+        let env = LintEnv::new();
+        let tail_call = app(var("go")?, var("n")?);
+        let tail_loop = self_loop(tail_call)?;
+        let tail_root = spine(vec![("f", tail_loop)], "f")?;
+        let tail_report = check_function(&tail_root, &env, "f", &[])?;
+        assert_eq!(tail_report, Report::Eligible);
+        let call = app(var("go")?, var("n")?);
+        let body = let_("y", call.clone(), var("y")?)?;
+        let root = spine(vec![("f", self_loop(body)?)], "f")?;
+        let report = check_function(&root, &env, "f", &[])?;
+        assert_eq!(report, rejected(Rule::Recursion, &call));
+        Ok(())
+    }
+
+    #[test]
+    fn self_call_with_wrong_arity_is_a_first_order_violation() -> TestResult {
+        let call = apps(var("go")?, vec![var("n")?, var("n")?]);
+        let root = spine(vec![("f", self_loop(call.clone())?)], "f")?;
+        let report = check_function(&root, &LintEnv::new(), "f", &[])?;
+        assert_eq!(report, rejected(Rule::FirstOrder, &call));
+        Ok(())
+    }
+
+    #[test]
+    fn unapplied_function_reference_is_a_first_order_violation() -> TestResult {
+        let reference = var("g")?;
+        let constant_use = let_("k", var("c")?, var("k")?)?;
+        let body = let_("h", reference.clone(), constant_use)?;
+        let caller_value = lam("x", int_ty(), body)?;
+        let identity_fn = lam("y", int_ty(), var("y")?)?;
+        let bindings = vec![("c", int(1)), ("g", identity_fn), ("f", caller_value)];
+        let root = spine(bindings, "f")?;
+        let report = check_function(&root, &LintEnv::new(), "f", &[])?;
+        assert_eq!(report, rejected(Rule::FirstOrder, &reference));
+        Ok(())
+    }
+
+    #[test]
+    fn constructor_of_kernel_data_is_eligible() -> TestResult {
+        let args = vec![var("x")?, var("x")?];
+        let point = con_at("MkPt", Vec::new(), args)?;
+        assert_eq!(check_body(&data_env(), point)?, Report::Eligible);
+        Ok(())
+    }
+
+    #[test]
+    fn constructor_violations_name_the_rule() -> TestResult {
+        let env = data_env();
+        let arrow = fun_ty(int_ty(), int_ty());
+        let arrow_arg = con_at("MkPt", vec![arrow], vec![var("x")?])?;
+        let report = check_body(&env, arrow_arg.clone())?;
+        assert_eq!(report, rejected(Rule::KernelTypes, &arrow_arg));
+        let recursive = con_at("Nil", Vec::new(), Vec::new())?;
+        let report = check_body(&env, recursive.clone())?;
+        assert_eq!(report, rejected(Rule::Data, &recursive));
+        let unregistered_field = con_at("MkBox", Vec::new(), vec![var("x")?])?;
+        let report = check_body(&env, unregistered_field.clone())?;
+        assert_eq!(report, rejected(Rule::Data, &unregistered_field));
+        let unknown = con_at("Ghost", Vec::new(), vec![var("x")?])?;
+        let report = check_body(&env, unknown.clone())?;
+        assert_eq!(report, rejected(Rule::Data, &unknown));
+        Ok(())
+    }
+
+    #[test]
+    fn diamond_shaped_data_is_kernel_data() -> TestResult {
+        let top = data("A", &[("MkA", vec![con_ty("B"), con_ty("C")])]);
+        let left = data("B", &[("MkB", vec![con_ty("D")])]);
+        let right = data("C", &[("MkC", vec![con_ty("D")])]);
+        let bottom = data("D", &[("MkD", vec![int_ty()])]);
+        let env = LintEnv::new()
+            .with_data(top)
+            .with_data(left)
+            .with_data(right)
+            .with_data(bottom);
+        let args = vec![var("b")?, var("c")?];
+        let make = con_at("MkA", Vec::new(), args)?;
+        let inner = lam("c", con_ty("C"), make)?;
+        let value = lam("b", con_ty("B"), inner)?;
+        let root = spine(vec![("f", value)], "f")?;
+        let report = check_function(&root, &env, "f", &[])?;
+        assert_eq!(report, Report::Eligible);
+        Ok(())
+    }
+}

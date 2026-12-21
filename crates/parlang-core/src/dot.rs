@@ -180,6 +180,46 @@ mod tests {
     }
 
     #[test]
+    fn let_con_and_literal_labels() {
+        let fields = [Term::Lit(Lit::Bool(true)), Term::Lit(Lit::Float(1.5))];
+        let pair = Term::Con("Pair".to_string(), Vec::new(), Rc::from(fields));
+        let unit_body = Rc::new(Term::Lit(Lit::Unit));
+        let term = Term::Let("p".to_string(), Rc::new(pair), unit_body);
+        let dot = core_to_dot(&term);
+        let expected = [
+            "node0 [label=\"Let p\"];",
+            "node1 [label=\"Con Pair\"];",
+            "node2 [label=\"Lit true\"];",
+            "node3 [label=\"Lit 1.5\"];",
+            "node4 [label=\"Lit ()\"];",
+            "node1 -> node3;",
+        ];
+        for needle in expected {
+            assert!(dot.contains(needle), "missing {needle}: {dot}");
+        }
+    }
+
+    #[test]
+    fn backslash_newline_and_alt_binders() {
+        let cons = Alt {
+            con: "Cons".to_string(),
+            binders: vec!["h".to_string(), "t".to_string()],
+            body: Rc::new(Term::Lit(Lit::Char('\\'))),
+        };
+        let scrutinee = Rc::new(Term::Var("a\nb".to_string()));
+        let term = Term::Case(scrutinee, Rc::from([cons]));
+        let dot = core_to_dot(&term);
+        let expected = [
+            "[label=\"Var a\\nb\"];",
+            "[label=\"Cons h t\"];",
+            "[label=\"Lit '\\\\\\\\'\"];",
+        ];
+        for needle in expected {
+            assert!(dot.contains(needle), "missing {needle}: {dot}");
+        }
+    }
+
+    #[test]
     fn tylam_tyapp_dot_labels() {
         let tl = Term::TyLam(
             "a".to_string(),
