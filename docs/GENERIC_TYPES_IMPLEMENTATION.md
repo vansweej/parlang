@@ -145,11 +145,11 @@ Some (Cons 1 (Cons 2 Nil))
 - **Backward Compatible**: Introduced no breaking changes to existing public APIs
 - **Type Safe**: Generic types are inferred by the same Algorithm W implementation as all other types
 
-## Future Enhancements
-- Higher-kinded types
-- Type constraints
-- Explicit type annotations in expressions
-- Standard library with built-in generic types
+## Later Work
+Higher-kinded types (`docs/adr/0012-surface-higher-kinded-types.md`)
+and type-class constraints (`docs/adr/0013-type-classes.md`) now exist.
+Type annotations are covered in `docs/TYPE_ANNOTATIONS.md`, and the
+standard library in `docs/PRELUDE.md` and `docs/MAP_LIBRARY.md`.
 
 ## Conclusion
 This change added a generic types system to ParLang that:
