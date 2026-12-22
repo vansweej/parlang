@@ -126,6 +126,7 @@ Operator precedence, from loosest to tightest:
 |-----------|--------|
 | `== != < <= > >=` | `infix 4` (non-associative) |
 | `+ -` | `infixl 6` |
+| prefix `-` at an operand start | like binary `-`, `infixl 6` |
 | `* /` | `infixl 7` |
 | user and backtick operators | default `infixl 9` |
 | `.` composition (a `.` immediately followed by whitespace) | fixed `infixr 9` |
