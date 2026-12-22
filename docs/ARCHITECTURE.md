@@ -7,11 +7,15 @@ are in the linked guides; this page does not repeat them.
 
 ## Crates
 
-| Crate | Role | Entry points |
-|-------|------|--------------|
-| `crates/parlang` | Surface language: parser, modules, type checker, dictionary insertion, elaborator, tree-walking evaluator, CLI and REPL | `parlang` binary (`src/main.rs`), library (`src/lib.rs`), drivers in `src/pipeline.rs` |
-| `crates/parlang-core` | Core IR: terms, types, kinds, Core Lint, CEK machine, kernel-check rules | `lint`, `machine::run`, `eval` (thin wrapper over the machine) |
-| `crates/parlang-driver` | Minimal runner binary over the same pipeline | `parlang-driver <PATH>` |
+- `crates/parlang`: surface language: parser, modules, type checker,
+  dictionary insertion, elaborator, tree-walking evaluator, CLI and
+  REPL. Entry points: `parlang` binary (`src/main.rs`), library
+  (`src/lib.rs`), drivers in `src/pipeline.rs`.
+- `crates/parlang-core`: Core IR: terms, types, kinds, Core Lint, CEK
+  machine, kernel-check rules. Entry points: `lint`, `machine::run`,
+  `eval` (thin wrapper over the machine).
+- `crates/parlang-driver`: minimal runner binary over the same
+  pipeline. Entry point: `parlang-driver <PATH>`.
 
 ## The Pipeline
 
@@ -54,7 +58,8 @@ flowchart TD
 - `modules/graph.rs` (`load_graph`) walks imports depth first, loads each
   file once and rejects import cycles.
 - `modules/source.rs` (`FsSource`) reads files from disk or from the
-  embedded standard library; `PARLANG_PATH` extends the search path.
+  embedded standard library (`STD_MODULES`: `prelude.par` and
+  `map.par`); `PARLANG_PATH` extends the search path.
 - `modules/link.rs` merges all modules into one flat program; a clashing
   name is renamed to `#module.name`, while root and built-in names keep their
   plain spelling. `modules/rename.rs` applies the renaming.
@@ -98,20 +103,21 @@ so the evaluators print values the same way.
 
 | Mode | Pipeline functions |
 |------|--------------------|
-| Run a file | `link_file_imports`, `prepare_surface`, `eval_program` on the evaluator stack, `surface_output` |
-| Run a file with `--core` | `link_file_imports`, `run_core` |
+| Run a file | `link_file_imports`, `prepare_surface`, `eval_program_with_fuel`, `surface_output` |
+| Run a file with `--core` | `link_file_imports`, `run_core_with_fuel` |
 | `--dump --stage typed` | `typecheck_program_typed`, then `typed_program_to_text` or `typed_program_to_dot` |
 | `--dump --stage core` | `dump_core` |
 | `--dump --stage lint` | `dump_lint` |
 | `--dump` or `--dump-dot`, stage `parsed` | AST text or `program_to_dot` |
 | `trace` | `trace_core_to` (streaming) |
 | `kernel-check` | `kernel_check` |
-| Surface REPL | `typecheck_program_output_with_env`, `surface_program`, `eval_program_with_env`, `surface_output` |
+| Surface REPL | `typecheck_program_output_with_env`, `surface_program`, `eval_program_with_env_and_fuel`, `surface_output` |
 | Core REPL | `CoreSession::run_input` |
 
 The shared drivers live in `crates/parlang/src/pipeline.rs`. The
 `parlang-driver` binary takes a path, `--dump`/`--dump-dot` with `--stage`,
-`--core`, and a `trace` subcommand (`--fuel`, default 10000, and `--raw`). It
+`--core`, an opt-in `--fuel N` for evaluation, and a `trace` subcommand
+(`--fuel`, default 10000, and `--raw`). It
 dispatches like file mode in `main.rs`, but has no REPL and no kernel-check.
 See [CLI_AND_REPL](CLI_AND_REPL.md).
 
@@ -122,6 +128,7 @@ See [CLI_AND_REPL](CLI_AND_REPL.md).
 | `ast.rs` | Surface expression AST |
 | `parser.rs` | `combine` parser, `parse_program` |
 | `fixity.rs` | Operator fixities and infix resolution |
+| `depth.rs` | Parse nesting and AST depth caps |
 | `modules.rs`, `modules/` | Import graph, linking, renaming, interfaces, sources, REPL session |
 | `types.rs` | Types, schemes, type variables |
 | `typechecker.rs` | Algorithm W inference |
@@ -163,12 +170,19 @@ See [CLI_AND_REPL](CLI_AND_REPL.md).
 
 - The surface evaluator stops non-tail recursion at depth 4000 with
   `RecursionLimit`; tail calls loop in `eval_with_tco`.
-- With the opt-in `--fuel N`, the surface evaluator stops with `StepLimit`
-  after N evaluation steps; there is no default step limit.
-- The surface evaluator runs on a 256 MiB stack thread
-  (`run_on_evaluator_stack`); the CEK machine is iterative and runs on the
-  calling thread.
-- `trace` is bounded by fuel; arithmetic on user values is checked.
+- `--fuel N` is opt-in; there is no default step limit. The surface
+  evaluator stops with `StepLimit` after N steps, and `--core` and the
+  Core REPL stop with `step limit of N exceeded`.
+- Every non-REPL mode of the CLI, and the driver, runs the whole
+  pipeline, front end and evaluation, on a 256 MiB stack thread
+  (`run_on_evaluator_stack`). The CEK machine itself is iterative.
+- `trace` is bounded by its own `--fuel` (default 10000); arithmetic
+  on user values is checked.
+- The parser keeps at most 1000 nesting levels open
+  (`MAX_PARSE_NESTING`), and a parsed tree may be at most 10000 deep
+  (`MAX_AST_DEPTH`); both caps live in `depth.rs`.
+- One import chain holds at most 256 modules (`MAX_IMPORT_DEPTH`),
+  and a source file may be at most 8 MiB (`MAX_MODULE_BYTES`).
 - See [ERROR_HANDLING](ERROR_HANDLING.md).
 
 ## Testing
@@ -177,6 +191,8 @@ See [CLI_AND_REPL](CLI_AND_REPL.md).
 - Integration tests are in `crates/parlang/tests/*.rs`; each file is a
   separate crate.
 - `examples_execution_tests` runs every example program.
+- `scripts/coverage.sh` measures line coverage and enforces the
+  coverage floor.
 - See [TEST_GUIDELINES](TEST_GUIDELINES.md).
 
 ## See Also

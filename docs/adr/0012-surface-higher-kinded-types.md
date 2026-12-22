@@ -8,6 +8,11 @@ Builds on `docs/adr/0011-core-kinds.md` (M2.1a) and the surface kind
 checker of slice M2.1b-1 (`crates/parlang/src/kind_check.rs`). Implements
 slice M2.1b-2.
 
+Later changes: type classes over higher-kinded parameters landed as
+constructor classes such as `Functor` and `Monad` (M2.4a; see
+`docs/adr/0013-type-classes.md` and
+`docs/adr/0014-dictionary-passing.md`).
+
 ## Context
 
 The surface typechecker infers data parameter kinds and accepts

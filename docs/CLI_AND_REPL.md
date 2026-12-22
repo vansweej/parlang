@@ -391,7 +391,8 @@ The REPL resolves imports from the current directory.
 
 `crates/parlang-driver` builds a runner binary without a REPL or
 kernel-check. It accepts a `PATH` argument with `--dump`, `--dump-dot`,
-`--stage` and `--core`, and the subcommand `trace PATH [--fuel] [--raw]`. It
+`--stage`, `--core` and an opt-in `--fuel N` (no step limit when
+omitted), and the subcommand `trace PATH [--fuel] [--raw]`. It
 loads files through `link_file_imports`. Its output matches `parlang`,
 including where renamed (linked) names are demangled. Its own error prefixes are
 `error: cannot read`; parse errors keep the parser's `Parse error: ` prefix, and other errors are the shared pipeline

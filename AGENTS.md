@@ -83,6 +83,7 @@ integration tests.
 | `ast.rs` | Surface AST: expressions (`Expr`, `BinOp`), `Program`, `Decl`, `ImportDecl`, export items and `StringNames` |
 | `parser.rs` | `combine`-based parser; entrypoints `parse_expr()` / `parse_program()` |
 | `fixity.rs` | Operator fixities, infix-chain resolution (`resolve_infix`) and the parse-time fixity state (`with_parse_state`, `tolerate`) |
+| `depth.rs` | Parse nesting and AST depth caps (`MAX_PARSE_NESTING`, `MAX_AST_DEPTH`, `check_program_depth`) |
 | `types.rs` | Type representations (`Type`, `TypeScheme`, `TypeVar`) |
 | `typechecker.rs` | Algorithm W inference; entrypoint `typecheck()` |
 | `derive.rs` | `deriving` clauses: validates the clause and builds the `Eq`/`Ord`/`Show` instance declarations of a `data` declaration (`validate_deriving`, `derive_instances`), checked by the typechecker |

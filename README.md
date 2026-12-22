@@ -584,7 +584,10 @@ or any crate is below `COVERAGE_MIN` (default 90).
 
 Instrumentation enlarges stack frames, so deep parses and evaluations can
 overflow the default test-thread stack; the variable gives each test thread
-64 MiB.
+64 MiB. `RUST_MIN_STACK` only sizes threads spawned without an explicit
+size, such as libtest's test threads; the evaluator thread always gets
+`EVALUATOR_STACK_SIZE` (256 MiB). `scripts/coverage.sh` sets the
+variable to 67108864 when it is unset.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and
 [docs/TEST_GUIDELINES.md](docs/TEST_GUIDELINES.md).

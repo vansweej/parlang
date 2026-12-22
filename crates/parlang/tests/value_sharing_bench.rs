@@ -3,7 +3,9 @@
 //! This integration-test crate installs a counting `#[global_allocator]`, so it
 //! lives in its own file: the allocator must neither affect nor be polluted by
 //! any other test crate. Front-end work (linking, type checking, elaboration)
-//! runs before `reset_peak`, so a `Measurement` covers evaluation only. A hard
+//! runs before `reset_peak`, so a `Measurement` covers evaluation only;
+//! `typecheck_allocations` counts type-check allocations separately, and
+//! `trace_memory_is_linear` measures the streamed Core trace. A hard
 //! cap (`CAP_BYTES`) makes allocation fail, aborting the process, as a safety
 //! net in addition to the systemd `MemoryMax`.
 
