@@ -10,6 +10,11 @@ Builds on `docs/adr/0013-type-classes.md` and
 Later changes: fixities now travel with exported operators across
 imports (`docs/adr/0018-typed-modules-and-prelude.md`). The implicit
 prelude declares the operators >>= (infixl 1) and <$>, <*> (infixl 4).
+Prefix negation was added later: a `-` that starts an infix operand
+is `Expr::Neg` at the precedence of binary `-` (infixl 6), so the
+"no unary minus" wording below is historical. Negation sections stay
+unsupported by design: `(- e)` negates; to subtract `e`, write
+`(fun x -> x - e)`.
 
 ## Context
 
