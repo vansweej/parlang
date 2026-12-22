@@ -184,7 +184,10 @@ are ordinary identifiers.
   parts are required, so `1.` and `.5` are not floats. Exponents are
   not supported.
 - **Signs.** A `-` placed directly before a digit belongs to the
-  numeric literal. ParLang has no unary minus operator. So `x-1` is
+  numeric literal. Elsewhere, a `-` that starts an operand, at the
+  start of an expression, after `(` or after an infix operator, is
+  prefix negation and binds like binary `-` (`infixl 6`); it is never
+  applied as an argument, so `f -x` is `f - x`. So `x-1` is
   `x` applied to the literal `-1`, and a subtraction must be written
   `x - 1`.
 - **Character literals** are one character or one escape between
@@ -430,8 +433,8 @@ The expression forms are:
 - **Sections.** `(e op)` means `fun y -> e op y` and `(op e)` means
   `fun y -> y op e`. The section operator must end up at the root of
   the resolved chain. Otherwise the section is a parse error, and you
-  must add parentheses. `(- e)` is rejected with an error that
-  suggests `(fun x -> x - e)`; `(-1)` is the literal minus one. A
+  must add parentheses. `(- e)` is prefix negation, not a section; to
+  subtract `e`, write `(fun x -> x - e)`; `(-1)` is the literal minus one. A
   section cannot be a tuple element.
 - **Parentheses.** `()` is the unit value, `(e)` groups, and
   `(e1, ..., en)` with n >= 2 builds a tuple.
@@ -1400,9 +1403,9 @@ The variable `y` cannot be written in source code. Sections work
 for built-in, user and backtick operators, as in `(+ 1)`, `(10 -)`
 and `` (`minus` 2) ``. The section operator must bind more loosely
 than every operator inside `e`. `(a * b +)` is valid, but
-`(a + b *)` is an error. A section cannot be a tuple element. Because
-the language has no unary minus, `(- e)` is not a section, and
-`(-1)` is the literal minus one.
+`(a + b *)` is an error. A section cannot be a tuple element.
+`(- e)` is prefix negation, never a section, `(-1)` is the literal
+minus one, and `(-)` is the subtraction function.
 
 ## 9. Scoping and Evaluation Order
 
