@@ -40,7 +40,8 @@ Coverage floor: at least 90% line coverage for the workspace and for each crate
 (`parlang`, `parlang-core`, `parlang-driver`), measured by `scripts/coverage.sh`
 with cargo-llvm-cov, counting `crates/*/src` only, with no source-file exclusions.
 
-**Pre-PR order:** `cargo clippy --workspace --all-targets --all-features -- -D warnings` → `cargo fmt` → `cargo test --workspace`.
+**Pre-PR order:** `cargo clippy --workspace --all-targets --all-features -- -D warnings` → `cargo fmt` → `cargo test --workspace` → `bash scripts/coverage.sh` (run the coverage step with `RUST_MIN_STACK=67108864` and `CARGO_TARGET_DIR=/tmp/parlang-llvmcov` in the wrapper's `env`).
+The coverage floor is a merge gate: a change that drops the workspace or any crate below 90% must add tests before merging.
 Run each command through the contained invocation above.
 
 ## Toolchain quirks
