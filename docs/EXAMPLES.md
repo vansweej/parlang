@@ -17,7 +17,7 @@ expression. Strings print in double quotes and Chars in single quotes.
 In the tables below, the Output column shows the printed value only where a
 test pins it. A '-' means no test pins the output, so this guide does not
 state it. A parlang listing whose last line is a '-- prints: V' comment is a
-complete program: the test every_doc_prints_claim_holds_on_both_evaluators
+complete program: the test `every_doc_prints_claim_holds_on_both_evaluators`
 in crates/parlang/tests/examples_execution_tests.rs runs every such listing
 in README.md and docs/*.md on both evaluators and checks that it prints V.
 Listings without such a comment are short excerpts and can be partial.
@@ -49,7 +49,7 @@ one named function against the kernel rules.
 | recursion.par | recursive functions | - |
 | pattern_matching.par | match expressions | - |
 | tuples.par | tuples | - |
-| recursive_type_check.par | type inference for recursive functions | - |
+| `recursive_type_check.par` | type inference for recursive functions | - |
 
 ```parlang
 let double = fun x -> x + x
@@ -162,7 +162,9 @@ S.max answer (compose S.abs S.triple (0 - 1))
 | deriving.par | deriving Eq, Ord and Show | 111111 |
 | monad.par | the prelude Monad class | 337452 |
 | do_notation.par | do blocks over Option and List | 42790 |
-| monad_from_scratch.par | rebuilding Functor, Applicative and Monad | 1123027309 |
+| `monad_from_scratch.par` | rebuilding Functor, Applicative and Monad | see below |
+
+`monad_from_scratch.par` prints 1123027309.
 
 ```parlang
 data Shape = Circle Int | Rect Int Int | Empty deriving (Eq, Ord, Show);
@@ -174,14 +176,16 @@ let safeDiv = fun a -> fun b -> if b == 0 then None else Some (a / b);
 let calc = fun n -> do { q <- safeDiv 100 n; let r = q + 1; pure (r * 2) };
 ```
 
-monad_from_scratch.par imports prelude.par while hiding the prelude classes,
+`monad_from_scratch.par` imports prelude.par while hiding the prelude classes,
 then builds Functor, Applicative and Monad itself plus a Logged monad.
 
 ## Operators
 
 | File | Shows | Output |
 |------|-------|--------|
-| operators.par | fixity declarations, sections, backtick infix | 256644 |
+| operators.par | fixity declarations, sections, backtick infix | see below |
+
+operators.par prints 256644.
 
 ```parlang
 infixl 1 |>;
@@ -220,7 +224,7 @@ let myList = Cons 1 (Cons 2 (Cons 3 Nil)) in
 ## Writing a New Example
 
 Put the new file in crates/parlang/examples/. The test
-every_example_typechecks_and_runs picks it up automatically, as does the
+`every_example_typechecks_and_runs` picks it up automatically, as does the
 surface and Core agreement test. To pin its output, add an expectation in
 crates/parlang/tests/examples_execution_tests.rs.
 

@@ -90,8 +90,9 @@ the fonts of `nix build .#parlang-book`.
 Add a `doc|docs/NAME.md` line to `chapters.txt` in the right part. The
 first level-one heading of the file becomes the chapter title.
 
-## Follow-ups
+## Writing book-safe docs
 
-`docs/EXAMPLES.md` joins the book once a test checks its snippets, and
-`docs/ARCHITECTURE.md` and `docs/MODULE_EVAL.md` once they are brought up to
-date.
+The filter adds break points to inline code, but plain prose words can
+only break at a slash. Put identifiers and file names in backticks,
+especially in narrow table cells, and move long numbers out of narrow
+columns into prose (as the Output columns of `docs/EXAMPLES.md` do).
