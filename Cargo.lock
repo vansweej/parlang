@@ -319,7 +319,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "parlang"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "combine",
@@ -329,11 +329,11 @@ dependencies = [
 
 [[package]]
 name = "parlang-core"
-version = "0.2.0"
+version = "0.5.0"
 
 [[package]]
 name = "parlang-driver"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "assert_cmd",
  "clap",

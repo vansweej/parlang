@@ -363,6 +363,24 @@ Prefix each command below with the memory-contained wrapper shown under
 
 6. **Add tests**: Include tests for new features or bug fixes
 
+### Changelog and Releases
+
+Record every user-visible change as a bullet under `## [Unreleased]` in
+[CHANGELOG.md](CHANGELOG.md), using the Keep a Changelog sections (Added,
+Changed, Removed, Fixed).
+
+To make a release `X.Y.Z`:
+
+1. Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a new empty
+   `## [Unreleased]` above it, and update the compare links at the bottom.
+2. Bump the version in `Cargo.toml` (`[workspace.package]`) and in
+   `crates/parlang/Cargo.toml` (the Nix flake reads the latter), the three
+   ParLang entries in `Cargo.lock`, and
+   `editors/tree-sitter-parlang/tree-sitter.json`.
+3. Update the REPL banners in `README.md` and `docs/CLI_AND_REPL.md`; the
+   test `docs_show_current_banners` checks them.
+4. After the release branch is merged, tag the merge commit `vX.Y.Z` and push the tag.
+
 ### PR Description Template
 
 ```markdown

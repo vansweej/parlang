@@ -71,7 +71,7 @@ It prints:
 Run `parlang` with no file to start the surface REPL:
 
 ```text
-ParLang v0.2.0 - A small ML-alike functional language
+ParLang v0.5.0 - A small ML-alike functional language
 Type expressions to evaluate them. Press Ctrl+D to exit.
 
 > let x = 41;
@@ -96,7 +96,7 @@ Run `parlang --core` with no file to start the Core REPL. Input is elaborated
 to Core, linted and run on the CEK machine. It does not print types:
 
 ```text
-ParLang v0.2.0 - A small ML-alike functional language
+ParLang v0.5.0 - A small ML-alike functional language
 Type expressions to evaluate them. Press Ctrl+D to exit.
 Evaluating on the Core CEK machine (--core).
 
@@ -509,6 +509,7 @@ Project:
 - [book/README.md](book/README.md): the PDF/EPUB book, built with
   `nix build .#parlang-book`
 - [CONTRIBUTING.md](CONTRIBUTING.md): contribution guidelines
+- [CHANGELOG.md](CHANGELOG.md): release notes and changes per version
 
 ## Architecture
 

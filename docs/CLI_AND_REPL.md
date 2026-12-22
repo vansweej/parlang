@@ -211,7 +211,7 @@ parlang --core   # Core REPL
 The plain REPL prints:
 
 ```
-ParLang v0.2.0 - A small ML-alike functional language
+ParLang v0.5.0 - A small ML-alike functional language
 Type expressions to evaluate them. Press Ctrl+D to exit.
 
 > 1 + 2
@@ -220,7 +220,7 @@ Type expressions to evaluate them. Press Ctrl+D to exit.
 The Core REPL (`parlang --core`) prints:
 
 ```
-ParLang v0.2.0 - A small ML-alike functional language
+ParLang v0.5.0 - A small ML-alike functional language
 Type expressions to evaluate them. Press Ctrl+D to exit.
 Evaluating on the Core CEK machine (--core).
 
