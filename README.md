@@ -509,6 +509,7 @@ Project:
 - [book/README.md](book/README.md): the PDF/EPUB book, built with
   `nix build .#parlang-book`
 - [CONTRIBUTING.md](CONTRIBUTING.md): contribution guidelines
+- [CHANGELOG.md](CHANGELOG.md): release notes and changes per version
 
 ## Architecture
 
