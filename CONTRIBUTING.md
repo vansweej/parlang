@@ -356,9 +356,12 @@ Prefix each command below with the memory-contained wrapper shown under
    nix develop . --command cargo test --workspace
    ```
 
-4. **Update documentation**: Add or update docs for any changes
+4. **Check coverage**: run `bash scripts/coverage.sh` through the contained wrapper with `RUST_MIN_STACK=67108864` and `CARGO_TARGET_DIR=/tmp/parlang-llvmcov` in its `env`; it must exit 0.
+   The coverage floor is a merge gate: a change that drops the workspace or any crate below 90% must add tests before merging.
 
-5. **Add tests**: Include tests for new features or bug fixes
+5. **Update documentation**: Add or update docs for any changes
+
+6. **Add tests**: Include tests for new features or bug fixes
 
 ### PR Description Template
 
