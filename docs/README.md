@@ -86,6 +86,7 @@ These documents are not part of the book.
 - [TEST_GUIDELINES.md](TEST_GUIDELINES.md) -- how tests are organised and written.
 - [Project README](../README.md) -- overview, installation and quick start.
 - [CONTRIBUTING.md](../CONTRIBUTING.md) -- code-quality and pull-request guidelines.
+- [CHANGELOG.md](../CHANGELOG.md) -- release notes and changes per version.
 - [AGENTS.md](../AGENTS.md) -- build commands and conventions for automated agents.
 - [parlang-core README](../crates/parlang-core/README.md) -- the Core IR crate.
 - [Book README](../book/README.md) -- how the book is assembled and built.
